@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "todo": true,
+  "remoteManagement": true,
+  "fullAccessByDefault": false,
+  "blockGoalCreation": false,
+  "windowRestoreEnabled": false,
+  "mobileEnabled": false,
+  "autoContinue": {
+    "enabled": false,
+    "retryDelaySec": 60,
+    "maxRetries": 5,
+    "compactOnDisconnect": true,
+    "continueOnTruncate": true,
+    "prompt": "继续",
+    "rules": []
+  },
+  "shortcutOverrides": {}
+}
