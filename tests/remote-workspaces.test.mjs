@@ -2587,5 +2587,88 @@ test('selectRouteForCurrentAccess prefers confirmed ready route over unknown rou
   assert.equal(lanReady.id, 'lan_mac');
 });
 
+test('tablet landscape (>1440px iPad & Android tablet) suppresses remote DSH workspaces in native sidebar bridge', () => {
+  const helpers = loadClientHelpers();
+  const win = helpers.__testWin;
+
+  // 1. 模拟大屏平板横屏（1600x1200 iPad 桌面模式伪装 UA）：必须抑制远程工作区与远程会话注入
+  win.innerWidth = 1600;
+  win.innerHeight = 1200;
+  win.navigator = {
+    userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15',
+    maxTouchPoints: 5,
+  };
+  win.matchMedia = () => ({ matches: false });
+  assert.equal(helpers.isRemoteWorkspacesSuppressedOnMobile(), true);
+
+  helpers.store.devices = [{ id: 'dev-remote', name: 'example-laptop', online: true }];
+  helpers.store.serverWorkspaces = [{
+    deviceId: 'dev-remote',
+    deviceName: 'example-laptop',
+    workspaceId: 'ws-remote-1',
+    title: 'remote-demo',
+    path: '/demo/remote',
+    updatedAt: 5000,
+    sessions: [{ sessionId: 'sess-remote-1', title: '远程对话', status: 'idle', updatedAt: 5000 }],
+  }];
+
+  const wsList = {
+    getSnapshot: () => ({
+      phase: 'ready',
+      items: [{ workspaceId: 'ws-local', title: 'local-demo', path: '/demo/local', sessionIds: ['sess-local-1'] }],
+      pinnedSessionIds: [],
+      archivedSessionIds: [],
+    }),
+    subscribe: () => () => {},
+  };
+  const sessList = {
+    getSnapshot: () => ({
+      ids: ['sess-local-1'],
+      byId: { 'sess-local-1': { id: 'sess-local-1', title: '本机对话', updatedAt: 4000 } },
+    }),
+    subscribe: () => () => {},
+  };
+  const dispose = helpers.installNativeWorkspaceBridge({
+    uiWorkspace: { workspaces: wsList, sessions: sessList },
+    workspaces: { list: wsList },
+    sessions: { list: sessList },
+  });
+
+  try {
+    const tabletWsSnap = wsList.getSnapshot();
+    assert.deepEqual(tabletWsSnap.items.map((w) => w.workspaceId), ['ws-local']);
+    const tabletSessSnap = sessList.getSnapshot();
+    assert.deepEqual(tabletSessSnap.ids, ['sess-local-1']);
+    assert.equal(Boolean(tabletSessSnap.byId['sess-remote-1']), false);
+
+    // 2. 模拟 Android 平板横屏（1280x800）：同样不注入远程工作区
+    win.innerWidth = 1280;
+    win.innerHeight = 800;
+    win.navigator = {
+      userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel Tablet) AppleWebKit/537.36',
+      maxTouchPoints: 5,
+    };
+    win.matchMedia = (q) => ({ matches: q.includes('coarse') });
+    assert.equal(helpers.isRemoteWorkspacesSuppressedOnMobile(), true);
+    assert.deepEqual(wsList.getSnapshot().items.map((w) => w.workspaceId), ['ws-local']);
+
+    // 3. 切回普通桌面环境：恢复正常注入远程 DSH 工作区与会话
+    win.innerWidth = 1440;
+    win.innerHeight = 900;
+    win.navigator = {
+      userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+      maxTouchPoints: 0,
+    };
+    win.matchMedia = () => ({ matches: false });
+    assert.equal(helpers.isRemoteWorkspacesSuppressedOnMobile(), false);
+    const desktopWsIds = wsList.getSnapshot().items.map((w) => w.workspaceId);
+    assert.ok(desktopWsIds.includes('ws-local'));
+    assert.ok(desktopWsIds.includes('dsh-au-remote-ws:dev-remote:ws-remote-1'));
+    assert.equal(Boolean(sessList.getSnapshot().byId['sess-remote-1']), true);
+  } finally {
+    dispose();
+  }
+});
+
 
 

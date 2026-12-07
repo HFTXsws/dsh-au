@@ -26,10 +26,15 @@ import {
   updateMachineServiceProfile,
   normalizeMachineServiceProfile,
   applyDiscoveredLanPeer,
+  buildRuntimeLanRouteId,
+  isRuntimeLanRouteId,
+  mergeRuntimeLanIntoDevices,
+  mergeRuntimeLanIntoRemotes,
   publishLocalLanShare,
   updateSharedDeviceRoute,
   updateSharedRemote,
 } from '../lib/config-store.js';
+import { createLanDiscovery } from '../lib/lan-discovery.js';
 import { removeCloudService } from '../lib/cloud-manifest.js';
 import { applyLocalBinding } from '../lib/local-bindings.js';
 import { createStatusTracker } from '../lib/status-tracker.js';
@@ -653,38 +658,90 @@ test('manual device routes keep LAN endpoints public but runtime identity and cr
   }
 });
 
-test('discovered LAN peers write public lan routes for bound devices without copying identity', () => {
+test('discovered LAN peers stay in memory without dirtying cloud manifest and reuse per-device LAN credentials', () => {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-au-lan-peer-'));
   const cloudPath = join(dir, 'manifest.cloud.json');
   process.env.DSH_AU_CLOUD_MANIFEST_PATH = cloudPath;
   try {
-    writeFileSync(cloudPath, `${JSON.stringify(cloudManifestFixture({
-      devices: [{ id: 'win', name: 'win', routes: [{ id: 'local_win', type: 'local' }] }],
-    }), null, 2)}\n`, 'utf8');
+    const initialText = `${JSON.stringify(cloudManifestFixture({
+      devices: [
+        { id: 'win', name: 'win', routes: [{ id: 'tunnel_win', type: 'tunnel', url: 'https://win.example/' }] },
+        { id: 'mac', name: 'mac', routes: [{ id: 'tunnel_mac', type: 'tunnel', url: 'https://mac.example/' }] },
+      ],
+    }), null, 2)}\n`;
+    writeFileSync(cloudPath, initialText, 'utf8');
 
-    assert.equal(applyDiscoveredLanPeer({
+    const peerResult = applyDiscoveredLanPeer({
       deviceId: 'win',
       url: 'http://192.0.2.19:31990/',
       instanceId: 'must-not-persist',
-    })?.unchanged, false);
-    const first = getSharedDevices()[0].routes.find((route) => route.type === 'lan');
-    assert.equal(first?.id, 'lan_win');
-    assert.equal(first?.url, 'http://192.0.2.19:31990/');
-
-    assert.equal(applyDiscoveredLanPeer({
-      deviceId: 'win',
-      url: 'http://192.0.2.19:31990/',
-    })?.unchanged, true);
+    });
+    assert.equal(peerResult?.persisted, false);
+    assert.equal(peerResult?.route?.id, buildRuntimeLanRouteId('win'));
+    assert.equal(isRuntimeLanRouteId(peerResult?.route?.id), true);
     assert.equal(applyDiscoveredLanPeer({ deviceId: 'unknown', url: 'http://192.0.2.8:31990/' }), null);
-    assert.doesNotMatch(readFileSync(cloudPath, 'utf8'), /must-not-persist|instanceId/);
 
-    const published = publishLocalLanShare('win', ['192.0.2.88', '10.0.0.2'], 31990);
-    assert.equal(published?.unchanged, false);
-    assert.equal(getSharedDevices()[0].routes.find((route) => route.type === 'lan')?.url, 'http://10.0.0.2:31990/');
+    const published = publishLocalLanShare('mac', ['192.0.2.88', '10.0.0.2'], 31990);
+    assert.equal(published?.persisted, false);
+    assert.equal(published?.route?.url, 'http://10.0.0.2:31990/');
+
+    // 云清单磁盘内容必须 100% 保持原样，不被自动发现写脏。
+    assert.equal(readFileSync(cloudPath, 'utf8'), initialText);
+    assert.equal(getSharedDevices().find((d) => d.id === 'win').routes.some((r) => r.type === 'lan'), false);
+
+    // 内存态路由合并：同时注入对端发现路径和本机运行态 LAN 路径
+    const peers = [{ deviceId: 'win', url: 'http://192.0.2.19:31990/' }];
+    const effectiveDevices = mergeRuntimeLanIntoDevices(getSharedDevices(), peers, {
+      localDeviceId: 'mac',
+      lanShareEnabled: true,
+      localLanUrl: 'http://10.0.0.2:31990/',
+    });
+    const winLan = effectiveDevices.find((d) => d.id === 'win').routes.find((r) => r.type === 'lan');
+    const macLan = effectiveDevices.find((d) => d.id === 'mac').routes.find((r) => r.type === 'lan');
+    assert.equal(winLan?.url, 'http://192.0.2.19:31990/');
+    assert.equal(winLan?.autoDiscovered, true);
+    assert.equal(macLan?.url, 'http://10.0.0.2:31990/');
+    assert.equal(macLan?.autoDiscovered, true);
+
+    // 代理池运行态合并：仅按同设备复用 LAN 密码，不跨设备也不借用 tunnel 密码
+    const effectiveRemotes = mergeRuntimeLanIntoRemotes(
+      [{ id: 'tunnel_win', deviceId: 'win', transport: 'tunnel', url: 'https://win.example/', password: 'tunnel-secret' }],
+      getSharedDevices(),
+      peers,
+      {
+        localDeviceId: 'mac',
+        lanCredentials: { win: { username: '', password: 'lan-only-secret' } },
+        remotes: [],
+      },
+    );
+    const runtimeWinRemote = effectiveRemotes.find((r) => r.id === buildRuntimeLanRouteId('win'));
+    assert.equal(runtimeWinRemote?.url, 'http://192.0.2.19:31990/');
+    assert.equal(runtimeWinRemote?.password, 'lan-only-secret');
+    assert.equal(runtimeWinRemote?.autoDiscovered, true);
   } finally {
     delete process.env.DSH_AU_CLOUD_MANIFEST_PATH;
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('lan discovery locks first reachable IP per instanceId within TTL to stop dual-NIC flapping', () => {
+  const seen = [];
+  const discovery = createLanDiscovery({
+    instanceId: 'local-inst',
+    udpPort: 0,
+    getBridgeState: () => ({ enabled: false, port: 0 }),
+    getStatus: () => ({ status: 'idle', statusV2: 'idle', runningCount: 0, waitingCount: 0 }),
+    getDeviceId: () => 'mac',
+    onPeer: (peer) => seen.push(peer.url),
+  });
+  discovery.upsertPeer({ instanceId: 'win-inst', deviceId: 'win', hostname: 'demo-win', bridgePort: 31990 }, '192.0.2.19');
+  discovery.upsertPeer({ instanceId: 'win-inst', deviceId: 'win', hostname: 'demo-win', bridgePort: 31990 }, '192.0.2.44');
+  const peers = discovery.listPeers();
+  assert.equal(peers.length, 1);
+  assert.equal(peers[0].ip, '192.0.2.19');
+  assert.equal(peers[0].url, 'http://192.0.2.19:31990/');
+  assert.deepEqual(seen, ['http://192.0.2.19:31990/', 'http://192.0.2.19:31990/']);
+  discovery.stop();
 });
 
 test('local DSH inventory separates Profile plugins that join cloud sync from local-only plugins', () => {

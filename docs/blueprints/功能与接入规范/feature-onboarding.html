@@ -1,0 +1,1515 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>dsh-au 支持的功能全景与双通道接入规范</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --color-paper: #f5f5f5;
+      --color-paper-2: #ececec;
+      --color-ink: #2d3142;
+      --color-muted: #4f5d75;
+      --color-soft: #5a6580;
+      --color-rule: rgba(45,49,66,0.12);
+      --color-rule-solid: #bfc0c0;
+      --color-accent: #bf4520;
+      --color-accent-tint: rgba(191,69,32,0.08);
+      --color-link: #2e5aa8;
+      --font-sans: 'Geist', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
+      --font-serif: 'Instrument Serif', 'Noto Serif', 'Songti SC', 'SimSun', serif;
+      --font-mono: 'Geist Mono', ui-monospace, Menlo, Consolas, monospace;
+    }
+    body {
+      font-family: var(--font-sans);
+      background: var(--color-paper);
+      color: var(--color-ink);
+      min-height: 100vh;
+      padding: 2.25rem 1.5rem 5rem;
+      line-height: 1.55;
+    }
+    .container { max-width: 1120px; margin: 0 auto; }
+    .bp-topbar {
+      display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;
+      padding: 8px 12px; margin-bottom: 1.5rem; border-radius: 6px;
+      background: #ffffff; border: 1px solid var(--color-rule); font-size: 12px;
+    }
+    .bp-badges { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .bp-badge {
+      display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 4px;
+      font-weight: 600; font-size: 12px; border: 1px solid transparent;
+    }
+    .bp-badge.draft { background: rgba(217,119,6,0.12); color: #92400e; border-color: rgba(217,119,6,0.35); }
+    .bp-badge.tobe { background: rgba(46,90,168,0.10); color: #1e40af; border-color: rgba(46,90,168,0.28); }
+    .header { margin-bottom: 2rem; }
+    .header-eyebrow {
+      font-family: var(--font-mono); font-size: 11px; font-weight: 500;
+      letter-spacing: 0.14em; color: var(--color-muted); margin-bottom: 6px;
+    }
+    h1 {
+      font-family: var(--font-serif); font-size: clamp(1.65rem, 2.5vw + 1rem, 2.25rem);
+      font-weight: 400; line-height: 1.2; margin-bottom: 0.5rem;
+    }
+    .subtitle { color: var(--color-muted); font-size: 0.95rem; max-width: 66ch; }
+    .bp-section { margin-bottom: 2.25rem; }
+    .bp-section h2 { font-size: 1.15rem; font-weight: 600; margin-bottom: 6px; }
+    .bp-meaning {
+      font-size: 0.86rem; color: var(--color-muted); background: #ffffff;
+      border-left: 3px solid var(--color-accent); padding: 6px 10px; border-radius: 0 4px 4px 0;
+      margin-bottom: 12px; border-top: 1px solid var(--color-rule);
+      border-right: 1px solid var(--color-rule); border-bottom: 1px solid var(--color-rule);
+    }
+    .diagram-container { overflow-x: auto; background: transparent; border: none; padding: 0; }
+    svg.bp-svg { width: 100%; min-width: 1000px; display: block; }
+    .bp-table-wrap { overflow-x: auto; background: #ffffff; border: 1px solid var(--color-rule); border-radius: 6px; }
+    table.bp-table { width: 100%; border-collapse: collapse; font-size: 0.84rem; }
+    table.bp-table th, table.bp-table td {
+      text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--color-rule); vertical-align: top;
+    }
+    table.bp-table th { font-weight: 600; color: var(--color-ink); background: rgba(45,49,66,0.03); }
+    table.bp-table tr:last-child td { border-bottom: none; }
+    .tag-manual {
+      display: inline-block; padding: 1px 6px; border-radius: 3px; font-size: 11px; font-weight: 600;
+      background: var(--color-accent-tint); color: var(--color-accent); border: 1px solid rgba(191,69,32,0.3);
+    }
+    .tag-prompt {
+      display: inline-block; padding: 1px 6px; border-radius: 3px; font-size: 11px; font-weight: 600;
+      background: rgba(46,90,168,0.08); color: var(--color-link); border: 1px solid rgba(46,90,168,0.28);
+    }
+    .footer {
+      margin-top: 2rem; padding-top: 1rem; border-top: 1px solid var(--color-rule);
+      font-family: var(--font-mono); font-size: 11px; color: var(--color-soft);
+      display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px;
+    }
+    @media print {
+      .diagram-container { overflow-x: visible; }
+      svg.bp-svg { min-width: 0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="bp-topbar" data-bp-anchor="蓝图状态栏">
+      <div class="bp-badges">
+        <span class="bp-badge draft">草稿 · 待确认</span>
+      </div>
+      <span>主题：dsh-au 功能全景与双通道接入规范</span>
+    </div>
+    <header class="header" data-bp-anchor="页面标题">
+      <p class="header-eyebrow">DSH-AU BLUEPRINT · DRAFT AS-IS</p>
+      <h1>dsh-au 支持的功能与双通道接入规范</h1>
+      <p class="subtitle">简单功能手动点选即用，复杂脚本与同步由界面一键复制提示词交 AI 自动落盘体检。</p>
+    </header>
+
+    <section class="bp-section" data-bp-anchor="1. 功能全景与双通道分流">
+      <h2>1. 功能全景与双通道分流</h2>
+      <p class="bp-meaning"><strong>这张图的意义：</strong>一眼看清五大功能板块如何按门槛归入「手动接入」与「AI 提示词接入」两条通道，并分别落入本机配置或同步仓库。</p>
+      <div class="diagram-container">
+        <svg class="bp-svg" viewBox="0 0 1000 540" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="feature-onboarding-arch-title feature-onboarding-arch-desc">
+          <title id="feature-onboarding-arch-title">dsh-au 五大功能域与双通道分流架构图</title>
+          <desc id="feature-onboarding-arch-desc">展示手动接入与 AI 提示词接入两条入口如何连接五大功能域并落盘至本机配置目录或同步仓库。</desc>
+          <defs>
+            <marker id="s1-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/></marker>
+            <marker id="s1-arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#bf4520"/></marker>
+            <marker id="s1-arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/></marker>
+          </defs>
+          <rect width="100%" height="100%" fill="#f5f5f5"/>
+          <rect x="336" y="20" width="304" height="436" rx="8" fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.12)" stroke-width="1"/>
+          <rect x="424" y="24" width="128" height="16" rx="2" fill="#f5f5f5"/>
+          <text x="488" y="36" fill="#5a6580" font-size="12" font-weight="500" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">五大核心功能域</text>
+          <path data-bp-from="manual-entry" data-bp-to="cap-chat" d="M 240,124 H 276 Q 284,124 284,116 V 96 Q 284,88 292,88 H 356" fill="none" stroke="#bf4520" stroke-width="1.2" marker-end="url(#s1-arrow-accent)"/>
+          <path data-bp-from="manual-entry" data-bp-to="cap-fast" d="M 240,148 H 292 Q 300,148 300,156 V 160 Q 300,168 308,168 H 356" fill="none" stroke="#bf4520" stroke-width="1.2" marker-end="url(#s1-arrow-accent)"/>
+          <path data-bp-from="manual-entry" data-bp-to="cap-fleet" d="M 240,172 H 276 Q 284,172 284,180 V 228 Q 284,236 292,236 H 356" fill="none" stroke="#bf4520" stroke-width="1.2" marker-end="url(#s1-arrow-accent)"/>
+          <path data-bp-from="prompt-entry" data-bp-to="cap-fleet" d="M 240,304 H 292 Q 300,304 300,296 V 268 Q 300,260 308,260 H 356" fill="none" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#s1-arrow-link)"/>
+          <line data-bp-from="prompt-entry" data-bp-to="cap-wb" x1="240" y1="328" x2="356" y2="328" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#s1-arrow-link)"/>
+          <path data-bp-from="prompt-entry" data-bp-to="cap-sync" d="M 240,352 H 276 Q 284,352 284,360 V 400 Q 284,408 292,408 H 356" fill="none" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#s1-arrow-link)"/>
+          <path data-bp-from="cap-chat" data-bp-to="store-local" d="M 620,88 H 680 Q 688,88 688,96 V 116 Q 688,124 696,124 H 736" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#s1-arrow)"/>
+          <path data-bp-from="cap-fast" data-bp-to="store-local" d="M 620,172 H 664 Q 672,172 672,164 V 160 Q 672,152 680,152 H 736" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#s1-arrow)"/>
+          <path data-bp-from="cap-fleet" data-bp-to="store-local" d="M 620,236 H 680 Q 688,236 688,228 V 188 Q 688,180 696,180 H 736" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#s1-arrow)"/>
+          <path data-bp-from="cap-fleet" data-bp-to="store-sync" d="M 620,260 H 664 Q 672,260 672,268 V 296 Q 672,304 680,304 H 736" fill="none" stroke="#4f5d75" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#s1-arrow)"/>
+          <line data-bp-from="cap-wb" data-bp-to="store-sync" x1="620" y1="332" x2="736" y2="332" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#s1-arrow)"/>
+          <path data-bp-from="cap-sync" data-bp-to="store-sync" d="M 620,408 H 680 Q 688,408 688,400 V 368 Q 688,360 696,360 H 736" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#s1-arrow)"/>
+          <g data-bp-node="manual-entry" data-bp-anchor="手动接入通道">
+            <rect x="32" y="104" width="208" height="84" rx="6" fill="#f5f5f5"/>
+            <rect x="32" y="104" width="208" height="84" rx="6" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1.2"/>
+            <rect x="40" y="112" width="52" height="12" rx="2" fill="transparent" stroke="rgba(191,69,32,0.45)" stroke-width="0.8"/>
+            <text x="66" y="121" fill="#bf4520" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">MANUAL</text>
+            <text x="136" y="146" fill="#2d3142" font-size="13" font-weight="600" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">手动接入通道</text>
+            <text x="136" y="168" fill="#4f5d75" font-size="12" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">点选开关、表单与安装脚本</text>
+          </g>
+          <g data-bp-node="prompt-entry" data-bp-anchor="AI 提示词接入通道">
+            <rect x="32" y="284" width="208" height="84" rx="6" fill="#f5f5f5"/>
+            <rect x="32" y="284" width="208" height="84" rx="6" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1.2"/>
+            <rect x="40" y="292" width="52" height="12" rx="2" fill="transparent" stroke="rgba(191,69,32,0.45)" stroke-width="0.8"/>
+            <text x="66" y="301" fill="#bf4520" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">PROMPT</text>
+            <text x="136" y="326" fill="#2d3142" font-size="13" font-weight="600" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">AI 提示词接入通道</text>
+            <text x="136" y="348" fill="#4f5d75" font-size="12" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">一键复制提示词交由 AI</text>
+          </g>
+          <g data-bp-node="cap-chat" data-bp-anchor="对话与界面增强">
+            <rect x="356" y="56" width="264" height="64" rx="6" fill="#f5f5f5"/>
+            <rect x="356" y="56" width="264" height="64" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+            <text x="488" y="84" fill="#2d3142" font-size="13" font-weight="600" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">对话与界面增强</text>
+            <text x="488" y="106" fill="#4f5d75" font-size="12" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">汇报卡片、跨对话交接、续跑与移动端适配</text>
+          </g>
+          <g data-bp-node="cap-fast" data-bp-anchor="快捷操作与效率面板">
+            <rect x="356" y="136" width="264" height="64" rx="6" fill="#f5f5f5"/>
+            <rect x="356" y="136" width="264" height="64" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+            <text x="488" y="164" fill="#2d3142" font-size="13" font-weight="600" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">快捷操作与效率面板</text>
+            <text x="488" y="186" fill="#4f5d75" font-size="12" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">全局快捷键、快捷模型与跨设备待办</text>
+          </g>
+          <g data-bp-node="cap-fleet" data-bp-anchor="多机协同与 Git 监控">
+            <rect x="356" y="216" width="264" height="64" rx="6" fill="#f5f5f5"/>
+            <rect x="356" y="216" width="264" height="64" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+            <text x="488" y="244" fill="#2d3142" font-size="13" font-weight="600" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">多机协同与 Git 监控</text>
+            <text x="488" y="266" fill="#4f5d75" font-size="12" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">远程设备切换、目录监控与顶部动作</text>
+          </g>
+          <g data-bp-node="cap-wb" data-bp-anchor="服务纳管与命令菜单">
+            <rect x="356" y="296" width="264" height="64" rx="6" fill="#f5f5f5"/>
+            <rect x="356" y="296" width="264" height="64" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+            <text x="488" y="324" fill="#2d3142" font-size="13" font-weight="600" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">服务纳管与命令菜单</text>
+            <text x="488" y="346" fill="#4f5d75" font-size="12" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">后台服务启停自启与跨平台脚本分组</text>
+          </g>
+          <g data-bp-node="cap-sync" data-bp-anchor="多机同步与私人扩展">
+            <rect x="356" y="376" width="264" height="64" rx="6" fill="#f5f5f5"/>
+            <rect x="356" y="376" width="264" height="64" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+            <text x="488" y="404" fill="#2d3142" font-size="13" font-weight="600" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">多机同步与私人扩展</text>
+            <text x="488" y="426" fill="#4f5d75" font-size="12" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">模型方案、云插件复刻与自定义扩展页</text>
+          </g>
+          <g data-bp-node="store-local" data-bp-anchor="本机配置目录">
+            <rect x="736" y="104" width="232" height="96" rx="6" fill="#f5f5f5"/>
+            <rect x="736" y="104" width="232" height="96" rx="6" fill="rgba(45,49,66,0.05)" stroke="#4f5d75" stroke-width="1"/>
+            <rect x="744" y="112" width="48" height="12" rx="2" fill="transparent" stroke="rgba(79,93,117,0.5)" stroke-width="0.8"/>
+            <text x="768" y="121" fill="#4f5d75" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">LOCAL</text>
+            <text x="852" y="152" fill="#2d3142" font-size="13" font-weight="600" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">本机配置目录</text>
+            <text x="852" y="176" fill="#4f5d75" font-size="12" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">免建仓即用 · 密码不上云</text>
+          </g>
+          <g data-bp-node="store-sync" data-bp-anchor="同步仓库与只读体检">
+            <rect x="736" y="280" width="232" height="104" rx="6" fill="#f5f5f5"/>
+            <rect x="736" y="280" width="232" height="104" rx="6" fill="rgba(45,49,66,0.05)" stroke="#4f5d75" stroke-width="1"/>
+            <rect x="744" y="288" width="48" height="12" rx="2" fill="transparent" stroke="rgba(79,93,117,0.5)" stroke-width="0.8"/>
+            <text x="768" y="297" fill="#4f5d75" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">SYNC</text>
+            <text x="852" y="330" fill="#2d3142" font-size="13" font-weight="600" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">同步仓库与只读体检</text>
+            <text x="852" y="354" fill="#4f5d75" font-size="12" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">支持叠加同步层与自动体检</text>
+          </g>
+          <line x1="32" y1="484" x2="968" y2="484" stroke="rgba(45,49,66,0.12)" stroke-width="1"/>
+          <rect x="32" y="498" width="16" height="12" rx="2" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1"/>
+          <text x="56" y="509" fill="#4f5d75" font-size="12" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif">接入通道焦点</text>
+          <line x1="172" y1="504" x2="196" y2="504" stroke="#bf4520" stroke-width="1.2" marker-end="url(#s1-arrow-accent)"/>
+          <text x="204" y="509" fill="#4f5d75" font-size="12" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif">手动点选路径</text>
+          <line x1="320" y1="504" x2="344" y2="504" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#s1-arrow-link)"/>
+          <text x="352" y="509" fill="#4f5d75" font-size="12" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif">AI 提示词路径</text>
+          <line x1="472" y1="504" x2="496" y2="504" stroke="#4f5d75" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#s1-arrow)"/>
+          <text x="504" y="509" fill="#4f5d75" font-size="12" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif">按需声明覆盖（悬停任一模块可高亮完整链路）</text>
+        </svg>
+      </div>
+    </section>
+    <section class="bp-section" data-bp-anchor="2. 双通道标准接入闭环">
+      <h2>2. 双通道标准接入闭环</h2>
+      <p class="bp-meaning"><strong>这张图的意义：</strong>展示两类功能在「用户 · 插件界面 · AI 助手」之间的标准流转——手动项点完即存本机，复杂项点一下复制提示词即可由 AI 闭环接入并体检。</p>
+      <div class="diagram-container">
+        <svg class="bp-svg" viewBox="0 0 1000 500" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="feature-onboarding-flow-title feature-onboarding-flow-desc">
+          <title id="feature-onboarding-flow-title">手动接入与 AI 提示词接入双通道泳道流程图</title>
+          <desc id="feature-onboarding-flow-desc">按用户操作、插件界面与后台、AI 助手与只读体检三条泳道对比手动接入三步闭环与 AI 提示词接入五步闭环。</desc>
+          <defs>
+            <marker id="s2-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/></marker>
+            <marker id="s2-arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#bf4520"/></marker>
+            <marker id="s2-arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/></marker>
+          </defs>
+          <rect width="100%" height="100%" fill="#f5f5f5"/>
+          <line x1="24" y1="48" x2="976" y2="48" stroke="rgba(45,49,66,0.16)" stroke-width="1"/>
+          <line x1="24" y1="172" x2="976" y2="172" stroke="rgba(45,49,66,0.12)" stroke-width="1"/>
+          <line x1="24" y1="300" x2="976" y2="300" stroke="rgba(45,49,66,0.12)" stroke-width="1"/>
+          <line x1="24" y1="428" x2="976" y2="428" stroke="rgba(45,49,66,0.16)" stroke-width="1"/>
+          <line x1="148" y1="20" x2="148" y2="428" stroke="rgba(45,49,66,0.14)" stroke-width="1"/>
+          <line x1="552" y1="20" x2="552" y2="428" stroke="rgba(45,49,66,0.16)" stroke-width="1" stroke-dasharray="5,4"/>
+          <text x="86" y="38" fill="#5a6580" font-size="12" font-weight="500" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">角色泳道</text>
+          <text x="352" y="38" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">通道一：手动接入（3 步即刻生效）</text>
+          <text x="764" y="38" fill="#bf4520" font-size="12" font-weight="600" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">通道二：AI 提示词接入（5 步免手写闭环）</text>
+          <text x="86" y="116" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">新用户操作</text>
+          <text x="86" y="240" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">插件界面与后台</text>
+          <text x="86" y="368" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">AI 助手与体检</text>
+          <line data-bp-from="m1" data-bp-to="m2" x1="256" y1="144" x2="256" y2="204" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#s2-arrow)"/>
+          <line data-bp-from="m2" data-bp-to="m3" x1="344" y1="236" x2="368" y2="236" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#s2-arrow)"/>
+          <line data-bp-from="p1" data-bp-to="p2" x1="660" y1="144" x2="660" y2="204" stroke="#bf4520" stroke-width="1.2" marker-end="url(#s2-arrow-accent)"/>
+          <line data-bp-from="p2" data-bp-to="p3" x1="660" y1="268" x2="660" y2="332" stroke="#bf4520" stroke-width="1.2" marker-end="url(#s2-arrow-accent)"/>
+          <line data-bp-from="p3" data-bp-to="p4" x1="752" y1="364" x2="776" y2="364" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#s2-arrow-link)"/>
+          <line data-bp-from="p4" data-bp-to="p5" x1="868" y1="332" x2="868" y2="144" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#s2-arrow-link)"/>
+          <g data-bp-node="m1" data-bp-anchor="手动第1步：点选或安装">
+            <rect x="168" y="80" width="176" height="64" rx="6" fill="#f5f5f5"/>
+            <rect x="168" y="80" width="176" height="64" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+            <text x="256" y="108" fill="#2d3142" font-size="13" font-weight="600" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">1. 点选开关或执行安装</text>
+            <text x="256" y="130" fill="#4f5d75" font-size="12" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">设置页、弹窗或安装脚本</text>
+          </g>
+          <g data-bp-node="m2" data-bp-anchor="手动第2步：写入本机配置">
+            <rect x="168" y="204" width="176" height="64" rx="6" fill="#f5f5f5"/>
+            <rect x="168" y="204" width="176" height="64" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+            <text x="256" y="232" fill="#2d3142" font-size="13" font-weight="600" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">2. 校验并写入本机配置</text>
+            <text x="256" y="254" fill="#4f5d75" font-size="12" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">敏感凭据隔离不上云</text>
+          </g>
+          <g data-bp-node="m3" data-bp-anchor="手动第3步：即时生效">
+            <rect x="368" y="204" width="168" height="64" rx="6" fill="#f5f5f5"/>
+            <rect x="368" y="204" width="168" height="64" rx="6" fill="rgba(45,49,66,0.05)" stroke="#4f5d75" stroke-width="1"/>
+            <text x="452" y="232" fill="#2d3142" font-size="13" font-weight="600" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">3. 界面与宿主即时生效</text>
+            <text x="452" y="254" fill="#4f5d75" font-size="12" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">可选随单机备份留存</text>
+          </g>
+          <g data-bp-node="p1" data-bp-anchor="AI第1步：复制接入提示词">
+            <rect x="568" y="80" width="184" height="64" rx="6" fill="#f5f5f5"/>
+            <rect x="568" y="80" width="184" height="64" rx="6" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1.2"/>
+            <text x="660" y="108" fill="#2d3142" font-size="13" font-weight="600" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">1. 复制 AI 接入提示词</text>
+            <text x="660" y="130" fill="#4f5d75" font-size="12" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">面板内置按钮免翻源码</text>
+          </g>
+          <g data-bp-node="p2" data-bp-anchor="AI第2步：拼装契约上下文">
+            <rect x="568" y="204" width="184" height="64" rx="6" fill="#f5f5f5"/>
+            <rect x="568" y="204" width="184" height="64" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+            <text x="660" y="232" fill="#2d3142" font-size="13" font-weight="600" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">2. 拼装契约与目录说明</text>
+            <text x="660" y="254" fill="#4f5d75" font-size="12" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">附字段规则与脱敏红线</text>
+          </g>
+          <g data-bp-node="p3" data-bp-anchor="AI第3步：AI生成配置落盘">
+            <rect x="568" y="332" width="184" height="64" rx="6" fill="#f5f5f5"/>
+            <rect x="568" y="332" width="184" height="64" rx="6" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1.2"/>
+            <text x="660" y="360" fill="#2d3142" font-size="13" font-weight="600" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">3. AI 生成配置并落盘</text>
+            <text x="660" y="382" fill="#4f5d75" font-size="12" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">按声明写入对应同步层</text>
+          </g>
+          <g data-bp-node="p4" data-bp-anchor="AI第4步：自动运行只读体检">
+            <rect x="776" y="332" width="184" height="64" rx="6" fill="#f5f5f5"/>
+            <rect x="776" y="332" width="184" height="64" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+            <text x="868" y="360" fill="#2d3142" font-size="13" font-weight="600" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">4. 自动运行只读体检</text>
+            <text x="868" y="382" fill="#4f5d75" font-size="12" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">核验脚本路径、语法与导出</text>
+          </g>
+          <g data-bp-node="p5" data-bp-anchor="AI第5步：刷新直接启用">
+            <rect x="776" y="80" width="184" height="64" rx="6" fill="#f5f5f5"/>
+            <rect x="776" y="80" width="184" height="64" rx="6" fill="rgba(45,49,66,0.05)" stroke="#4f5d75" stroke-width="1"/>
+            <text x="868" y="108" fill="#2d3142" font-size="13" font-weight="600" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">5. 刷新面板直接启用</text>
+            <text x="868" y="130" fill="#4f5d75" font-size="12" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">服务、动作或扩展就绪</text>
+          </g>
+          <line x1="24" y1="452" x2="976" y2="452" stroke="rgba(45,49,66,0.12)" stroke-width="1"/>
+          <rect x="24" y="466" width="16" height="12" rx="2" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1"/>
+          <text x="48" y="477" fill="#4f5d75" font-size="12" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif">提示词交接关键步</text>
+          <line x1="184" y1="472" x2="208" y2="472" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#s2-arrow)"/>
+          <text x="216" y="477" fill="#4f5d75" font-size="12" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif">手动流转</text>
+          <line x1="300" y1="472" x2="324" y2="472" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#s2-arrow-link)"/>
+          <text x="332" y="477" fill="#4f5d75" font-size="12" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif">体检验收回流（悬停节点查看上下游步骤）</text>
+        </svg>
+      </div>
+    </section>
+    <section class="bp-section" data-bp-anchor="3. 全量功能归属与四层存储栈">
+      <h2>3. 全量功能归属与四层存储栈</h2>
+      <p class="bp-meaning"><strong>这张图的意义：</strong>把插件支持的全部 14 项具体功能逐一对号入座到对应接入方式与存储层，守住「日常配置免写文件、敏感密码绝不上云」底线。</p>
+      <div class="diagram-container">
+        <svg class="bp-svg" viewBox="0 0 1000 424" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="feature-onboarding-layers-title feature-onboarding-layers-desc">
+          <title id="feature-onboarding-layers-title">dsh-au 十四项功能归属与四层存储隔离图</title>
+          <desc id="feature-onboarding-layers-desc">从上到下按手动设置开关、面板手动直管、AI 接入单机与叠加层、AI 接入共享云层四级展示全部十四项功能与落盘边界。</desc>
+          <defs>
+            <marker id="s3-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/></marker>
+          </defs>
+          <rect width="100%" height="100%" fill="#f5f5f5"/>
+          <text x="48" y="56" fill="#5a6580" font-size="12" font-weight="500" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">单机即用</text>
+          <line x1="48" y1="68" x2="48" y2="292" stroke="#4f5d75" stroke-width="1" marker-end="url(#s3-arrow)"/>
+          <text x="48" y="316" fill="#5a6580" font-size="12" font-weight="500" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">跨机扩展</text>
+          <g data-bp-anchor="L1：手动设置开关层">
+            <rect x="96" y="24" width="872" height="72" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+            <line x1="256" y1="36" x2="256" y2="84" stroke="rgba(45,49,66,0.12)" stroke-width="1"/>
+            <text x="116" y="50" fill="#5a6580" font-size="10" font-family="'Geist Mono', monospace" letter-spacing="0.08em">L1 · MANUAL</text>
+            <text x="116" y="74" fill="#2d3142" font-size="13" font-weight="600" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif">手动设置开关</text>
+            <text x="276" y="52" fill="#2d3142" font-size="13" font-weight="600" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif">结构化汇报卡片 · 跨对话交接按钮 · 智能恢复与续跑 · 禁建目标与全权限 · 移动端适配与窗口</text>
+            <text x="276" y="76" fill="#4f5d75" font-size="12" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif">设置页直接点选或改默认标题 → 写入本机配置实时生效（侵入对话与网关策略出厂默认关闭）</text>
+          </g>
+          <g data-bp-anchor="L2：面板手动直管层">
+            <rect x="96" y="104" width="872" height="72" rx="6" fill="#ececec" stroke="#4f5d75" stroke-width="1"/>
+            <line x1="256" y1="116" x2="256" y2="164" stroke="rgba(45,49,66,0.12)" stroke-width="1"/>
+            <text x="116" y="130" fill="#5a6580" font-size="10" font-family="'Geist Mono', monospace" letter-spacing="0.08em">L2 · PANEL</text>
+            <text x="116" y="154" fill="#2d3142" font-size="13" font-weight="600" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif">面板手动直管</text>
+            <text x="276" y="132" fill="#2d3142" font-size="13" font-weight="600" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif">多机顶栏与受控远端 · 全局快捷键与 1-9 快捷模型 · 跨设备待办 · Git 目录监控 · 本地安装脚本</text>
+            <text x="276" y="156" fill="#4f5d75" font-size="12" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif">在对应弹窗增删目录、槽位与远程连接 → 存本机配置与单机备份，连接密码与令牌仅留本机</text>
+          </g>
+          <g data-bp-anchor="L3：AI接入单机与私有层" data-bp-changed="私人扩展补齐原生工作区形态、模型强度菜单与条目更多菜单">
+            <rect x="96" y="184" width="872" height="72" rx="6" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1.2"/>
+            <line x1="256" y1="196" x2="256" y2="244" stroke="rgba(191,69,32,0.25)" stroke-width="1"/>
+            <text x="116" y="210" fill="#bf4520" font-size="10" font-family="'Geist Mono', monospace" letter-spacing="0.08em">L3 · PROMPT</text>
+            <text x="116" y="234" fill="#2d3142" font-size="13" font-weight="600" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif">AI 接单机与私层</text>
+            <text x="276" y="212" fill="#2d3142" font-size="13" font-weight="600" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif">Git 自定义按钮 · 后台服务纳管 · 私人扩展（原生工作区 / 分组树与更多菜单 / 原生模型菜单）</text>
+            <text x="276" y="236" fill="#4f5d75" font-size="12" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif">面板内置「复制 AI 接入提示词」→ AI 落盘单机备份或叠加同步层并跑只读体检</text>
+          </g>
+          <g data-bp-anchor="L4：AI接入共享云层">
+            <rect x="96" y="264" width="872" height="72" rx="6" fill="#ffffff" stroke="#4f5d75" stroke-width="1"/>
+            <line x1="256" y1="276" x2="256" y2="324" stroke="rgba(45,49,66,0.12)" stroke-width="1"/>
+            <text x="116" y="290" fill="#5a6580" font-size="10" font-family="'Geist Mono', monospace" letter-spacing="0.08em">L4 · CLOUD</text>
+            <text x="116" y="314" fill="#2d3142" font-size="13" font-weight="600" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif">AI 接共享云层</text>
+            <text x="276" y="292" fill="#2d3142" font-size="13" font-weight="600" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif">同步仓库初始化 · 统一命令菜单 · 跨机模型方案与官方设置同步 · 云插件快照复刻</text>
+            <text x="276" y="316" fill="#4f5d75" font-size="12" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif">「复制 AI 提示词」生成共享清单 + 界面勾选预览还原 → 跨电脑共享零绝对路径与零凭据</text>
+          </g>
+          <line x1="96" y1="364" x2="968" y2="364" stroke="rgba(45,49,66,0.12)" stroke-width="1"/>
+          <rect x="96" y="378" width="16" height="12" rx="2" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+          <text x="120" y="389" fill="#4f5d75" font-size="12" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif">手动直配层（L1–L2）</text>
+          <rect x="268" y="378" width="16" height="12" rx="2" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1"/>
+          <text x="292" y="389" fill="#4f5d75" font-size="12" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif">本次重点归位层（L3：消灭无入口隐藏文件，补齐 AI 提示词入口）</text>
+        </svg>
+      </div>
+    </section>
+    <section class="bp-section" data-bp-anchor="4. 私人扩展三档复用与原生接入" data-bp-changed="新增私人扩展三档界面复用原则、工作区形态、条目更多菜单与原生模型菜单">
+      <h2>4. 私人扩展三档复用与原生接入</h2>
+      <p class="bp-meaning"><strong>这张图的意义：</strong>一眼看清外部助手接入时侧边栏三档选型（优先全原生、次选统一画、最后才自绘）如何汇聚到 DSH 原生对话页、原生模型强度菜单与只读体检。</p>
+      <div class="diagram-container">
+        <svg class="bp-svg" viewBox="0 0 1000 440" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="feature-onboarding-ext-title feature-onboarding-ext-desc">
+          <title id="feature-onboarding-ext-title">私人扩展三档界面复用与原生对话接入架构图</title>
+          <desc id="feature-onboarding-ext-desc">展示工作区形态、分组树形态与扩展自绘三档侧边栏如何衔接 DSH 原生对话页、原生模型与强度菜单及只读扩展体检。</desc>
+          <defs>
+            <marker id="s4-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/></marker>
+            <marker id="s4-arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#bf4520"/></marker>
+            <marker id="s4-arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/></marker>
+          </defs>
+          <rect width="100%" height="100%" fill="#f5f5f5"/>
+          <rect x="16" y="18" width="304" height="352" rx="8" fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.12)" stroke-width="1"/>
+          <rect x="78" y="10" width="180" height="16" rx="2" fill="#f5f5f5"/>
+          <text x="168" y="22" fill="#5a6580" font-size="12" font-weight="500" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">侧边栏三档选型（由上优先）</text>
+          <path data-bp-from="tier-ws" data-bp-to="native-chat" d="M 308,91 H 384" fill="none" stroke="#bf4520" stroke-width="1.4" marker-end="url(#s4-arrow-accent)"/>
+          <path data-bp-from="tier-tree" data-bp-to="native-chat" d="M 308,201 H 344 Q 352,201 352,193 V 131 Q 352,123 360,123 H 384" fill="none" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#s4-arrow-link)"/>
+          <path data-bp-from="tier-custom" data-bp-to="native-chat" d="M 308,311 H 352 Q 360,311 360,303 V 155 Q 360,147 368,147 H 384" fill="none" stroke="#4f5d75" stroke-width="1.1" stroke-dasharray="5,4" marker-end="url(#s4-arrow)"/>
+          <path data-bp-from="native-chat" data-bp-to="ext-server" d="M 664,104 H 736" fill="none" stroke="#bf4520" stroke-width="1.4" marker-end="url(#s4-arrow-accent)"/>
+          <path data-bp-from="native-model" data-bp-to="ext-server" d="M 664,244 H 696 Q 704,244 704,236 V 146 Q 704,138 712,138 H 736" fill="none" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#s4-arrow-link)"/>
+          <path data-bp-from="ext-server" data-bp-to="native-model" d="M 736,154 H 720 Q 712,154 712,162 V 262 Q 712,270 704,270 H 664" fill="none" stroke="#4f5d75" stroke-width="1.1" stroke-dasharray="5,4" marker-end="url(#s4-arrow)"/>
+          <line data-bp-from="ext-server" data-bp-to="ext-doctor" x1="854" y1="174" x2="854" y2="204" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#s4-arrow)"/>
+          <path data-bp-from="tier-ws" data-bp-to="ext-server" d="M 168,48 V 36 Q 168,28 176,28 H 846 Q 854,28 854,36 V 64" fill="none" stroke="#bf4520" stroke-width="1.1" stroke-dasharray="5,4" marker-end="url(#s4-arrow-accent)"/>
+          <g data-bp-node="tier-ws" data-bp-anchor="① 工作区形态（全原生）" data-bp-changed="新增：免写前端脚本直接进入 DSH 原生工作区侧边栏">
+            <rect x="28" y="48" width="280" height="86" rx="6" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1.4"/>
+            <text x="44" y="72" fill="#bf4520" font-size="10" font-family="'Geist Mono', monospace" letter-spacing="0.06em">① DSH 原生 · 优先选用</text>
+            <text x="44" y="95" fill="#2d3142" font-size="13.5" font-weight="600" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif">工作区形态侧边栏</text>
+            <text x="44" y="117" fill="#4f5d75" font-size="11.5" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif">免写前端，项目与会话直入原生侧栏与新会话</text>
+          </g>
+          <g data-bp-node="tier-tree" data-bp-anchor="② 分组树形态（统一仿原生）" data-bp-changed="新增条目「…」更多菜单（悬停/触屏可用、实底防透字）">
+            <rect x="28" y="158" width="280" height="86" rx="6" fill="#ffffff" stroke="#2e5aa8" stroke-width="1.2"/>
+            <text x="44" y="182" fill="#2e5aa8" font-size="10" font-family="'Geist Mono', monospace" letter-spacing="0.06em">② 插件统一画 · 沿用原生样式</text>
+            <text x="44" y="205" fill="#2d3142" font-size="13.5" font-weight="600" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif">分组树与条目更多菜单</text>
+            <text x="44" y="227" fill="#4f5d75" font-size="11.5" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif">按来源分多组，扩展只给数据与行尾「…」菜单</text>
+          </g>
+          <g data-bp-node="tier-custom" data-bp-anchor="③ 扩展自绘（仅特殊形态）">
+            <rect x="28" y="268" width="280" height="86" rx="6" fill="#ececec" stroke="#4f5d75" stroke-width="1"/>
+            <text x="44" y="292" fill="#5a6580" font-size="10" font-family="'Geist Mono', monospace" letter-spacing="0.06em">③ 扩展自绘 · 兜底形态</text>
+            <text x="44" y="315" fill="#2d3142" font-size="13.5" font-weight="600" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif">专属花名册与业务配置页</text>
+            <text x="44" y="337" fill="#4f5d75" font-size="11.5" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif">仅限 DSH 无对应界面的解锁页、表单与花名册</text>
+          </g>
+          <g data-bp-node="native-chat" data-bp-anchor="DSH 原生对话页">
+            <rect x="384" y="64" width="280" height="110" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1.2"/>
+            <text x="400" y="90" fill="#5a6580" font-size="10" font-family="'Geist Mono', monospace" letter-spacing="0.06em">NATIVE CONVERSATION</text>
+            <text x="400" y="114" fill="#2d3142" font-size="14" font-weight="600" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif">DSH 原生对话页与输入框</text>
+            <text x="400" y="138" fill="#4f5d75" font-size="12" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif">统一复用消息气泡、附件、流式输出与停止</text>
+            <text x="400" y="158" fill="#4f5d75" font-size="12" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif">空会话自动补开场引导，重启后仍记得归属</text>
+          </g>
+          <g data-bp-node="native-model" data-bp-anchor="DSH 原生模型与强度菜单" data-bp-changed="新增：扩展独立成组进入原生模型与推理强度菜单">
+            <rect x="384" y="204" width="280" height="110" rx="6" fill="rgba(46,90,168,0.07)" stroke="#2e5aa8" stroke-width="1.3"/>
+            <text x="400" y="230" fill="#2e5aa8" font-size="10" font-family="'Geist Mono', monospace" letter-spacing="0.06em">NATIVE MODEL PICKER</text>
+            <text x="400" y="254" fill="#2d3142" font-size="14" font-weight="600" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif">原生模型与强度选择菜单</text>
+            <text x="400" y="278" fill="#4f5d75" font-size="12" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif">每个扩展在菜单独立成组并自带推理强度档位</text>
+            <text x="400" y="298" fill="#4f5d75" font-size="12" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif">普通本机会话误选扩展模型时自动拦下提示</text>
+          </g>
+          <g data-bp-node="ext-server" data-bp-anchor="扩展服务端统一契约">
+            <rect x="736" y="64" width="236" height="110" rx="6" fill="#ffffff" stroke="#bf4520" stroke-width="1.2"/>
+            <text x="752" y="90" fill="#bf4520" font-size="10" font-family="'Geist Mono', monospace" letter-spacing="0.06em">EXTENSION SERVER</text>
+            <text x="752" y="114" fill="#2d3142" font-size="14" font-weight="600" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif">扩展服务端契约</text>
+            <text x="752" y="138" fill="#4f5d75" font-size="12" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif">按需声明工作区、新建与模型清单</text>
+            <text x="752" y="158" fill="#4f5d75" font-size="12" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif">只放私人同步仓，插件出厂零内置</text>
+          </g>
+          <g data-bp-node="ext-doctor" data-bp-anchor="扩展只读体检">
+            <rect x="736" y="204" width="236" height="110" rx="6" fill="#ececec" stroke="#4f5d75" stroke-width="1"/>
+            <text x="752" y="230" fill="#5a6580" font-size="10" font-family="'Geist Mono', monospace" letter-spacing="0.06em">READ-ONLY DOCTOR</text>
+            <text x="752" y="254" fill="#2d3142" font-size="14" font-weight="600" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif">扩展只读体检门禁</text>
+            <text x="752" y="278" fill="#4f5d75" font-size="12" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif">自动试调工作区清单与模型结构</text>
+            <text x="752" y="298" fill="#4f5d75" font-size="12" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif">工作区形态免写前端脚本直接放行</text>
+          </g>
+          <line x1="28" y1="386" x2="972" y2="386" stroke="rgba(45,49,66,0.12)" stroke-width="1"/>
+          <rect x="28" y="400" width="16" height="12" rx="2" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1"/>
+          <text x="52" y="411" fill="#4f5d75" font-size="12" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif">原生优先（工作区形态）</text>
+          <rect x="214" y="400" width="16" height="12" rx="2" fill="#ffffff" stroke="#2e5aa8" stroke-width="1"/>
+          <text x="238" y="411" fill="#4f5d75" font-size="12" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif">插件统一画与原生模型菜单</text>
+          <rect x="424" y="400" width="16" height="12" rx="2" fill="#ececec" stroke="#4f5d75" stroke-width="1"/>
+          <text x="448" y="411" fill="#4f5d75" font-size="12" font-family="'Geist', 'PingFang SC', 'Microsoft YaHei', sans-serif">特殊场景自绘与只读体检</text>
+        </svg>
+      </div>
+    </section>
+    <section class="bp-section" data-bp-anchor="5. 全功能接入核对清单">
+      <h2>5. 全量功能与接入方式核对表</h2>
+      <div class="bp-table-wrap">
+        <table class="bp-table">
+          <thead>
+            <tr><th>功能项</th><th>接入方式</th><th>新用户操作入口与预期表现</th><th>默认状态</th></tr>
+          </thead>
+          <tbody>
+            <tr data-bp-anchor="表项1：插件安装与控制脚本"><td>1. 插件安装与本机控制命令</td><td><span class="tag-manual">手动接入</span></td><td>插件市场点击安装，或运行仓库本地安装脚本自动生成命令行入口</td><td>装完即用</td></tr>
+            <tr data-bp-anchor="表项2：侧栏窗口与移动端适配"><td>2. 侧边栏入口、窗口还原与移动端适配</td><td><span class="tag-manual">手动接入</span></td><td>设置页点选开关；手机平板触控视口自动折叠顶栏并启用侧滑抽屉</td><td>默认关闭</td></tr>
+            <tr data-bp-anchor="表项3：全权限与禁建目标"><td>3. 默认完全权限与禁止新建目标</td><td><span class="tag-manual">手动接入</span></td><td>设置页点选开关，工具层实时生效</td><td>默认关闭</td></tr>
+            <tr data-bp-anchor="表项4：结构化汇报卡片"><td>4. 结构化汇报卡片（含步骤清单）</td><td><span class="tag-manual">手动</span> + <span class="tag-prompt">AI 提示词</span></td><td>设置页开关并直改默认标题；高阶提示词定制点「复制 AI 提示词」</td><td>默认关闭</td></tr>
+            <tr data-bp-anchor="表项5：跨对话交接"><td>5. 跨对话交接（代码块发新对话）</td><td><span class="tag-manual">手动接入</span></td><td>新增设置开关控制代码块快捷按钮与交接工具，弹窗选设备与模型</td><td>默认关闭</td></tr>
+            <tr data-bp-anchor="表项6：智能恢复与续跑"><td>6. 智能恢复与自动续跑</td><td><span class="tag-manual">手动接入</span></td><td>设置页主开关与规则弹窗，补齐内容过滤换说法、流超时分片独立开关</td><td>默认关闭</td></tr>
+            <tr data-bp-anchor="表项7：快捷键与快捷模型"><td>7. 快捷键与 1–9 快捷模型</td><td><span class="tag-manual">手动接入</span></td><td>设置页或快捷面板点选绑定按键与模型槽位，可选勾选跨机同步</td><td>默认关闭</td></tr>
+            <tr data-bp-anchor="表项8：跨设备待办"><td>8. 跨设备待办面板</td><td><span class="tag-manual">手动接入</span></td><td>侧边栏直接新建、勾选并绑定远程或本机对话跳转</td><td>默认开启</td></tr>
+            <tr data-bp-anchor="表项9：多机顶栏与受控远端"><td>9. 多机顶栏与受控远端工作区</td><td><span class="tag-manual">手动接入</span></td><td>顶栏管理弹窗添加局域网/隧道地址、设密码与锁屏断连</td><td>默认开启</td></tr>
+            <tr data-bp-anchor="表项10：Git目录监控"><td>10. Git 工作区只读状态监控</td><td><span class="tag-manual">手动接入</span></td><td>弹窗内点击「监控目录」增删路径，纯本地扫描改动与未推送分支</td><td>空列表起步</td></tr>
+            <tr data-bp-anchor="表项11：Git自定义动作按钮"><td>11. Git 弹窗顶部自定义动作按钮</td><td><span class="tag-prompt">AI 提示词接入</span></td><td>弹窗提供「复制 AI 接入提示词」，由 AI 注册新开对话指令或终端脚本</td><td>出厂零按钮</td></tr>
+            <tr data-bp-anchor="表项12：后台常驻服务"><td>12. 后台常驻服务纳管与自启</td><td><span class="tag-prompt">AI 提示词</span> + <span class="tag-manual">手动</span></td><td>工作台点击「复制 AI 提示词」登记脚本并跑体检；面板手动点启停自启</td><td>按绑定加载</td></tr>
+            <tr data-bp-anchor="表项13：统一命令菜单"><td>13. 统一命令菜单</td><td><span class="tag-prompt">AI 提示词</span> + <span class="tag-manual">手动</span></td><td>工作台空态或菜单页点「复制 AI 提示词」登记脚本组；手动点运行收藏</td><td>未配显引导</td></tr>
+            <tr data-bp-anchor="表项14：同步仓库与私人扩展" data-bp-changed="补充私人扩展原生工作区形态、条目更多菜单、原生模型与强度菜单"><td>14. 同步仓库、模型方案、云插件与私人扩展</td><td><span class="tag-prompt">AI 提示词</span> + <span class="tag-manual">手动</span></td><td>设置页填仓库路径并复制提示词初始化方案或开发扩展（支持原生工作区形态、分组树与更多菜单、原生模型强度菜单）；勾选预览还原</td><td>出厂零私有</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+    <footer class="footer">
+      <span>dsh-au · 双通道接入蓝图</span>
+      <span>划词即可贴便签</span>
+    </footer>
+  </div>
+<!-- AU-BLUEPRINT-RESPONSIVE-START -->
+<style>
+  .view-switch { display: inline-flex; gap: 4px; margin-bottom: 8px; background: #ececec; padding: 3px; border-radius: 5px; border: 1px solid rgba(45,49,66,0.12); }
+  .view-switch button { border: none; background: transparent; color: #4f5d75; padding: 3px 9px; border-radius: 4px; font: 500 12px/1.3 var(--font-sans); cursor: pointer; }
+  .view-switch button.active { background: #ffffff; color: #2d3142; font-weight: 600; }
+  .bp-flow-mobile { display: none; flex-direction: column; gap: 8px; }
+  .bp-flow-card { background: #ffffff; border: 1px solid rgba(45,49,66,0.14); border-radius: 6px; padding: 10px 12px; }
+  .bp-flow-card.is-focal { background: rgba(191,69,32,0.06); border-color: rgba(191,69,32,0.45); }
+  .bp-flow-card strong { display: block; font-size: 14px; color: #2d3142; margin-bottom: 3px; }
+  .bp-flow-card span { display: block; font-size: 13px; color: #4f5d75; }
+  .bp-diagram-wrap[data-mode="portrait"] .diagram-container { display: none; }
+  .bp-diagram-wrap[data-mode="portrait"] .bp-flow-mobile { display: flex; }
+  @media (max-width: 859px) {
+    .bp-diagram-wrap[data-mode="auto"] .diagram-container { display: none; }
+    .bp-diagram-wrap[data-mode="auto"] .bp-flow-mobile { display: flex; }
+  }
+</style>
+<script>
+(function () {
+  Array.prototype.forEach.call(document.querySelectorAll('.bp-section .diagram-container'), function (dc) {
+    var svg = dc.querySelector('svg');
+    if (!svg) return;
+    var groups = Array.prototype.slice.call(svg.querySelectorAll('g[data-bp-anchor]'));
+    if (!groups.length) return;
+    var wrap = document.createElement('div');
+    wrap.className = 'bp-diagram-wrap';
+    wrap.setAttribute('data-mode', 'auto');
+    dc.parentNode.insertBefore(wrap, dc);
+    var sw = document.createElement('div');
+    sw.className = 'view-switch';
+    [['auto', '自动'], ['landscape', '横屏全景'], ['portrait', '竖屏流式']].forEach(function (pair) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = pair[1];
+      if (pair[0] === 'auto') b.className = 'active';
+      b.addEventListener('click', function () {
+        wrap.setAttribute('data-mode', pair[0]);
+        Array.prototype.forEach.call(sw.querySelectorAll('button'), function (x) { x.classList.remove('active'); });
+        b.classList.add('active');
+      });
+      sw.appendChild(b);
+    });
+    var mob = document.createElement('div');
+    mob.className = 'bp-flow-mobile';
+    groups.forEach(function (g) {
+      var texts = Array.prototype.slice.call(g.querySelectorAll('text')).map(function (t) { return (t.textContent || '').trim(); }).filter(Boolean);
+      var filtered = texts.filter(function (t) { return !/^(MANUAL|PROMPT|LOCAL|SYNC|L[1-4]\s*·)/.test(t); });
+      var title = filtered[0] || g.getAttribute('data-bp-anchor');
+      var desc = filtered.slice(1).join(' · ');
+      var card = document.createElement('div');
+      var isFocal = !!g.querySelector('rect[stroke="#bf4520"]');
+      card.className = 'bp-flow-card' + (isFocal ? ' is-focal' : '');
+      card.setAttribute('data-bp-anchor', g.getAttribute('data-bp-anchor') || title);
+      if (g.hasAttribute('data-bp-changed')) card.setAttribute('data-bp-changed', g.getAttribute('data-bp-changed'));
+      var st = document.createElement('strong');
+      st.textContent = title;
+      card.appendChild(st);
+      if (desc) {
+        var sp = document.createElement('span');
+        sp.textContent = desc;
+        card.appendChild(sp);
+      }
+      mob.appendChild(card);
+    });
+    wrap.appendChild(sw);
+    wrap.appendChild(dc);
+    wrap.appendChild(mob);
+  });
+})();
+</script>
+<!-- AU-BLUEPRINT-RESPONSIVE-END -->
+<!-- AU-BLUEPRINT-ANNOTATION-START -->
+<div id="au-bp-meta"
+     data-bp-id="feature-onboarding"
+     data-bp-path="docs/blueprints/功能与接入规范/feature-onboarding.blueprint.md"
+     data-bp-title="dsh-au 支持的功能全景与双通道接入规范"
+     hidden></div>
+<style>
+  svg, svg * { user-select: none; -webkit-user-select: none; }
+  body.au-bp-annotating svg text, body.au-bp-annotating svg tspan { cursor: text; }
+  .au-bp-svg-sel-rect { fill: rgba(37, 99, 235, 0.28); pointer-events: none; }
+  .au-bp-pin {
+    position: absolute; z-index: 9990; transform: translate(-50%, -50%);
+    width: 24px; height: 24px; border-radius: 50%; border: 2px solid #fff;
+    background: #bf4520; color: #fff; font: 600 11px/20px ui-monospace, monospace;
+    text-align: center; cursor: pointer; box-shadow: 0 2px 8px rgba(0,0,0,0.22);
+    user-select: none;
+  }
+  .au-bp-pin:hover { transform: translate(-50%, -50%) scale(1.12); }
+  .au-bp-pop {
+    position: absolute; z-index: 9995; width: min(320px, calc(100vw - 24px)); background: #fff;
+    border: 1px solid rgba(45,49,66,0.18); border-radius: 8px; padding: 10px;
+    box-shadow: 0 10px 28px rgba(45,49,66,0.18); font: 13px/1.45 system-ui, sans-serif; color: #2d3142;
+  }
+  .au-bp-pop-anchor { font-size: 11px; color: #5a6580; margin-bottom: 6px; word-break: break-all; }
+  .au-bp-pop-quote {
+    font-size: 12px; color: #2d3142; background: rgba(191,69,32,0.08); border-left: 3px solid #bf4520;
+    padding: 4px 8px; border-radius: 3px; margin-bottom: 7px; word-break: break-word;
+  }
+  .au-bp-sel-btn {
+    position: fixed; left: 50%; bottom: 72px; transform: translateX(-50%); z-index: 9997;
+    background: #bf4520; color: #fff; border: 1px solid rgba(255,255,255,0.25); border-radius: 999px;
+    padding: 7px 14px; font: 600 12px/1.3 system-ui, sans-serif; cursor: pointer;
+    box-shadow: 0 6px 20px rgba(191,69,32,0.35); max-width: calc(100vw - 28px);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .au-bp-pop textarea {
+    width: 100%; min-height: 68px; resize: vertical; padding: 6px 8px;
+    border: 1px solid rgba(45,49,66,0.2); border-radius: 5px; font: inherit; color: #2d3142;
+  }
+  .au-bp-pop-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 8px; }
+  .au-bp-bar {
+    position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 9998;
+    display: flex; align-items: center; gap: 6px; flex-wrap: wrap; width: max-content; max-width: calc(100vw - 24px);
+    background: #2d3142; color: #fff; padding: 8px 10px; border-radius: 8px;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.22); font: 12px/1.3 system-ui, sans-serif;
+  }
+  .au-bp-bar.collapsed {
+    left: auto; right: 14px; transform: none; width: auto; padding: 6px 10px; border-radius: 999px;
+  }
+  .au-bp-bar.collapsed .au-bp-hide-when-collapsed { display: none !important; }
+  @media (max-width: 640px) {
+    .au-bp-bar:not(.collapsed) { left: 10px; right: 10px; transform: none; width: auto; max-width: none; bottom: 10px; padding: 7px 9px; gap: 5px; }
+    .au-bp-btn { padding: 4px 8px; font-size: 11px; }
+  }
+  .au-bp-btn {
+    border: 1px solid rgba(255,255,255,0.25); background: transparent; color: #fff;
+    border-radius: 5px; padding: 5px 10px; font: 500 12px/1.3 system-ui, sans-serif; cursor: pointer;
+  }
+  .au-bp-btn:hover { background: rgba(255,255,255,0.12); }
+  .au-bp-btn.primary { background: #bf4520; border-color: #bf4520; }
+  .au-bp-btn.verify { background: #1f7a4c; border-color: #1f7a4c; }
+  .au-bp-btn.changed-jump { background: rgba(22,163,74,0.22); border-color: #4ade80; color: #bbf7d0; }
+  .au-bp-btn.pop-btn { color: #2d3142; border-color: rgba(45,49,66,0.22); }
+  .au-bp-btn.pop-save { background: #2d3142; border-color: #2d3142; color: #fff; }
+  .au-bp-status { font-size: 12px; color: #d5d8e0; }
+  .au-bp-sync { font-size: 12px; padding: 2px 7px; border-radius: 999px; background: rgba(255,255,255,0.10); color: #d5d8e0; }
+  .au-bp-sync.online { background: rgba(31,122,76,0.32); color: #9ff0c2; }
+  [data-bp-changed]:not(svg):not(g):not(rect):not(path):not(text) {
+    position: relative; outline: 2px dashed #16a34a; outline-offset: 4px;
+    background-color: rgba(22,163,74,0.10) !important; border-radius: 6px;
+  }
+  .au-bp-chg-tag {
+    position: absolute; top: 6px; right: 8px; z-index: 9980; pointer-events: none;
+    background: #15803d; color: #fff; font: 600 10px/18px system-ui, sans-serif;
+    padding: 0 7px; border-radius: 999px; box-shadow: 0 2px 6px rgba(21,128,61,0.28);
+  }
+  @keyframes au-bp-flash { 0%,100% { box-shadow: 0 0 0 0 rgba(22,163,74,0); } 50% { box-shadow: 0 0 0 8px rgba(22,163,74,0.34); } }
+  .au-bp-flash { animation: au-bp-flash 0.9s ease 2; }
+  @keyframes au-bp-svg-flash { 0%,100% { filter: drop-shadow(0 0 0 rgba(22,163,74,0)); } 50% { filter: drop-shadow(0 0 10px rgba(22,163,74,0.88)); } }
+  .au-bp-svg-flash { animation: au-bp-svg-flash 0.85s ease 2; }
+  @media print {
+    .au-bp-bar, .au-bp-pin, .au-bp-pop, .au-bp-sel-btn, .au-bp-chg-tag, .au-bp-svg-chg-box { display: none !important; }
+    [data-bp-changed] { outline: none !important; }
+  }
+</style>
+<script>
+(function () {
+  var meta = document.getElementById('au-bp-meta');
+  if (!meta) return;
+  var bpId = meta.getAttribute('data-bp-id') || 'default';
+  var bpPath = meta.getAttribute('data-bp-path') || '';
+  var bpTitle = meta.getAttribute('data-bp-title') || document.title;
+  var storageKey = 'au-bp-pins:' + bpId;
+  var tsKey = 'au-bp-pins-ts:' + bpId;
+  var bridgeUrl = 'http://127.0.0.1:19836';
+  var activeTransport = '';
+  var annotating = true;
+  var pins = [];
+  var localTs = 0;
+  var activePop = null;
+
+  try { pins = JSON.parse(localStorage.getItem(storageKey) || '[]') || []; } catch (_) { pins = []; }
+  try { localTs = Number(localStorage.getItem(tsKey) || '0') || 0; } catch (_) { localTs = 0; }
+  if (pins.length && !localTs) { localTs = Date.now(); try { localStorage.setItem(tsKey, String(localTs)); } catch (_) {} }
+
+  function updateSyncBadge(text, online) {
+    if (!syncEl) return;
+    syncEl.textContent = text;
+    syncEl.className = 'au-bp-sync' + (online ? ' online' : '');
+  }
+
+  function resolveDshOrigin() {
+    if (/^https?:$/.test(location.protocol) && location.origin && location.origin !== 'null') return location.origin;
+    try {
+      if (window.parent && window.parent !== window && window.parent.location && /^https?:$/.test(window.parent.location.protocol)) {
+        return window.parent.location.origin;
+      }
+    } catch (_) {}
+    if (document.referrer) {
+      try {
+        var refUrl = new URL(document.referrer);
+        if (/^https?:$/.test(refUrl.protocol)) return refUrl.origin;
+      } catch (_) {}
+    }
+    return '';
+  }
+
+  function fetchJsonTimeout(url, opts, ms) {
+    var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, ms || 2500) : null;
+    var reqOpts = Object.assign({}, opts || {}, ctrl ? { signal: ctrl.signal } : {});
+    return fetch(url, reqOpts).then(function (r) {
+      if (timer) clearTimeout(timer);
+      if (!r.ok) return Promise.reject(new Error('HTTP ' + r.status));
+      return r.json();
+    }, function (err) { if (timer) clearTimeout(timer); throw err; });
+  }
+
+  function callParentBridge(subAction, payload) {
+    var targets = [];
+    try { if (window.parent && window.parent !== window) targets.push(window.parent); } catch (_) {}
+    try { if (window.top && window.top !== window && targets.indexOf(window.top) === -1) targets.push(window.top); } catch (_) {}
+    if (!targets.length) return Promise.reject(new Error('no-parent'));
+    return new Promise(function (resolve, reject) {
+      var reqId = 'bp_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+      var settled = false;
+      var timer = setTimeout(function () {
+        if (settled) return;
+        settled = true;
+        window.removeEventListener('message', onRes);
+        reject(new Error('parent-timeout'));
+      }, 2500);
+      function onRes(ev) {
+        var m = ev && ev.data;
+        if (!m || m.type !== 'dsh-au:preview-ext:res' || m.reqId !== reqId) return;
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        window.removeEventListener('message', onRes);
+        if (m.ok && m.data) resolve(m.data);
+        else reject(new Error(m.error || 'parent-failed'));
+      }
+      window.addEventListener('message', onRes);
+      var frame = { type: 'dsh-au:preview-ext:req', extId: 'au-blueprint-pins', reqId: reqId, subAction: subAction, payload: payload };
+      targets.forEach(function (t) { try { t.postMessage(frame, '*'); } catch (_) {} });
+    });
+  }
+
+  function callDshExt(subAction, payload) {
+    var origin = resolveDshOrigin();
+    if (!origin) return Promise.reject(new Error('no-origin'));
+    return fetchJsonTimeout(origin + '/dsh-au/api', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'extAction', extId: 'au-blueprint-pins', subAction: subAction, payload: payload })
+    }, 3000).then(function (res) {
+      if (!res || res.ok === false) return Promise.reject(new Error((res && res.error) || 'ext-error'));
+      return res;
+    });
+  }
+
+  function callLocalBridge(method, body) {
+    if (location.protocol === 'https:') return Promise.reject(new Error('skip-https-loopback'));
+    var url = method === 'GET' ? (bridgeUrl + '/pins?id=' + encodeURIComponent(bpId)) : (bridgeUrl + '/pins');
+    var opts = method === 'GET' ? { method: 'GET' } : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+    return fetchJsonTimeout(url, opts, 1200);
+  }
+
+  function transportLabel() { return activeTransport === 'local' ? '本机直连' : 'DSH直连'; }
+
+  function callAnyBridge(subAction, payload) {
+    if (activeTransport === 'parent') return callParentBridge(subAction, payload);
+    if (activeTransport === 'dsh') return callDshExt(subAction, payload);
+    if (activeTransport === 'local') return callLocalBridge(subAction === 'getPins' ? 'GET' : 'POST', payload);
+    return callParentBridge(subAction, payload)
+      .then(function (r) { activeTransport = 'parent'; return r; })
+      .catch(function () {
+        return callDshExt(subAction, payload).then(function (r) { activeTransport = 'dsh'; return r; });
+      })
+      .catch(function () {
+        return callLocalBridge(subAction === 'getPins' ? 'GET' : 'POST', payload).then(function (r) { activeTransport = 'local'; return r; });
+      });
+  }
+
+  function pushToBridge(customTs) {
+    var ts = customTs || localTs || Date.now();
+    var payload = { id: bpId, path: bpPath, title: bpTitle, pins: pins, updatedAt: ts };
+    callAnyBridge('savePins', payload).then(function () {
+      updateSyncBadge(pins.length ? '● ' + transportLabel() + ' · 已同步 ' + pins.length + ' 条（回 1 即可）' : '● ' + transportLabel() + ' AI', true);
+    }).catch(function () {
+      activeTransport = '';
+      updateSyncBadge('○ 离线（点复制发给 AI）', false);
+    });
+  }
+
+  var retryLeft = 3;
+  function syncFromBridge() {
+    callAnyBridge('getPins', { id: bpId })
+      .then(function (data) {
+        var srvPins = Array.isArray(data.pins) ? data.pins : [];
+        var srvUpd = Number(data.updatedAt || 0);
+        var srvClr = Number(data.clearedAt || 0);
+        var srvVerify = Number(data.verifyRequestedAt || 0);
+        var verifyPending = srvVerify > srvClr;
+        if (verifyBtn) verifyBtn.textContent = verifyPending ? '✓ 已盖章' : '✓ 盖章';
+        if (verifyPending) clearChangedHighlights();
+        if (srvClr > localTs) {
+          pins = []; localTs = srvClr;
+          try { localStorage.setItem(storageKey, '[]'); localStorage.setItem(tsKey, String(localTs)); } catch (_) {}
+          renderPins();
+          updateSyncBadge(verifyPending ? '● ' + transportLabel() + ' · 已申请盖章（回 1）' : '● ' + transportLabel() + ' AI', true);
+          return;
+        }
+        if (pins.length > 0 && (!srvPins.length || localTs > srvUpd)) {
+          pushToBridge(localTs);
+          return;
+        }
+        if (srvPins.length > 0 && srvUpd > localTs) {
+          pins = srvPins; localTs = srvUpd;
+          try { localStorage.setItem(storageKey, JSON.stringify(pins)); localStorage.setItem(tsKey, String(localTs)); } catch (_) {}
+          renderPins();
+        }
+        if (verifyPending) {
+          updateSyncBadge('● ' + transportLabel() + ' · 已申请盖章（回 1）', true);
+        } else {
+          updateSyncBadge(pins.length ? '● ' + transportLabel() + ' · 已同步 ' + pins.length + ' 条（回 1 即可）' : '● ' + transportLabel() + ' AI', true);
+        }
+      })
+      .catch(function (err) {
+        if (syncEl) syncEl.title = '最近一次探测失败：' + (err && err.message ? err.message : String(err)) + '（点击重试）';
+        updateSyncBadge('○ 离线（点此重试或复制）', false);
+        if (retryLeft > 0) { retryLeft -= 1; setTimeout(syncFromBridge, 2500); }
+      });
+  }
+
+  function savePins() {
+    localTs = Date.now();
+    try { localStorage.setItem(storageKey, JSON.stringify(pins)); localStorage.setItem(tsKey, String(localTs)); } catch (_) {}
+    pushToBridge(localTs);
+  }
+
+  function pickAnchor(el) {
+    var cur = el;
+    while (cur && cur !== document.body) {
+      if (cur.getAttribute && cur.getAttribute('data-bp-anchor')) {
+        return cur.getAttribute('data-bp-anchor').trim();
+      }
+      cur = cur.parentNode;
+    }
+    var hit = el && el.closest ? el.closest('g, tr, .card, section, li, h1, h2, h3, p') : null;
+    if (hit) {
+      var head = hit.querySelector ? hit.querySelector('h1, h2, h3, h4, strong, text') : null;
+      var txt = (head ? head.textContent : hit.textContent || '').replace(/\s+/g, ' ').trim();
+      if (txt) return txt.slice(0, 42);
+    }
+    return '页面空白处';
+  }
+
+  function showCopySheet(title, text) {
+    closePop();
+    var box = document.createElement('div');
+    box.className = 'au-bp-pop';
+    box.style.position = 'fixed';
+    box.style.left = '50%';
+    box.style.bottom = '76px';
+    box.style.top = 'auto';
+    box.style.transform = 'translateX(-50%)';
+    box.style.width = 'min(420px, calc(100vw - 24px))';
+    box.innerHTML =
+      '<div class="au-bp-pop-anchor"></div>' +
+      '<textarea readonly style="min-height:84px"></textarea>' +
+      '<div class="au-bp-pop-actions"><button type="button" class="au-bp-btn pop-save" data-act="close">关闭</button></div>';
+    box.querySelector('.au-bp-pop-anchor').textContent = title + '（请长按或 Ctrl+C 复制）';
+    var ta = box.querySelector('textarea');
+    ta.value = text;
+    box.querySelector('[data-act="close"]').addEventListener('click', closePop);
+    document.body.appendChild(box);
+    activePop = box;
+    ta.focus();
+    ta.select();
+  }
+
+  function execCopyFallback(text) {
+    try {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.left = '-9999px';
+      document.body.appendChild(ta);
+      ta.select();
+      var ok = document.execCommand && document.execCommand('copy');
+      ta.remove();
+      return !!ok;
+    } catch (_) { return false; }
+  }
+
+  function copyText(text, statusEl, okMsg) {
+    if (execCopyFallback(text)) {
+      statusEl.textContent = okMsg;
+      syncBodyBottomSpace();
+      return;
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () {
+        statusEl.textContent = okMsg;
+        syncBodyBottomSpace();
+      }, function () {
+        showCopySheet('请手动复制发给 AI', text);
+      });
+    } else {
+      showCopySheet('请手动复制发给 AI', text);
+    }
+  }
+  var changedEls = Array.prototype.slice.call(document.querySelectorAll('[data-bp-changed]'));
+  var changedIdx = -1;
+  function decorateSvgChanged() {
+    var ns = 'http://www.w3.org/2000/svg';
+    changedEls.forEach(function (el) {
+      if (!(el instanceof SVGElement) || !el.getBBox || !el.ownerSVGElement) return;
+      if (el._auBpSvgBox && el._auBpSvgBox.parentNode) return;
+      try {
+        var b = el.getBBox();
+        if (!b || (b.width <= 0 && b.height <= 0)) return;
+        var grp = document.createElementNS(ns, 'g');
+        grp.setAttribute('class', 'au-bp-svg-chg-box');
+        grp.setAttribute('pointer-events', 'none');
+        var box = document.createElementNS(ns, 'rect');
+        box.setAttribute('x', String(b.x - 5));
+        box.setAttribute('y', String(b.y - 5));
+        box.setAttribute('width', String(b.width + 10));
+        box.setAttribute('height', String(b.height + 10));
+        box.setAttribute('rx', '8');
+        box.setAttribute('fill', 'rgba(22,163,74,0.11)');
+        box.setAttribute('stroke', '#16a34a');
+        box.setAttribute('stroke-width', '2.2');
+        box.setAttribute('stroke-dasharray', '6,4');
+        grp.appendChild(box);
+        var pillW = 46, pillH = 16;
+        var pillX = b.x + b.width - pillW + 2;
+        var pillY = b.y - 11;
+        var pill = document.createElementNS(ns, 'rect');
+        pill.setAttribute('x', String(pillX));
+        pill.setAttribute('y', String(pillY));
+        pill.setAttribute('width', String(pillW));
+        pill.setAttribute('height', String(pillH));
+        pill.setAttribute('rx', '8');
+        pill.setAttribute('fill', '#15803d');
+        grp.appendChild(pill);
+        var lbl = document.createElementNS(ns, 'text');
+        lbl.setAttribute('x', String(pillX + pillW / 2));
+        lbl.setAttribute('y', String(pillY + 11.5));
+        lbl.setAttribute('text-anchor', 'middle');
+        lbl.setAttribute('font-size', '9.5');
+        lbl.setAttribute('font-weight', '600');
+        lbl.setAttribute('fill', '#ffffff');
+        lbl.textContent = '本轮更新';
+        grp.appendChild(lbl);
+        el.parentNode.insertBefore(grp, el.nextSibling);
+        el._auBpSvgBox = grp;
+      } catch (_) {}
+    });
+  }
+  changedEls.forEach(function (el) {
+    var tip = el.getAttribute('data-bp-changed') || '本轮更新';
+    if (!el.getAttribute('title')) el.setAttribute('title', '本轮更新：' + tip);
+    if (!(el instanceof SVGElement) && el.tagName !== 'TR') {
+      var tag = document.createElement('span');
+      tag.className = 'au-bp-chg-tag';
+      tag.textContent = '本轮更新';
+      el.appendChild(tag);
+    }
+  });
+  decorateSvgChanged();
+
+  var bar = document.createElement('div');
+  bar.className = 'au-bp-bar';
+  bar.innerHTML =
+    '<span id="au-bp-count">便签 0</span>' +
+    '<span class="au-bp-sync" id="au-bp-sync">连接本机中…</span>' +
+    (changedEls.length ? '<button type="button" class="au-bp-btn changed-jump au-bp-hide-when-collapsed" id="au-bp-jump">本轮更新 ' + changedEls.length + ' 处</button>' : '') +
+    '<button type="button" class="au-bp-btn au-bp-hide-when-collapsed" id="au-bp-toggle">批注：开</button>' +
+    '<button type="button" class="au-bp-btn au-bp-hide-when-collapsed" id="au-bp-clear">清空</button>' +
+    '<button type="button" class="au-bp-btn primary au-bp-hide-when-collapsed" id="au-bp-copy">复制意见</button>' +
+    '<button type="button" class="au-bp-btn verify au-bp-hide-when-collapsed" id="au-bp-verify">✓ 盖章</button>' +
+    '<button type="button" class="au-bp-btn" id="au-bp-collapse">收起</button>' +
+    '<span class="au-bp-status au-bp-hide-when-collapsed" id="au-bp-status"></span>';
+  document.body.appendChild(bar);
+
+  function syncBodyBottomSpace() {
+    var h = bar.offsetHeight || 64;
+    document.body.style.paddingBottom = (h + 48) + 'px';
+  }
+  if (typeof ResizeObserver !== 'undefined') { new ResizeObserver(syncBodyBottomSpace).observe(bar); }
+  window.addEventListener('resize', syncBodyBottomSpace);
+  syncBodyBottomSpace();
+
+  var collapseBtn = document.getElementById('au-bp-collapse');
+  var collapsed = false;
+  collapseBtn.addEventListener('click', function () {
+    collapsed = !collapsed;
+    bar.classList.toggle('collapsed', collapsed);
+    collapseBtn.textContent = collapsed ? '展开' : '收起';
+    syncBodyBottomSpace();
+  });
+
+  var syncEl = document.getElementById('au-bp-sync');
+  if (syncEl) {
+    syncEl.style.cursor = 'pointer';
+    syncEl.addEventListener('click', function () {
+      activeTransport = ''; retryLeft = 0;
+      updateSyncBadge('重连中…', false);
+      syncFromBridge();
+    });
+  }
+
+  function getVisibleChanged() {
+    decorateSvgChanged();
+    return changedEls.filter(function (el) {
+      var rect = el.getBoundingClientRect();
+      return rect.width > 0 || rect.height > 0;
+    });
+  }
+  function refreshJumpCount() {
+    if (!jumpBtn) return;
+    var vis = getVisibleChanged();
+    jumpBtn.textContent = '本轮更新 ' + (vis.length || changedEls.length) + ' 处';
+  }
+  var jumpBtn = document.getElementById('au-bp-jump');
+  if (jumpBtn) {
+    refreshJumpCount();
+    window.addEventListener('resize', refreshJumpCount);
+    document.addEventListener('click', function (ev) {
+      if (ev.target && ev.target.closest && ev.target.closest('.view-switch')) setTimeout(refreshJumpCount, 30);
+    });
+    jumpBtn.addEventListener('click', function () {
+      var visibleChanged = getVisibleChanged();
+      var pool = visibleChanged.length ? visibleChanged : changedEls;
+      changedIdx = (changedIdx + 1) % pool.length;
+      var target = pool[changedIdx];
+      target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      var flashEl = target._auBpSvgBox || target;
+      var cls = target._auBpSvgBox ? 'au-bp-svg-flash' : 'au-bp-flash';
+      flashEl.classList.remove(cls);
+      void flashEl.getBoundingClientRect();
+      flashEl.classList.add(cls);
+      statusEl.textContent = '第 ' + (changedIdx + 1) + '/' + pool.length + ' 处：' + (target.getAttribute('data-bp-changed') || '本轮更新');
+      syncBodyBottomSpace();
+    });
+  }
+
+  var countEl = document.getElementById('au-bp-count');
+  var toggleBtn = document.getElementById('au-bp-toggle');
+  var statusEl = document.getElementById('au-bp-status');
+
+  function closePop() {
+    if (activePop) { activePop.remove(); activePop = null; }
+    clearSvgHighlight();
+  }
+
+  function openPop(pin, isNew) {
+    closePop();
+    hideSelBtn();
+    var pop = document.createElement('div');
+    pop.className = 'au-bp-pop';
+    var maxLeft = Math.max(12, document.documentElement.scrollWidth - 332);
+    pop.style.left = Math.min(Math.max(12, pin.x + 10), maxLeft) + 'px';
+    pop.style.top = Math.max(12, pin.y + 12) + 'px';
+    pop.innerHTML =
+      '<div class="au-bp-pop-anchor"></div>' +
+      (pin.quote ? '<div class="au-bp-pop-quote"></div>' : '') +
+      '<textarea placeholder="写下你想调整的意见（Ctrl+Enter 保存）…"></textarea>' +
+      '<div class="au-bp-pop-actions">' +
+      '<button type="button" class="au-bp-btn pop-btn" data-act="del">' + (isNew ? '取消' : '删除') + '</button>' +
+      '<button type="button" class="au-bp-btn pop-save" data-act="save">保存便签</button>' +
+      '</div>';
+    pop.querySelector('.au-bp-pop-anchor').textContent = '定位：' + pin.anchor;
+    if (pin.quote) pop.querySelector('.au-bp-pop-quote').textContent = '划词：「' + pin.quote + '」';
+    var ta = pop.querySelector('textarea');
+    ta.value = pin.note || '';
+    function doSave() {
+      var val = ta.value.trim();
+      if (!val) { if (isNew) closePop(); return; }
+      pin.note = val;
+      if (isNew) pins.push(pin);
+      savePins(); closePop(); renderPins();
+    }
+    pop.querySelector('[data-act="save"]').addEventListener('click', doSave);
+    pop.querySelector('[data-act="del"]').addEventListener('click', function () {
+      if (!isNew) { pins = pins.filter(function (p) { return p.id !== pin.id; }); savePins(); }
+      closePop(); renderPins();
+    });
+    ta.addEventListener('keydown', function (ev) {
+      if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') doSave();
+      if (ev.key === 'Escape') closePop();
+    });
+    document.body.appendChild(pop);
+    activePop = pop;
+    ta.focus();
+  }
+
+  var selBtn = null;
+  var pendingSel = null;
+  var justSelectedAt = 0;
+  var selDebounce = null;
+  var lastPointerType = 'mouse';
+
+  function hideSelBtn() {
+    if (selBtn) { selBtn.remove(); selBtn = null; }
+    pendingSel = null;
+  }
+
+  function readCurrentSelection() {
+    var sel = window.getSelection ? window.getSelection() : null;
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null;
+    var text = sel.toString().replace(/\s+/g, ' ').trim();
+    if (!text) return null;
+    if (text.length > 180) text = text.slice(0, 180) + '…';
+    var range = sel.getRangeAt(0);
+    var node = range.commonAncestorContainer;
+    var el = node && node.nodeType === 1 ? node : (node ? node.parentElement : null);
+    if (!el || el.closest('.au-bp-bar, .au-bp-pop, .au-bp-pin, .au-bp-sel-btn')) return null;
+    var rect = range.getBoundingClientRect();
+    return {
+      x: Math.round((rect.right || rect.left || 40) + (window.scrollX || window.pageXOffset || 0)),
+      y: Math.round((rect.bottom || rect.top || 80) + (window.scrollY || window.pageYOffset || 0)),
+      anchor: pickAnchor(el),
+      quote: text
+    };
+  }
+
+  function showSelBtn(selInfo) {
+    hideSelBtn();
+    pendingSel = selInfo;
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'au-bp-sel-btn';
+    var preview = selInfo.quote.length > 18 ? selInfo.quote.slice(0, 18) + '…' : selInfo.quote;
+    btn.textContent = '📌 批注划词「' + preview + '」';
+    btn.style.bottom = ((bar.offsetHeight || 56) + 22) + 'px';
+    btn.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      var info = pendingSel;
+      hideSelBtn();
+      try { window.getSelection().removeAllRanges(); } catch (_) {}
+      if (!info) return;
+      justSelectedAt = Date.now();
+      openPop({ id: Date.now() + '-' + Math.random().toString(36).slice(2, 6), x: info.x, y: info.y, anchor: info.anchor, quote: info.quote, note: '' }, true);
+    });
+    document.body.appendChild(btn);
+    selBtn = btn;
+  }
+
+  function renderPins() {
+    document.querySelectorAll('.au-bp-pin').forEach(function (n) { n.remove(); });
+    pins.forEach(function (pin, idx) {
+      var dot = document.createElement('div');
+      dot.className = 'au-bp-pin';
+      dot.textContent = String(idx + 1);
+      dot.title = pin.anchor + (pin.quote ? ' · 划词「' + pin.quote + '」' : '') + '：' + pin.note;
+      dot.style.left = pin.x + 'px';
+      dot.style.top = pin.y + 'px';
+      dot.addEventListener('click', function (ev) { ev.stopPropagation(); openPop(pin, false); });
+      document.body.appendChild(dot);
+    });
+    countEl.textContent = '便签 ' + pins.length;
+    document.body.classList.toggle('au-bp-annotating', annotating);
+    toggleBtn.textContent = annotating ? '批注：开' : '批注：关';
+    syncBodyBottomSpace();
+  }
+
+  var svgSelLayer = null;
+  var svgDrag = null;
+
+  function clearSvgHighlight() {
+    if (svgSelLayer) { svgSelLayer.remove(); svgSelLayer = null; }
+  }
+
+  function svgTransformBox(m, r) {
+    var pts = [
+      [r.x, r.y],
+      [r.x + r.width, r.y],
+      [r.x, r.y + r.height],
+      [r.x + r.width, r.y + r.height]
+    ];
+    var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (var i = 0; i < pts.length; i++) {
+      var x = m.a * pts[i][0] + m.c * pts[i][1] + m.e;
+      var y = m.b * pts[i][0] + m.d * pts[i][1] + m.f;
+      if (x < minX) minX = x;
+      if (y < minY) minY = y;
+      if (x > maxX) maxX = x;
+      if (y > maxY) maxY = y;
+    }
+    return { left: minX, top: minY, right: maxX, bottom: maxY };
+  }
+
+  function collectSvgLines(svg) {
+    var rootCtm = svg.getScreenCTM();
+    if (!rootCtm) return [];
+    var rootInv;
+    try { rootInv = rootCtm.inverse(); } catch (_) { return []; }
+    var lines = [];
+    Array.prototype.forEach.call(svg.querySelectorAll('text'), function (textEl) {
+      if (textEl.closest('.au-bp-svg-chg-box, .au-bp-svg-sel-layer')) return;
+      var rect = textEl.getBoundingClientRect();
+      if (!rect || (rect.width <= 0 && rect.height <= 0)) return;
+      var ctm = textEl.getScreenCTM();
+      if (!ctm) return;
+      var relM = rootInv.multiply(ctm);
+      var raw = textEl.textContent || '';
+      var n = 0;
+      try { n = textEl.getNumberOfChars(); } catch (_) { n = 0; }
+      if (!n || !raw) return;
+      var chars = [];
+      var lMinX = Infinity, lMinY = Infinity, lMaxX = -Infinity, lMaxY = -Infinity;
+      var count = Math.min(n, raw.length);
+      for (var i = 0; i < count; i++) {
+        var box;
+        try { box = textEl.getExtentOfChar(i); } catch (_) { continue; }
+        if (!box || (box.width <= 0 && box.height <= 0)) continue;
+        var sb = svgTransformBox(ctm, box);
+        var rb = svgTransformBox(relM, box);
+        if (sb.left < lMinX) lMinX = sb.left;
+        if (sb.top < lMinY) lMinY = sb.top;
+        if (sb.right > lMaxX) lMaxX = sb.right;
+        if (sb.bottom > lMaxY) lMaxY = sb.bottom;
+        chars.push({
+          ch: raw.charAt(i),
+          left: sb.left, top: sb.top, right: sb.right, bottom: sb.bottom,
+          cx: (sb.left + sb.right) / 2, cy: (sb.top + sb.bottom) / 2,
+          rx: rb.left, ry: rb.top, rw: Math.max(0, rb.right - rb.left), rh: Math.max(0, rb.bottom - rb.top)
+        });
+      }
+      if (chars.length) {
+        lines.push({
+          textEl: textEl,
+          anchor: pickAnchor(textEl),
+          left: lMinX, top: lMinY, right: lMaxX, bottom: lMaxY,
+          chars: chars
+        });
+      }
+    });
+    lines.sort(function (a, b) { return Math.abs(a.top - b.top) > 4 ? (a.top - b.top) : (a.left - b.left); });
+    return lines;
+  }
+
+  function computeSvgSelection(drag, ex, ey) {
+    var rx1 = Math.min(drag.sx, ex), rx2 = Math.max(drag.sx, ex);
+    var ry1 = Math.min(drag.sy, ey), ry2 = Math.max(drag.sy, ey);
+    var padY = (ry2 - ry1) < 4 ? 2 : 0;
+    var startLine = null, bestDist = Infinity;
+    drag.lines.forEach(function (ln) {
+      if (drag.sy >= ln.top - 2 && drag.sy <= ln.bottom + 2) {
+        var dx = drag.sx < ln.left ? (ln.left - drag.sx) : (drag.sx > ln.right ? (drag.sx - ln.right) : 0);
+        if (dx < bestDist && dx <= 40) { bestDist = dx; startLine = ln; }
+      }
+    });
+    var hitLines = drag.lines.filter(function (ln) {
+      if (ln.right < rx1 || ln.left > rx2) return false;
+      if (ln === startLine) return ln.bottom >= (ry1 - padY) && ln.top <= (ry2 + padY);
+      var inset = Math.max(2, (ln.bottom - ln.top) * 0.28);
+      return (ln.bottom - inset) >= ry1 && (ln.top + inset) <= ry2;
+    });
+    if (!hitLines.length) return null;
+
+    var sameColumn = hitLines.length > 1 && (ry2 - ry1) >= 14;
+    if (sameColumn) {
+      var baseAnchor = hitLines[0].anchor;
+      var refLeft = hitLines[0].left, refRight = hitLines[0].right;
+      for (var k = 1; k < hitLines.length; k++) {
+        var prev = hitLines[k - 1], cur = hitLines[k];
+        var overlapsX = Math.min(refRight, cur.right) - Math.max(refLeft, cur.left) > -24;
+        var stackedY = cur.top >= prev.bottom - 4 && (cur.top - prev.bottom) <= 44;
+        if (!stackedY || (!overlapsX && cur.anchor !== baseAnchor)) { sameColumn = false; break; }
+      }
+    }
+
+    var topPt = drag.sy <= ey ? { x: drag.sx, y: drag.sy } : { x: ex, y: ey };
+    var botPt = drag.sy <= ey ? { x: ex, y: ey } : { x: drag.sx, y: drag.sy };
+    var segments = [];
+    var parts = [];
+    var maxRight = -Infinity, maxBottom = -Infinity;
+    var primaryEl = null;
+
+    hitLines.forEach(function (ln, idx) {
+      var picked = [];
+      for (var i = 0; i < ln.chars.length; i++) {
+        var c = ln.chars[i];
+        var hit = false;
+        if (sameColumn) {
+          if (idx === 0) hit = c.cx >= topPt.x;
+          else if (idx === hitLines.length - 1) hit = c.cx <= botPt.x;
+          else hit = true;
+        } else {
+          hit = c.cx >= rx1 && c.cx <= rx2;
+        }
+        if (hit) picked.push(c);
+      }
+      if (!picked.length) return;
+      var lineText = picked.map(function (c) { return c.ch; }).join('').replace(/\s+/g, ' ').trim();
+      if (!lineText) return;
+      if (!primaryEl) primaryEl = ln.textEl;
+      parts.push(lineText);
+      var minRx = Infinity, minRy = Infinity, maxRx = -Infinity, maxRy = -Infinity;
+      picked.forEach(function (c) {
+        if (c.rx < minRx) minRx = c.rx;
+        if (c.ry < minRy) minRy = c.ry;
+        if (c.rx + c.rw > maxRx) maxRx = c.rx + c.rw;
+        if (c.ry + c.rh > maxRy) maxRy = c.ry + c.rh;
+        if (c.right > maxRight) maxRight = c.right;
+        if (c.bottom > maxBottom) maxBottom = c.bottom;
+      });
+      segments.push({ x: minRx, y: minRy, w: Math.max(1, maxRx - minRx), h: Math.max(1, maxRy - minRy) });
+    });
+
+    var quote = parts.join(' ').replace(/\s+/g, ' ').trim();
+    if (!quote || !segments.length) return null;
+    if (quote.length > 180) quote = quote.slice(0, 180) + '…';
+    return {
+      quote: quote,
+      anchor: primaryEl ? pickAnchor(primaryEl) : '图内文字',
+      x: Math.round(maxRight + (window.scrollX || window.pageXOffset || 0)),
+      y: Math.round(maxBottom + (window.scrollY || window.pageYOffset || 0)),
+      segments: segments
+    };
+  }
+
+  function renderSvgHighlight(svg, segments) {
+    clearSvgHighlight();
+    if (!segments || !segments.length) return;
+    var ns = 'http://www.w3.org/2000/svg';
+    var grp = document.createElementNS(ns, 'g');
+    grp.setAttribute('class', 'au-bp-svg-sel-layer');
+    grp.setAttribute('pointer-events', 'none');
+    segments.forEach(function (s) {
+      var r = document.createElementNS(ns, 'rect');
+      r.setAttribute('class', 'au-bp-svg-sel-rect');
+      r.setAttribute('x', String(s.x - 1));
+      r.setAttribute('y', String(s.y - 1));
+      r.setAttribute('width', String(s.w + 2));
+      r.setAttribute('height', String(s.h + 2));
+      r.setAttribute('rx', '2');
+      grp.appendChild(r);
+    });
+    svg.appendChild(grp);
+    svgSelLayer = grp;
+  }
+
+  document.addEventListener('pointerdown', function (ev) {
+    lastPointerType = ev.pointerType || 'mouse';
+    if (!annotating || lastPointerType !== 'mouse' || ev.button !== 0) return;
+    if (ev.target.closest('.au-bp-bar, .au-bp-pop, .au-bp-pin, .au-bp-sel-btn, button, a, input, textarea, label')) return;
+    var svg = ev.target && ev.target.closest ? ev.target.closest('svg') : null;
+    if (!svg) return;
+    ev.preventDefault();
+    clearSvgHighlight();
+    try { window.getSelection().removeAllRanges(); } catch (_) {}
+    svgDrag = { svg: svg, sx: ev.clientX, sy: ev.clientY, moved: false, lines: collectSvgLines(svg), result: null };
+  }, true);
+
+  window.addEventListener('pointermove', function (ev) {
+    if (!svgDrag) return;
+    var dx = ev.clientX - svgDrag.sx, dy = ev.clientY - svgDrag.sy;
+    if (!svgDrag.moved && (dx * dx + dy * dy) < 16) return;
+    svgDrag.moved = true;
+    var res = computeSvgSelection(svgDrag, ev.clientX, ev.clientY);
+    svgDrag.result = res;
+    renderSvgHighlight(svgDrag.svg, res ? res.segments : null);
+  });
+
+  window.addEventListener('pointerup', function (ev) {
+    if (svgDrag) {
+      var drag = svgDrag;
+      svgDrag = null;
+      if (drag.moved && drag.result) {
+        justSelectedAt = Date.now();
+        var r = drag.result;
+        openPop({ id: Date.now() + '-' + Math.random().toString(36).slice(2, 6), x: r.x, y: r.y, anchor: r.anchor, quote: r.quote, note: '' }, true);
+        renderSvgHighlight(drag.svg, r.segments);
+      } else {
+        clearSvgHighlight();
+      }
+      return;
+    }
+    if (!annotating) return;
+    if (ev.target && ev.target.closest && ev.target.closest('.au-bp-bar, .au-bp-pop, .au-bp-pin, .au-bp-sel-btn, button, a, input, textarea, label, svg')) return;
+    if ((ev.pointerType || lastPointerType) !== 'mouse') return;
+    setTimeout(function () {
+      var info = readCurrentSelection();
+      if (!info) return;
+      justSelectedAt = Date.now();
+      try { window.getSelection().removeAllRanges(); } catch (_) {}
+      openPop({ id: Date.now() + '-' + Math.random().toString(36).slice(2, 6), x: info.x, y: info.y, anchor: info.anchor, quote: info.quote, note: '' }, true);
+    }, 10);
+  });
+
+  document.addEventListener('selectionchange', function () {
+    if (!annotating || lastPointerType === 'mouse') return;
+    if (selDebounce) clearTimeout(selDebounce);
+    selDebounce = setTimeout(function () {
+      if (activePop) return;
+      var info = readCurrentSelection();
+      if (info) showSelBtn(info);
+      else hideSelBtn();
+    }, 220);
+  });
+
+  document.addEventListener('click', function (ev) {
+    if (!annotating) return;
+    if (Date.now() - justSelectedAt < 350) return;
+    if (ev.target.closest('.au-bp-bar, .au-bp-pop, .au-bp-pin, .au-bp-sel-btn, button, a, input, textarea, label')) return;
+    var activeSel = readCurrentSelection();
+    if (activeSel) { showSelBtn(activeSel); return; }
+    hideSelBtn();
+  });
+
+  toggleBtn.addEventListener('click', function () { annotating = !annotating; closePop(); renderPins(); });
+  document.getElementById('au-bp-clear').addEventListener('click', function () {
+    pins = []; savePins(); closePop(); statusEl.textContent = ''; renderPins();
+  });
+  document.getElementById('au-bp-copy').addEventListener('click', function () {
+    if (!pins.length) { statusEl.textContent = '先划选文字再添加便签'; return; }
+    var lines = ['请按以下审图意见修改蓝图（' + bpPath + ' · ' + bpTitle + '）：'];
+    pins.forEach(function (p, i) {
+      var loc = p.anchor + (p.quote ? ' · 划词「' + p.quote + '」' : '');
+      lines.push((i + 1) + '. [' + loc + '] ' + p.note);
+    });
+    copyText(lines.join('\n'), statusEl, '已复制修改意见，直接贴给 AI');
+  });
+  function clearChangedHighlights() {
+    document.querySelectorAll('[data-bp-changed]').forEach(function (el) { el.removeAttribute('data-bp-changed'); el.classList.remove('au-bp-flash'); });
+    document.querySelectorAll('.au-bp-chg-tag, .au-bp-svg-chg-box').forEach(function (el) { el.remove(); });
+    changedEls = [];
+    if (jumpBtn) { jumpBtn.remove(); jumpBtn = null; }
+    var draftBadge = document.querySelector('.bp-badge.draft');
+    if (draftBadge) {
+      draftBadge.className = 'bp-badge verified';
+      draftBadge.style.background = 'rgba(31,122,76,0.12)';
+      draftBadge.style.color = '#16603a';
+      draftBadge.style.borderColor = 'rgba(31,122,76,0.35)';
+      draftBadge.textContent = '✓ 已盖章确认';
+    }
+    syncBodyBottomSpace();
+  }
+
+  var verifyBtn = document.getElementById('au-bp-verify');
+  verifyBtn.addEventListener('click', function () {
+    var cmd = 'Au蓝图 盖章：确认蓝图 ' + bpPath + ' 与当前代码一致，请签字升级为 status: verified（mode: as-is）并更新 verified_commit。';
+    clearChangedHighlights();
+    statusEl.textContent = '提交盖章确认中…';
+    callAnyBridge('requestVerify', { id: bpId, path: bpPath, title: bpTitle, verifyRequestedAt: Date.now() })
+      .then(function () {
+        verifyBtn.textContent = '✓ 已盖章';
+        statusEl.textContent = '已清除本轮更新并同步盖章，对 AI 扣「1」即可归档';
+        updateSyncBadge('● ' + transportLabel() + ' · 已盖章（扣 1 归档）', true);
+        syncBodyBottomSpace();
+      })
+      .catch(function () {
+        copyText(cmd, statusEl, '已清除本轮更新并复制盖章指令，贴给 AI 归档');
+      });
+  });
+  renderPins();
+  syncFromBridge();
+})();
+</script>
+<!-- AU-BLUEPRINT-ANNOTATION-END -->
+<!-- AU-BLUEPRINT-RELATION-START -->
+<style>
+  svg [data-bp-node], svg .au-bp-rel-edge { transition: opacity 0.16s ease; }
+  svg.au-bp-rel-on [data-bp-node], svg.au-bp-rel-on .au-bp-rel-edge { opacity: 0.12; }
+  svg.au-bp-rel-on .au-bp-rel-active { opacity: 1; }
+  svg.au-bp-rel-on .au-bp-rel-edge.au-bp-rel-active > :not(.au-bp-rel-hit) { stroke-width: 2.2; }
+  @media (prefers-reduced-motion: reduce) {
+    svg [data-bp-node], svg .au-bp-rel-edge { transition: none; }
+  }
+</style>
+<script>
+(function () {
+  var NS = 'http://www.w3.org/2000/svg';
+
+  // 每张带 data-bp-node 的 SVG 各自独立计算，互不串线
+  Array.prototype.forEach.call(document.querySelectorAll('svg'), function (svg) {
+    var nodes = Array.prototype.slice.call(svg.querySelectorAll('[data-bp-node]'));
+    if (!nodes.length) return;
+
+    // 1. 收集连线：单段 path/line 先包进 <g>，让感应区和原线一起高亮
+    var edges = Array.prototype.slice.call(svg.querySelectorAll('[data-bp-from][data-bp-to]')).map(function (el) {
+      var group = el;
+      if (el.tagName.toLowerCase() !== 'g') {
+        group = document.createElementNS(NS, 'g');
+        el.parentNode.insertBefore(group, el);
+        group.appendChild(el);
+      }
+      group.classList.add('au-bp-rel-edge');
+      // 2. 给每段线叠一条 12px 透明粗线当鼠标感应区，细线也容易悬停
+      Array.prototype.forEach.call(group.querySelectorAll('path, line, polyline'), function (seg) {
+        var hit = seg.cloneNode(false);
+        ['data-bp-from', 'data-bp-to', 'marker-end', 'marker-start', 'stroke-dasharray', 'id'].forEach(function (a) { hit.removeAttribute(a); });
+        hit.setAttribute('class', 'au-bp-rel-hit');
+        hit.setAttribute('stroke', 'transparent');
+        hit.setAttribute('stroke-width', '12');
+        hit.setAttribute('fill', 'none');
+        hit.setAttribute('pointer-events', 'stroke');
+        group.appendChild(hit);
+      });
+      return { el: group, from: el.getAttribute('data-bp-from'), to: el.getAttribute('data-bp-to') };
+    });
+
+    // 3. 从某节点出发，沿箭头方向(下游)和逆方向(上游)各走一遍，收集整条链路
+    function chainOf(start) {
+      var hitNodes = {}, hitEdges = [];
+      hitNodes[start] = true;
+      [['from', 'to'], ['to', 'from']].forEach(function (dir) {
+        var queue = [start], seen = {};
+        seen[start] = true;
+        while (queue.length) {
+          var cur = queue.shift();
+          edges.forEach(function (e) {
+            if (e[dir[0]] !== cur) return;
+            if (hitEdges.indexOf(e) < 0) hitEdges.push(e);
+            var next = e[dir[1]];
+            if (!seen[next]) { seen[next] = true; hitNodes[next] = true; queue.push(next); }
+          });
+        }
+      });
+      return { nodes: hitNodes, edges: hitEdges };
+    }
+
+    function show(hitNodes, hitEdges) {
+      svg.classList.add('au-bp-rel-on');
+      nodes.forEach(function (n) { n.classList.toggle('au-bp-rel-active', !!hitNodes[n.getAttribute('data-bp-node')]); });
+      edges.forEach(function (e) { e.el.classList.toggle('au-bp-rel-active', hitEdges.indexOf(e) >= 0); });
+    }
+
+    function clear() {
+      svg.classList.remove('au-bp-rel-on');
+      nodes.forEach(function (n) { n.classList.remove('au-bp-rel-active'); });
+      edges.forEach(function (e) { e.el.classList.remove('au-bp-rel-active'); });
+    }
+
+    // 4. 只绑定悬停和键盘聚焦，不绑定点击，避免和批注便签抢事件
+    nodes.forEach(function (n) {
+      if (!n.hasAttribute('tabindex')) n.setAttribute('tabindex', '0');
+      var enter = function () { var c = chainOf(n.getAttribute('data-bp-node')); show(c.nodes, c.edges); };
+      n.addEventListener('mouseenter', enter);
+      n.addEventListener('focus', enter);
+      n.addEventListener('mouseleave', clear);
+      n.addEventListener('blur', clear);
+    });
+    edges.forEach(function (e) {
+      e.el.addEventListener('mouseenter', function () {
+        var hit = {}; hit[e.from] = true; hit[e.to] = true;
+        show(hit, [e]);
+      });
+      e.el.addEventListener('mouseleave', clear);
+    });
+  });
+})();
+</script>
+<!-- AU-BLUEPRINT-RELATION-END -->
+</body>
+</html>

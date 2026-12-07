@@ -474,7 +474,7 @@
           const result = [];
           for (const row of rows) {
             const sessionId = row?.id || row?.sessionId;
-            if (typeof sessionId !== 'string' || !sessionId || row?.origin === 'subagent' || row?.blank) continue;
+            if (typeof sessionId !== 'string' || !sessionId || /^0000e870-/i.test(sessionId) || row?.origin === 'subagent' || row?.blank) continue;
             const values = row?.projections?.values || {};
             const title = (typeof values.title === 'string' && values.title.trim())
               || (typeof row?.title === 'string' && row.title.trim())

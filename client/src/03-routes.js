@@ -136,6 +136,7 @@
             name: definition.name,
             kind: route.type === 'lan' ? 'lan' : 'remote',
             transport: route.type,
+            autoDiscovered: Boolean(route.autoDiscovered),
             // 仅本机浏览器查看本机时改名；LAN 地址、ID 和远程选路保持原样。
             isLocalView: isLocalDevice && accessTransport === 'local' && route.type === 'lan',
             originUrl: runtime?.originUrl || route.url,

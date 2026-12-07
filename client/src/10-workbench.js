@@ -906,6 +906,14 @@
           h(
             'div',
             { style: { display: 'flex', alignItems: 'center', gap: '8px' } },
+            (activeTab === 'fav' || activeTab === 'all' || groups.some((g) => g.id === activeTab))
+              ? h(AiPromptCopyButton, {
+                  kind: 'command-menu',
+                  label: '复制 AI 接入菜单提示词',
+                  className: 'dsh-au-wb-pill',
+                  title: '复制 AI 提示词以配置统一命令菜单',
+                })
+              : null,
             h('button', {
               type: 'button',
               className: 'dsh-au-wb-pill on',

@@ -308,3 +308,89 @@
       if (item?.needsChildInput) return { text: '当前子进程正在等待输入；请按终端提示填写内容或选择序号。', quick: [['选项 1', '1'], ['选项 2', '2'], ['回车默认', '']] };
       return null;
     };
+
+    const buildAiOnboardingPrompt = (kind, context = {}) => {
+      const safetyRule = '严禁在任何配置文件、提示词或日志中写入 password、token、secret、api_key、cookie 等凭据明文。';
+      const readmeRule = '先阅读 dsh-au/sync/README.md，严格遵守其四层配置与同步边界规范。';
+      const pathRule = 'dsh-profiles.json 中声明的 *File 路径一律从同步仓库根目录（syncRepoRoot）算起，不是从 dsh-sync 目录算起；禁止绝对路径与 ..。';
+      const doctorRule = (flag) => `验证方式：完成后在 dsh-au 插件目录运行 node scripts/doctor.mjs${flag ? ' ' + flag : ''} 只读体检（直接用 node，不要用 npm run，PowerShell 会吞掉参数），确认全部 [PASS]`;
+      if (kind === 'git-actions') {
+        return [
+          '任务目标：为 Git 工作区状态弹窗（Alt+3）配置顶部快捷按钮。',
+          readmeRule,
+          '配置位置：单机可直接写入 ~/.dsh/dsh-au.config.json 的 gitWatchActions 数组（写前先备份，只改这一个字段）；多机同步可写入 <syncRepoRoot>/dsh-sync/git-watch-actions.json（或在 dsh-sync/cloud/dsh-profiles.json 中声明 gitWatchActionsFile）。',
+          pathRule,
+          'terminal 类型的 target 必须是脚本或快捷方式的文件路径（支持 ~/、绝对路径，或相对同步仓库根目录），不能只写命令名；需要运行 PATH 里的命令（如 lazygit）时，先写一个包装脚本再指向它。',
+          '字段示例（支持 session 新开对话 与 terminal 独立终端两类）：',
+          '[{"id":"git-review","label":"AI 审查改动","type":"session","command":"检查当前工作区 Git 改动","order":10},{"id":"git-lazygit","label":"Lazygit","type":"terminal","target":"~/scripts/open-lazygit.ps1","args":[],"platforms":["win32"],"keepOpen":false}]',
+          safetyRule,
+          `${doctorRule('--config')}，再重新打开 Alt+3 弹窗核对顶部按钮。`,
+        ].join('\n');
+      }
+      if (kind === 'plain-report') {
+        return [
+          '任务目标：为结构化汇报卡片配置跨机共享的默认标题与输出指导模板。',
+          readmeRule,
+          '配置位置：在 <syncRepoRoot>/dsh-sync/plain-report.json 写入（或在 dsh-sync/cloud/dsh-profiles.json 中声明 plainReportFile）。若只想改本机标题，直接用设置页的「保存默认标题」即可，本机标题优先于同步层。',
+          pathRule,
+          '字段示例：',
+          '{"doneTitle":"任务完成汇报","readonlyTitle":"只读结论","guidance":["先给出结论，再列出关键依据与验证结果","细节区保持简洁，不堆砌源码片段"]}',
+          safetyRule,
+          `${doctorRule('--config')}，再刷新页面查看汇报卡片标题效果。`,
+        ].join('\n');
+      }
+      if (kind === 'local-service') {
+        const plat = context.platformLabel ? `（当前系统：${context.platformLabel}）` : '';
+        const bind = context.bindingFile ? `，当前绑定文件参考：${context.bindingFile}` : '';
+        return [
+          `任务目标：将本机常驻脚本接入工作台「本机服务」${plat}${bind}。`,
+          readmeRule,
+          '配置位置：在 machines/<machineId>.json 的 services.<id> 下登记服务定义（公共定义可放云端服务清单，本机绑定决定启用与自启）。',
+          '字段示例（scriptPath 仓库内用相对路径，外部用 ~/ 或 / 分隔路径；配置 health 或 port 用于运行探测）：',
+          '{"services":{"my_worker":{"name":"示例本地服务","description":"本机常驻辅助服务","scriptPath":"~/scripts/my-worker.mjs","port":18790,"health":"http://127.0.0.1:18790/health"}}}',
+          safetyRule,
+          `${doctorRule('')}；doctor 输出的「本机绑定」一行就是应写入的 machines/<machineId>.json 实际路径。`,
+        ].join('\n');
+      }
+      if (kind === 'command-menu') {
+        return [
+          '任务目标：配置工作台「统一命令菜单」，集中管理跨平台常用脚本。',
+          readmeRule,
+          '配置位置：在 <syncRepoRoot>/dsh-sync/menu.json 写入（或在 dsh-sync/cloud/dsh-profiles.json 中声明 menuFile；dsh-sync/menu.json 存在时优先使用它，声明不生效）。',
+          pathRule,
+          'script 为相对同步仓库根目录的脚本路径（不带扩展名）；runner 为 platform 时需同时提供 .ps1（Windows）与 .sh（macOS/Linux）两个版本；code 在全部菜单中不可重复。',
+          '字段示例（按 groups -> items 结构登记 code, label, description, script, runner, confirm）：',
+          '{"groups":[{"id":"ops","title":"常用运维","items":[{"code":"81","label":"示例检查","description":"运行环境只读检查","script":"scripts/check-env","runner":"platform","confirm":false}]}]}',
+          safetyRule,
+          `${doctorRule('--config')}，再在工作台「全部菜单指令」确认卡片与命令预览正常。`,
+        ].join('\n');
+      }
+      if (kind === 'sync-and-extensions') {
+        return [
+          '任务目标：初始化外部同步仓库（syncRepoRoot）或开发工作台/侧边栏私人扩展页。',
+          readmeRule,
+          '配置位置：1) 同步仓库置于 syncRepoRoot 下的 dsh-sync/cloud/manifest.cloud.json、dsh-profiles.json（可选私有叠加层 private/dsh-sync）；2) 私人扩展置于 dsh-sync/extensions/<extId>/extension.json。',
+          '字段示例（extension.json）：',
+          '{"id":"demo-ext","title":"示例扩展","surfaces":["workbench","sidebar"],"clientFile":"client.js","serverFile":"server.js"}',
+          safetyRule,
+          '扩展文件要求：client.js 与 server.js 必须真实存在（server.js 需导出 handleAction），具体契约以 dsh-au/sync/README.md 的私人扩展章节为准。',
+          `${doctorRule('--extensions')}，确认清单与扩展结构校验通过。`,
+        ].join('\n');
+      }
+      return '';
+    };
+
+    const copyAiOnboardingPromptText = async (text) => {
+      const value = String(text || '');
+      if (!value) return false;
+      if (typeof copyConnectionUrl === 'function') {
+        try { return Boolean(await copyConnectionUrl(value)); } catch {}
+      }
+      try {
+        if (typeof navigator !== 'undefined' && navigator?.clipboard?.writeText) {
+          await navigator.clipboard.writeText(value);
+          return true;
+        }
+      } catch {}
+      return false;
+    };

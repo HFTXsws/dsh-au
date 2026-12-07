@@ -8,7 +8,15 @@
         e.preventDefault();
         setSaving(true);
         try {
-          await onSave({ id: dev.id, deviceId: dev.deviceId, type: dev.type || dev.transport, url: dev.originUrl, username, password });
+          await onSave({
+            id: dev.id,
+            deviceId: dev.deviceId,
+            type: dev.type || dev.transport,
+            url: dev.originUrl,
+            username,
+            password,
+            ...(dev.autoDiscovered ? { ephemeral: true } : {}),
+          });
         } finally {
           setSaving(false);
         }
@@ -77,12 +85,22 @@
       const [password, setPassword] = useState('');
       const [proxyUrl, setProxyUrl] = useState(initial?.upstreamProxyUrl ?? initial?.proxyUrl ?? '');
       const [err, setErr] = useState('');
+      const isAutoDiscovered = Boolean(initial?.autoDiscovered);
       const needsUrl = type !== 'local';
       const submit = async (event) => {
         event.preventDefault();
         if (!deviceId) { setErr('请选择所属设备'); return; }
         if (needsUrl && !url.trim()) { setErr('请输入路径地址'); return; }
-        const result = await onSave({ id: initial?.id, deviceId, type, url: needsUrl ? url.trim() : undefined, username: username.trim(), password, proxyUrl: type === 'tunnel' ? proxyUrl.trim() : '' });
+        const result = await onSave({
+          id: initial?.id,
+          deviceId,
+          type,
+          url: needsUrl ? url.trim() : undefined,
+          username: username.trim(),
+          password,
+          proxyUrl: type === 'tunnel' ? proxyUrl.trim() : '',
+          ...(isAutoDiscovered ? { ephemeral: true } : {}),
+        });
         if (result?.ok === false) { setErr(result.error || '保存失败'); return; }
         onClose();
       };
@@ -93,22 +111,23 @@
       };
       return h('div', { className: 'dsh-au-mask', onClick: (event) => { if (event.target === event.currentTarget) onClose(); } },
         h('form', { className: 'dsh-au-card', onSubmit: submit }, [
-          h('strong', { key: 'title', style: { fontSize: '15px' } }, initial?.id ? '编辑连接路径' : '新增连接路径'),
+          h('strong', { key: 'title', style: { fontSize: '15px' } }, isAutoDiscovered ? '局域网自动发现路径' : (initial?.id ? '编辑连接路径' : '新增连接路径')),
           err ? h('div', { key: 'error', style: { color: '#f87171', fontSize: '12px' } }, err) : null,
-          h('select', { key: 'device', className: 'dsh-au-input', value: deviceId, onChange: (event) => setDeviceId(event.target.value) }, devices.map((device) => h('option', { key: device.id, value: device.id }, device.name))),
-          h('select', { key: 'type', className: 'dsh-au-input', value: type, onChange: (event) => setType(event.target.value) }, [
+          h('select', { key: 'device', className: 'dsh-au-input', value: deviceId, disabled: isAutoDiscovered, onChange: (event) => setDeviceId(event.target.value) }, devices.map((device) => h('option', { key: device.id, value: device.id }, device.name))),
+          h('select', { key: 'type', className: 'dsh-au-input', value: type, disabled: isAutoDiscovered, onChange: (event) => setType(event.target.value) }, [
             h('option', { key: 'local', value: 'local' }, '本机直连'),
             h('option', { key: 'lan', value: 'lan' }, '局域网'),
             h('option', { key: 'ipv6', value: 'ipv6' }, 'IPv6'),
             h('option', { key: 'tunnel', value: 'tunnel' }, '内网穿透'),
           ]),
-          needsUrl ? h('input', { key: 'url', className: 'dsh-au-input', placeholder: type === 'lan' ? '局域网地址，如 http://my-mac.local:31990/' : '地址，如 https://dsh.example.com/', value: url, onChange: (event) => setUrl(event.target.value), autoFocus: false }) : h('div', { key: 'local-note', style: { color: '#94a3b8', fontSize: '12px' } }, '本机直连不保存地址；在该设备本机设为“本机设备”后自动可用。'),
+          needsUrl ? h('input', { key: 'url', className: 'dsh-au-input', disabled: isAutoDiscovered, placeholder: type === 'lan' ? '局域网地址，如 http://my-mac.local:31990/' : '地址，如 https://dsh.example.com/', value: url, onChange: (event) => setUrl(event.target.value), autoFocus: false }) : h('div', { key: 'local-note', style: { color: '#94a3b8', fontSize: '12px' } }, '本机直连不保存地址；在该设备本机设为“本机设备”后自动可用。'),
+          isAutoDiscovered ? h('div', { key: 'auto-note', style: { color: '#94a3b8', fontSize: '12px' } }, '局域网自动发现地址仅保存在内存，不写入云清单；下方账号密码仅保存在本机。') : null,
           needsUrl ? h('input', { key: 'user', className: 'dsh-au-input', placeholder: 'Basic Auth 账号（免密留空）', value: username, onChange: (event) => setUsername(event.target.value) }) : null,
           needsUrl ? h('input', { key: 'password', className: 'dsh-au-input', type: 'password', placeholder: initial?.hasCredentials ? '密码（留空保持本机原密码）' : 'Basic Auth 密码（仅保存在本机）', value: password, onChange: (event) => setPassword(event.target.value) }) : null,
           type === 'tunnel' ? h('input', { key: 'proxy', className: 'dsh-au-input', placeholder: 'Clash HTTP/mixed-port（仅本机），如 http://127.0.0.1:7890', value: proxyUrl, onChange: (event) => setProxyUrl(event.target.value) }) : null,
           type === 'tunnel' ? h('div', { key: 'proxy-note', style: { color: '#94a3b8', fontSize: '12px' } }, '只代理这条内网穿透路径；局域网和 IPv6 路径仍直连。留空则直连。') : null,
           h('div', { key: 'actions', style: { display: 'flex', justifyContent: 'space-between', gap: '8px', marginTop: '4px' } }, [
-            initial?.id ? h('button', { key: 'delete', type: 'button', className: 'dsh-au-btn off', onClick: remove }, '删除此路径') : h('span', { key: 'spacer' }),
+            initial?.id ? h('button', { key: 'delete', type: 'button', className: 'dsh-au-btn off', onClick: remove }, isAutoDiscovered ? '清除本机密码' : '删除此路径') : h('span', { key: 'spacer' }),
             h('div', { key: 'confirm', style: { display: 'flex', gap: '8px' } }, [
               h('button', { key: 'cancel', type: 'button', className: 'dsh-au-btn', onClick: onClose }, '取消'),
               h('button', { key: 'save', type: 'submit', className: 'dsh-au-btn primary' }, '保存'),

@@ -40,6 +40,16 @@
       },
       "c": [
        {
+        "t": "AiPromptCopyButton",
+        "p": {
+         "className": "dsh-au-wb-pill",
+         "kind": "command-menu",
+         "label": "复制 AI 接入菜单提示词",
+         "title": "复制 AI 提示词以配置统一命令菜单"
+        },
+        "c": null
+       },
+       {
         "t": "button",
         "p": {
          "className": "dsh-au-wb-pill on",

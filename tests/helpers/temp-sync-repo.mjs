@@ -17,7 +17,7 @@ export function makeTempSyncRepo(prefix = 'dsh-au-sync-repo-') {
   mkdirSync(path.join(root, 'app-config', 'codex'), { recursive: true });
   mkdirSync(path.join(root, 'scripts'), { recursive: true });
   writeFileSync(path.join(syncDir, 'cloud', 'manifest.cloud.json'), `${JSON.stringify({
-    schemaVersion: 1, updatedAt: '', services: {}, devices: [], plugins: {},
+    schemaVersion: 1, services: {}, devices: [], plugins: {},
   }, null, 2)}\n`);
   writeFileSync(path.join(root, 'gateways', 'demo-gateway', 'server.py'), 'print("ok")\n');
   return { root, syncDir };

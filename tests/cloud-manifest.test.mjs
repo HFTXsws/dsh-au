@@ -68,7 +68,7 @@ test('同步到云写入清单，删除云服务摘掉条目', () => {
 
     const written = JSON.parse(readFileSync(manifestPath, 'utf8'));
     assert.equal(written.schemaVersion, 1);
-    assert.ok(written.updatedAt);
+    assert.equal(Object.hasOwn(written, 'updatedAt'), false);
     assert.deepEqual(Object.keys(written.services).sort(), ['svc_a', 'svc_b']);
     assert.equal(written.services.svc_a.scriptPath, 'sync/cloud/manifest.cloud.json');
     // 仓库外的脚本路径必须留空，否则别的电脑会拿到一个不存在的绝对路径
@@ -326,7 +326,7 @@ test('normalizeNpmRegistry 与 upsertCloudPlugin 拒绝含凭据或敏感 query 
   }
 });
 
-test('云清单幂等写入：重复同步相同插件/服务/设备不改 updatedAt 且返回 unchanged: true，实际变更时更新落盘', () => {
+test('云清单幂等写入：不写 updatedAt，重复同步返回 unchanged: true，A→B→A 回归零 diff', () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'dsh-au-cloud-idempotent-'));
   const manifestPath = path.join(dir, 'manifest.cloud.json');
   const prev = process.env.DSH_AU_CLOUD_MANIFEST_PATH;
@@ -351,10 +351,10 @@ test('云清单幂等写入：重复同步相同插件/服务/设备不改 updat
       { id: 'mac-mini', name: 'Mac', routes: [{ id: 'r1', type: 'tunnel', url: 'https://mac.example/' }] },
     ];
 
-    // 1. 初次写入：返回 unchanged: false 并正常落盘
+    // 1. 初次写入：返回 unchanged: false 并正常落盘，且不包含冗余 updatedAt
     const firstPlugin = upsertCloudPlugin(pluginInput, 'demo-plugin');
     assert.equal(firstPlugin.unchanged, false);
-    assert.ok(firstPlugin.manifest.updatedAt);
+    assert.equal(Object.hasOwn(firstPlugin.manifest, 'updatedAt'), false);
 
     const firstService = upsertCloudService(serviceInput, 'demo_svc');
     assert.equal(firstService.unchanged, false);
@@ -364,66 +364,62 @@ test('云清单幂等写入：重复同步相同插件/服务/设备不改 updat
 
     const baselineRaw = readFileSync(manifestPath, 'utf8');
     const baselineParsed = JSON.parse(baselineRaw);
+    assert.equal(Object.hasOwn(baselineParsed, 'updatedAt'), false);
 
-    // 2. 重复调用相同内容：均返回 unchanged: true，且磁盘内容与 updatedAt 保持完全不变
+    // 2. 重复调用相同内容：均返回 unchanged: true，磁盘内容保持完全不变
     const samePlugin = upsertCloudPlugin(pluginInput, 'demo-plugin');
     assert.equal(samePlugin.unchanged, true);
-    assert.equal(samePlugin.manifest.updatedAt, baselineParsed.updatedAt);
     assert.equal(samePlugin.manifest.schemaVersion, 1);
     assert.equal(readFileSync(manifestPath, 'utf8'), baselineRaw);
 
     const sameService = upsertCloudService(serviceInput, 'demo_svc');
     assert.equal(sameService.unchanged, true);
-    assert.equal(sameService.manifest.updatedAt, baselineParsed.updatedAt);
     assert.equal(readFileSync(manifestPath, 'utf8'), baselineRaw);
 
     const sameDevices = writeCloudDevices(devicesInput);
     assert.equal(sameDevices.unchanged, true);
-    assert.equal(sameDevices.manifest.updatedAt, baselineParsed.updatedAt);
     assert.equal(readFileSync(manifestPath, 'utf8'), baselineRaw);
 
-    // 3. 人工调整磁盘 JSON 键序并固定旧时间戳后再次重复写入，仍应判为一致且保留旧时间戳
-    const fixedOldTime = '2026-01-01T00:00:00.000Z';
-    const reorderedRaw = `${JSON.stringify({
+    // 3. 兼容旧版遗留 updatedAt 与不同键序：内容一致时仍判为 unchanged: true 且不刷盘
+    const legacyRaw = `${JSON.stringify({
       plugins: baselineParsed.plugins,
       devices: baselineParsed.devices,
       services: baselineParsed.services,
-      updatedAt: fixedOldTime,
+      updatedAt: '2026-01-01T00:00:00.000Z',
       schemaVersion: 1,
     }, null, 2)}\n`;
-    writeFileSync(manifestPath, reorderedRaw, 'utf8');
+    writeFileSync(manifestPath, legacyRaw, 'utf8');
 
     const reorderedSame = upsertCloudPlugin(pluginInput, 'demo-plugin');
     assert.equal(reorderedSame.unchanged, true);
-    assert.equal(reorderedSame.manifest.updatedAt, fixedOldTime);
-    assert.equal(readFileSync(manifestPath, 'utf8'), reorderedRaw);
+    assert.equal(Object.hasOwn(reorderedSame.manifest, 'updatedAt'), false);
+    assert.equal(readFileSync(manifestPath, 'utf8'), legacyRaw);
 
-    // 4. 实际修改插件版本：返回 unchanged: false，落盘并更新 updatedAt
+    // 4. 实际修改插件版本：返回 unchanged: false，落盘且自动剔除旧版 updatedAt
     const updatedPlugin = upsertCloudPlugin({ ...pluginInput, version: '1.1.0' }, 'demo-plugin');
     assert.equal(updatedPlugin.unchanged, false);
-    assert.notEqual(updatedPlugin.manifest.updatedAt, fixedOldTime);
-    assert.equal(JSON.parse(readFileSync(manifestPath, 'utf8')).plugins['demo-plugin'].version, '1.1.0');
+    const afterPlugin = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    assert.equal(Object.hasOwn(afterPlugin, 'updatedAt'), false);
+    assert.equal(afterPlugin.plugins['demo-plugin'].version, '1.1.0');
 
-    // 5. 实际修改服务描述：返回 unchanged: false，落盘并更新 updatedAt
-    const beforeServiceEdit = JSON.parse(readFileSync(manifestPath, 'utf8'));
-    writeFileSync(manifestPath, `${JSON.stringify({ ...beforeServiceEdit, updatedAt: fixedOldTime }, null, 2)}\n`, 'utf8');
+    // 5. 实际修改服务描述：返回 unchanged: false 并更新落盘
     const updatedService = upsertCloudService({ ...serviceInput, description: '新描述' }, 'demo_svc');
     assert.equal(updatedService.unchanged, false);
-    assert.notEqual(updatedService.manifest.updatedAt, fixedOldTime);
     assert.equal(JSON.parse(readFileSync(manifestPath, 'utf8')).services.demo_svc.description, '新描述');
 
-    // 6. 实际修改设备路由：返回 unchanged: false，落盘并更新 updatedAt
-    const beforeDeviceEdit = JSON.parse(readFileSync(manifestPath, 'utf8'));
-    writeFileSync(manifestPath, `${JSON.stringify({ ...beforeDeviceEdit, updatedAt: fixedOldTime }, null, 2)}\n`, 'utf8');
+    // 6. 设备路由发生 A → B → A 波动：改回原值后文件内容与改动前逐字节一致（零 diff）
+    const beforeFlapRaw = readFileSync(manifestPath, 'utf8');
     const updatedDevices = writeCloudDevices([
       { id: 'mac-mini', name: 'Mac', routes: [{ id: 'r1', type: 'tunnel', url: 'https://mac-v2.example/' }] },
     ]);
     assert.equal(updatedDevices.unchanged, false);
-    assert.notEqual(updatedDevices.manifest.updatedAt, fixedOldTime);
     assert.equal(
       JSON.parse(readFileSync(manifestPath, 'utf8')).devices[0].routes[0].url,
       'https://mac-v2.example/',
     );
+    const revertedDevices = writeCloudDevices(devicesInput);
+    assert.equal(revertedDevices.unchanged, false);
+    assert.equal(readFileSync(manifestPath, 'utf8'), beforeFlapRaw);
   } finally {
     if (prev === undefined) delete process.env.DSH_AU_CLOUD_MANIFEST_PATH;
     else process.env.DSH_AU_CLOUD_MANIFEST_PATH = prev;

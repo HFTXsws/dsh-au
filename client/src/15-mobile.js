@@ -11,16 +11,23 @@
       const DRAWER_ATTR = 'data-dsh-au-mobile-drawer';
       const HEADER_ATTR = 'data-dsh-au-mobile-header';
       const DRAGGING_ATTR = 'data-dsh-au-mobile-dragging';
+      const SETTLING_ATTR = 'data-dsh-au-mobile-settling';
       const DRAWER_OFFSET_VAR = '--dsh-au-mobile-drawer-tx';
+      const BACKDROP_OPACITY_VAR = '--dsh-au-mobile-backdrop-opacity';
+      const SETTLE_DURATION_VAR = '--dsh-au-mobile-settle-ms';
       const MOBILE_MAX_WIDTH = 768;
       const DRAWER_MAX_WIDTH = 300;
       const DRAWER_VW_RATIO = 0.82;
       const EDGE_SWIPE_ZONE_PX = 44;
+      const SWIPE_ACTIVATION_PX = 5;
       const SWIPE_OPEN_THRESHOLD_PX = 56;
       const SWIPE_CLOSE_THRESHOLD_PX = 52;
+      const SWIPE_FLICK_MIN_PX = 24;
+      const SWIPE_FLICK_VELOCITY_PX_MS = 0.35;
       const HEADER_SWIPE_THRESHOLD_PX = 22;
       const HEADER_SCROLL_DELTA_PX = 10;
-      const SWIPE_DIRECTION_RATIO = 1.35;
+      const SWIPE_DIRECTION_RATIO = 1.25;
+      const EDGE_SWIPE_DIRECTION_RATIO = 1.08;
       const TABLET_MAX_WIDTH = 1440;
       const LONG_PRESS_DELAY_MS = 420;
       const COMPOSER_USER_TAP_WINDOW_MS = 1200;
@@ -107,6 +114,35 @@
         return Boolean(doc?.querySelector?.('[data-sidebar-drawer], [data-sidebar-mask]'));
       }
 
+      /** 判断宿主原生侧边栏当前是否处于展开态（存在 [data-sidebar-collapsed] 视为收起）。 */
+      function isNativeSidebarExpanded(doc = typeof document !== 'undefined' ? document : null) {
+        if (!doc?.querySelector) return false;
+        if (doc.querySelector('[data-sidebar-collapsed]')) return false;
+        return Boolean(doc.querySelector('[data-sidebar-drawer], [class*="sidebarCol"], aside[data-slot="sidebar"]'));
+      }
+
+      /** 获取宿主原生侧边栏当前像素宽度，作为侧滑跟手位移的基准宽度。 */
+      function getNativeSidebarWidth(doc = typeof document !== 'undefined' ? document : null, viewportWidth = 375) {
+        const sidebar = doc?.querySelector?.('[data-sidebar-drawer] [class*="sidebarCol"], [class*="sidebarCol"], aside[data-slot="sidebar"]');
+        const measured = Number(sidebar?.getBoundingClientRect?.()?.width || 0);
+        if (Number.isFinite(measured) && measured >= 180) return Math.round(measured);
+        return getDrawerWidth(viewportWidth);
+      }
+
+      /**
+       * 解析当前移动端触摸侧滑应驱动的侧边栏模式：
+       * - custom：旧版宿主或平板竖屏由插件自管抽屉；
+       * - native-drawer：新版 DSH 原生抽屉（[data-sidebar-drawer]），跟手预览并调用宿主 toggleSidebar；
+       * - native-collapsible：平板横屏等非抽屉态，折叠时可右滑拉出、展开时仅在侧栏内左滑收起；
+       * - none：非移动端环境。
+       */
+      function resolveSwipeDrawerMode({ isMobile = false, customDrawerActive = false, nativeDrawer = false } = {}) {
+        if (!isMobile) return 'none';
+        if (customDrawerActive) return 'custom';
+        if (nativeDrawer) return 'native-drawer';
+        return 'native-collapsible';
+      }
+
       /**
        * 判断当前 resize 是否由软键盘引起：iOS 常仅缩小 visualViewport，Android 部分浏览器会同时缩小 layout viewport，
        * 因此同时比较可视视口差额和同宽情况下的上一次稳定高度。
@@ -139,28 +175,28 @@
       }
 
       /**
-       * 判定当前环境是否属于移动端或平板模式（含平板横屏）：
+       * 判定当前环境是否属于移动端或平板模式（含大屏平板与平板横屏）：
        * 1. 窄屏视口（宽度 <= 768px）：直接启用（覆盖手机竖屏与桌面窄窗口调试）；
-       * 2. 平板与手机横屏（宽度 <= 1440px）：
-       *    - UA 含移动/平板标识（Android / iPad / Tablet / HarmonyOS / Mobile 等）；
+       * 2. 手机与平板设备（不受 1440px 宽度上限截断）：
+       *    - UA 含移动/平板标识（Android / iPad / Tablet / HarmonyOS / OpenHarmony / HMOS / Mobile 等）或 userAgentData.mobile；
        *    - iPadOS 13+ 桌面模式伪装 UA（Macintosh 且 maxTouchPoints > 1）；
        *    - 粗粒度主指针且无悬停能力或多触点（pointer: coarse + hover: none / maxTouchPoints > 1）。
        */
       function isMobileViewport(width, env = typeof window !== 'undefined' ? window : null) {
         if (!Number.isFinite(width) || width <= 0) return false;
         if (width <= MOBILE_MAX_WIDTH) return true;
-        if (width <= TABLET_MAX_WIDTH && env) {
-          const ua = String(env.navigator?.userAgent || '');
-          const touchPoints = Number(env.navigator?.maxTouchPoints || 0);
-          const coarse = typeof env.matchMedia === 'function' && env.matchMedia('(pointer: coarse)').matches;
-          const noHover = typeof env.matchMedia === 'function' && env.matchMedia('(hover: none)').matches;
-          const isMobileOrTabletUa = /Android|iPhone|iPod|iPad|Tablet|PlayBook|Silk|Mobile|HarmonyOS|ArkWeb/i.test(ua);
-          const isIpadDesktopMode = /Macintosh/i.test(ua) && touchPoints > 1;
-          if (isMobileOrTabletUa || isIpadDesktopMode || (coarse && (noHover || touchPoints > 1))) {
-            return true;
-          }
+        if (!env) return false;
+        if (typeof isTouchMobileOrTabletDevice === 'function') {
+          return isTouchMobileOrTabletDevice(env);
         }
-        return false;
+        const ua = String(env.navigator?.userAgent || '');
+        const uaDataMobile = env.navigator?.userAgentData?.mobile === true;
+        const touchPoints = Number(env.navigator?.maxTouchPoints || 0);
+        const coarse = typeof env.matchMedia === 'function' && env.matchMedia('(pointer: coarse)').matches;
+        const noHover = typeof env.matchMedia === 'function' && env.matchMedia('(hover: none)').matches;
+        const isMobileOrTabletUa = /Android|iPhone|iPod|iPad|Tablet|PlayBook|Silk|Mobile|HarmonyOS|OpenHarmony|HMOS|ArkWeb/i.test(ua);
+        const isIpadDesktopMode = /Macintosh/i.test(ua) && touchPoints > 1;
+        return Boolean(uaDataMobile || isMobileOrTabletUa || isIpadDesktopMode || (coarse && (noHover || touchPoints > 1)));
       }
 
       /**
@@ -224,7 +260,11 @@
           const tag = (node.tagName || '').toLowerCase();
           if (tag === 'pre' || tag === 'code' || tag === 'table') return true;
           if (node.classList?.contains('dsh-au-tabs') || node.hasAttribute?.('data-horizontal-scroll')) return true;
-          if (node.scrollWidth > node.clientWidth + 6 && typeof window.getComputedStyle === 'function') {
+          // 跳过主布局与主对话垂直滚动容器：避免皮肤等宽字体或个别宽元素撑开 scrollWidth 后整屏误拦截侧滑
+          const isMainLayoutScroller = node.id === 'root'
+            || tag === 'main'
+            || node.matches?.('[data-conversation-scroll], [data-slot="conversation"], [class*="_scrollBody"], [class*="centerCol"], [class*="_frame"]');
+          if (!isMainLayoutScroller && node.scrollWidth > node.clientWidth + 6 && typeof window.getComputedStyle === 'function') {
             const overflowX = window.getComputedStyle(node).overflowX;
             if (overflowX === 'auto' || overflowX === 'scroll') return true;
           }
@@ -237,30 +277,51 @@
        * 评估左右滑动手势：
        * - 收起态：支持左边缘（<=44px）右滑，或非横向滚动区右滑拉开抽屉；
        * - 展开态：支持任意位置左滑收起抽屉；
-       * 返回实时跟手位移 translateXPx 与松手后的目标开关状态。
+       * - 已进入跟手锁定时（locked=true）保持连续跟手，不因手指微幅抖动回跳至起点；
+       * - 结合位移阈值与松手瞬时速度（velocityX, px/ms），支持轻滑快拉与慢拉精准停靠。
        */
-      function evaluateSwipeGesture({ drawerOpen, startX, startY, currentX, currentY, drawerWidth, inScrollable }) {
+      function evaluateSwipeGesture({
+        drawerOpen,
+        startX,
+        startY,
+        currentX,
+        currentY,
+        drawerWidth,
+        inScrollable,
+        locked = false,
+        velocityX = 0,
+      }) {
         const dx = currentX - startX;
         const dy = currentY - startY;
         const absDx = Math.abs(dx);
         const absDy = Math.abs(dy);
-        const isHorizontal = absDx >= 10 && absDx > absDy * SWIPE_DIRECTION_RATIO;
         const width = Number.isFinite(drawerWidth) && drawerWidth > 0 ? drawerWidth : getDrawerWidth(375);
+        const ratio = !drawerOpen && startX <= EDGE_SWIPE_ZONE_PX ? EDGE_SWIPE_DIRECTION_RATIO : SWIPE_DIRECTION_RATIO;
+        const isHorizontal = absDx >= SWIPE_ACTIVATION_PX && absDx > absDy * ratio;
+        const vx = Number.isFinite(velocityX) ? velocityX : 0;
 
         if (!drawerOpen) {
           const canStartOpen = startX <= EDGE_SWIPE_ZONE_PX || !inScrollable;
-          if (!canStartOpen || dx <= 0 || !isHorizontal) {
+          if (!locked && (!canStartOpen || dx <= 0 || !isHorizontal)) {
             return { active: false, translateXPx: -width, shouldOpen: false };
           }
-          const translateXPx = Math.min(0, -width + dx);
-          return { active: true, translateXPx, shouldOpen: dx >= SWIPE_OPEN_THRESHOLD_PX };
+          const clampedDx = Math.max(0, Math.min(width, dx));
+          const translateXPx = Math.min(0, -width + clampedDx);
+          const flickOpen = clampedDx >= SWIPE_FLICK_MIN_PX && vx >= SWIPE_FLICK_VELOCITY_PX_MS;
+          const flickCancel = vx <= -SWIPE_FLICK_VELOCITY_PX_MS;
+          const shouldOpen = !flickCancel && (clampedDx >= SWIPE_OPEN_THRESHOLD_PX || flickOpen);
+          return { active: true, translateXPx, shouldOpen };
         }
 
-        if (dx >= 0 || !isHorizontal) {
+        if (!locked && (dx >= 0 || !isHorizontal)) {
           return { active: false, translateXPx: 0, shouldOpen: true };
         }
-        const translateXPx = Math.max(-width, dx);
-        return { active: true, translateXPx, shouldOpen: Math.abs(dx) < SWIPE_CLOSE_THRESHOLD_PX };
+        const clampedDx = Math.min(0, Math.max(-width, dx));
+        const translateXPx = Math.max(-width, clampedDx);
+        const flickClose = Math.abs(clampedDx) >= SWIPE_FLICK_MIN_PX && vx <= -SWIPE_FLICK_VELOCITY_PX_MS;
+        const flickKeepOpen = vx >= SWIPE_FLICK_VELOCITY_PX_MS;
+        const shouldOpen = flickKeepOpen || (Math.abs(clampedDx) < SWIPE_CLOSE_THRESHOLD_PX && !flickClose);
+        return { active: true, translateXPx, shouldOpen };
       }
 
       /**
@@ -396,6 +457,44 @@
             transform: translate3d(var(${DRAWER_OFFSET_VAR}, -104%), 0, 0) !important;
             pointer-events: none !important;
           }
+          /* 新版 DSH 原生抽屉预先保留 GPU 合成提示，在触摸侧滑跟手与松手归位期间消除模糊重绘与回弹闪烁 */
+          html[${HEADER_ATTR}] [data-sidebar-drawer] [class*="sidebarCol"] {
+            will-change: transform;
+            backface-visibility: hidden;
+            contain: layout style;
+          }
+          html[${DRAGGING_ATTR}="true"]:not([data-dsh-au-controlled-frame="true"]) [data-sidebar-drawer] [class*="sidebarCol"] {
+            visibility: visible !important;
+            opacity: 1 !important;
+            z-index: 9500 !important;
+            transition: none !important;
+            transform: translate3d(var(${DRAWER_OFFSET_VAR}, -100%), 0, 0) !important;
+            pointer-events: none !important;
+            will-change: transform;
+            box-shadow: 18px 0 48px rgba(0, 0, 0, 0.42) !important;
+          }
+          html[${DRAGGING_ATTR}="true"]:not([data-dsh-au-controlled-frame="true"]) [data-sidebar-drawer] [data-sidebar-mask] {
+            opacity: var(${BACKDROP_OPACITY_VAR}, 0) !important;
+            transition: none !important;
+            backdrop-filter: none !important;
+            -webkit-backdrop-filter: none !important;
+          }
+          html[${SETTLING_ATTR}="true"]:not([data-dsh-au-controlled-frame="true"]) [data-sidebar-drawer] [class*="sidebarCol"] {
+            visibility: visible !important;
+            opacity: 1 !important;
+            z-index: 9500 !important;
+            transition: transform var(${SETTLE_DURATION_VAR}, 180ms) cubic-bezier(0.16, 1, 0.3, 1) !important;
+            transform: translate3d(var(${DRAWER_OFFSET_VAR}, -100%), 0, 0) !important;
+            pointer-events: none !important;
+            will-change: transform;
+            box-shadow: 18px 0 48px rgba(0, 0, 0, 0.42) !important;
+          }
+          html[${SETTLING_ATTR}="true"]:not([data-dsh-au-controlled-frame="true"]) [data-sidebar-drawer] [data-sidebar-mask] {
+            opacity: var(${BACKDROP_OPACITY_VAR}, 0) !important;
+            transition: opacity var(${SETTLE_DURATION_VAR}, 180ms) ease !important;
+            backdrop-filter: none !important;
+            -webkit-backdrop-filter: none !important;
+          }
           html[data-dsh-au-controlled-frame="true"] [class*="_sidebarCol"],
           html[data-dsh-au-controlled-frame="true"] [class*="sidebarCol"],
           html[data-dsh-au-controlled-frame="true"] aside[data-slot="sidebar"],
@@ -408,11 +507,15 @@
             max-width: 0 !important;
             pointer-events: none !important;
           }
-          /* 手机访问 DSH 时隐藏远程 DSH 侧边工作区挂载，仅保留本机与侧载扩展（如 Claude） */
+          /* 手机与平板（含横竖屏）访问 DSH 时隐藏远程 DSH 侧边工作区挂载，仅保留本机与侧载扩展 */
           html[${MOBILE_ATTR}="true"] [class*="_groupSection"]:has([data-row-key^="workspace:dsh-au-remote-ws:"]),
           html[${MOBILE_ATTR}="true"] [data-dsh-au-device-group-header="1"][data-dsh-au-group-key^="remote:"],
           html[${MOBILE_ATTR}="true"] .dsh-au-remote-ws-root,
-          html[${MOBILE_ATTR}="true"] [data-dsh-au-remote-workspaces="1"] {
+          html[${MOBILE_ATTR}="true"] [data-dsh-au-remote-workspaces="1"],
+          html[${HEADER_ATTR}] [class*="_groupSection"]:has([data-row-key^="workspace:dsh-au-remote-ws:"]),
+          html[${HEADER_ATTR}] [data-dsh-au-device-group-header="1"][data-dsh-au-group-key^="remote:"],
+          html[${HEADER_ATTR}] .dsh-au-remote-ws-root,
+          html[${HEADER_ATTR}] [data-dsh-au-remote-workspaces="1"] {
             display: none !important;
           }
           .dsh-au-mobile-trigger {
@@ -549,24 +652,35 @@
             --dsh-chat-user-width: 100% !important;
             --dsh-chat-content-width: 100% !important;
             --dsh-composer-card-max-width: 100% !important;
-            --dsh-composer-side-clearance: 6px !important;
+            --dsh-composer-side-clearance: 10px !important;
             --dsh-composer-dock-inset: 2px !important;
           }
           html[${HEADER_ATTR}] [data-conversation-scroll] {
+            --dsh-scrollbar-width: 0px !important;
             scrollbar-gutter: auto !important;
+            scrollbar-width: none !important;
             margin-right: 0 !important;
           }
-          html[${HEADER_ATTR}] [data-conversation-scroll] [class*="_scroll"] {
-            padding-left: 8px !important;
-            padding-right: 8px !important;
+          html[${HEADER_ATTR}] [data-conversation-scroll]::-webkit-scrollbar {
+            width: 0 !important;
+            height: 0 !important;
+            display: none !important;
+          }
+          html[${HEADER_ATTR}] [data-conversation-scroll] [class*="_scroll"]:not([data-input-scroll]) {
+            padding-left: 14px !important;
+            padding-right: 14px !important;
           }
           html[${HEADER_ATTR}] [data-conversation-scroll] [class*="_column"] {
             max-width: 100% !important;
           }
+          /* 原生有序列表 18px 左内边距在 15px 移动端字号下不足以容纳 "1."/"10." 序号，导致序号凸出到左留白外 */
+          html[${HEADER_ATTR}] [class*="_markdown"] ol:not(:where(ul, ol) ol) {
+            padding-left: 26px !important;
+          }
           html[${HEADER_ATTR}] [class*="_composerHero"] {
             width: 100% !important;
             max-width: 100% !important;
-            padding: 0 8px 20px !important;
+            padding: 0 0 20px !important;
             box-sizing: border-box !important;
           }
           html[${MOBILE_ATTR}="true"] [class*="_headline"] {
@@ -574,8 +688,9 @@
             line-height: 26px !important;
             gap: 8px !important;
           }
+          html[${HEADER_ATTR}] [class*="_heroWorkspaceRow"],
           html[${MOBILE_ATTR}="true"] [class*="_heroWorkspaceRow"] {
-            padding: 0 4px !important;
+            padding: 0 var(--dsh-composer-side-clearance, 10px) !important;
             flex-wrap: wrap !important;
             gap: 4px !important;
           }
@@ -748,6 +863,28 @@
         };
       }
 
+      /** 读取节点当前计算后的水平位移（px），用于打断抽屉回弹动画时无缝接管当前位置。 */
+      function readComputedTranslateX(el) {
+        if (!el || typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return null;
+        try {
+          const tx = window.getComputedStyle(el).transform;
+          if (!tx || tx === 'none') return 0;
+          const m3d = tx.match(/^matrix3d\((.+)\)$/);
+          if (m3d) {
+            const parts = m3d[1].split(',');
+            const val = Number.parseFloat(parts[12]);
+            return Number.isFinite(val) ? val : null;
+          }
+          const m2d = tx.match(/^matrix\((.+)\)$/);
+          if (m2d) {
+            const parts = m2d[1].split(',');
+            const val = Number.parseFloat(parts[4]);
+            return Number.isFinite(val) ? val : null;
+          }
+        } catch {}
+        return null;
+      }
+
       /** 同步 html 根节点上的竖屏抽屉属性与全向触屏顶部栏折叠属性，卸载或切回桌面端时完整清理。 */
       function syncDocumentDrawerState(isDrawerMode, drawerOpen, isTouchHeaderMode = isDrawerMode, headerCollapsed = false, isNarrowMobile = isDrawerMode) {
         if (typeof document === 'undefined') return;
@@ -760,8 +897,12 @@
             root.removeAttribute(MOBILE_ATTR);
           }
           root.removeAttribute(DRAWER_ATTR);
-          root.removeAttribute(DRAGGING_ATTR);
-          root.style.removeProperty(DRAWER_OFFSET_VAR);
+          if (!isNarrowMobile && !isTouchHeaderMode) {
+            root.removeAttribute(DRAGGING_ATTR);
+            root.removeAttribute(SETTLING_ATTR);
+            root.style.removeProperty(DRAWER_OFFSET_VAR);
+            root.style.removeProperty(BACKDROP_OPACITY_VAR);
+          }
         } else {
           root.setAttribute(MOBILE_ATTR, 'true');
           root.setAttribute(DRAWER_ATTR, drawerOpen ? 'open' : 'closed');
@@ -773,8 +914,8 @@
         }
       }
 
-      /** 移动端抽屉与手势控制器：竖屏启用侧边栏抽屉与可拖动悬浮按钮，横屏保持原生侧边栏但保留上下滑隐藏顶部区域。 */
-      function MobileDrawerShell({ ensureHostSidebarExpanded, hostStartSession }) {
+      /** 移动端抽屉与手势控制器：竖屏启用侧边栏抽屉与可拖动悬浮按钮，新版原生抽屉与横屏折叠侧栏均支持侧滑拉出。 */
+      function MobileDrawerShell({ ensureHostSidebarExpanded, ensureHostSidebarCollapsed, hostStartSession }) {
         const [isMobile, setIsMobile] = useState(() => (typeof window !== 'undefined' ? isMobileViewport(window.innerWidth, window) : false));
         const [isDrawerMode, setIsDrawerMode] = useState(() => (typeof window !== 'undefined' ? isPortraitDrawerMode(window.innerWidth, window.innerHeight, window) : false));
         const [nativeDrawer, setNativeDrawer] = useState(() => (typeof document !== 'undefined' ? hasNativeSidebarDrawer(document) : false));
@@ -857,7 +998,7 @@
 
         useEffect(() => {
           syncDocumentDrawerState(customDrawerActive, controlledFrame ? false : drawerOpen, isMobile, headerCollapsed, isDrawerMode);
-          if (!isDrawerMode) return undefined;
+          if (!isMobile) return undefined;
           const syncRemoteAndSidebar = () => {
             const nextRemoteActive = isRemoteDshActive(document);
             const nextNativeDrawer = hasNativeSidebarDrawer(document);
@@ -871,6 +1012,7 @@
               return prev === nextNativeDrawer ? prev : nextNativeDrawer;
             });
             if (controlledFrame || nextNativeDrawer) return;
+            if (!isDrawerMode) return;
             // 仅在旧版宿主（无原生抽屉）的竖屏抽屉模式下保持 SidebarRoot 为 wide 渲染态；新版原生抽屉由宿主自行管理折叠状态
             if (document.querySelector('[data-sidebar-collapsed]')) {
               ensureHostSidebarExpanded();
@@ -997,42 +1139,205 @@
             }
           };
 
+          const swipeMode = resolveSwipeDrawerMode({ isMobile, customDrawerActive, nativeDrawer });
+          let settleCleanup = null;
+
+          const clearSettling = () => {
+            if (typeof settleCleanup === 'function') {
+              const fn = settleCleanup;
+              settleCleanup = null;
+              fn();
+            }
+          };
+
+          const resolveDrawerEls = (mode) => {
+            const sidebarEl = mode === 'native-drawer'
+              ? document.querySelector('[data-sidebar-drawer] [class*="sidebarCol"]')
+              : document.querySelector('[class*="sidebarCol"], aside[data-slot="sidebar"]');
+            const maskEl = mode === 'native-drawer'
+              ? document.querySelector('[data-sidebar-drawer] [data-sidebar-mask]')
+              : document.querySelector('.dsh-au-mobile-backdrop');
+            return { sidebarEl, maskEl };
+          };
+
+          const writeDrawerOffset = (sidebarEl, maskEl, translateXPx, drawerWidth) => {
+            const txVal = `${Math.round(translateXPx * 10) / 10}px`;
+            const progress = drawerWidth > 0
+              ? Math.max(0, Math.min(1, (drawerWidth + translateXPx) / drawerWidth))
+              : 0;
+            const opacityVal = progress.toFixed(3);
+            if (sidebarEl?.style?.setProperty) {
+              sidebarEl.style.setProperty(DRAWER_OFFSET_VAR, txVal);
+            } else {
+              root.style.setProperty(DRAWER_OFFSET_VAR, txVal);
+            }
+            if (maskEl?.style?.setProperty) {
+              maskEl.style.setProperty(BACKDROP_OPACITY_VAR, opacityVal);
+            }
+          };
+
+          const clearDrawerVars = (sidebarEl, maskEl) => {
+            sidebarEl?.style?.removeProperty?.(DRAWER_OFFSET_VAR);
+            sidebarEl?.style?.removeProperty?.(SETTLE_DURATION_VAR);
+            maskEl?.style?.removeProperty?.(BACKDROP_OPACITY_VAR);
+            maskEl?.style?.removeProperty?.(SETTLE_DURATION_VAR);
+            root.style.removeProperty(DRAWER_OFFSET_VAR);
+            root.style.removeProperty(BACKDROP_OPACITY_VAR);
+          };
+
           const onTouchStart = (event) => {
             if (!event.touches || event.touches.length !== 1) return;
             const touch = event.touches[0];
             const target = event.target instanceof Element ? event.target : null;
             // Todo 面板自身需要接收 Pointer 拖拽和列表滚动；不让抽屉手势并发抢占该触摸序列。
             if (target?.closest('.dsh-au-mobile-trigger, .dsh-au-todo-dock, .dsh-au-todo-capsule')) return;
-            const inSidebarOrModal = Boolean(target?.closest('[class*="sidebarCol"], aside[data-slot="sidebar"], [role="dialog"], .dsh-au-mask, [data-composer-seat]'));
+            const inSidebar = Boolean(target?.closest('[class*="sidebarCol"], aside[data-slot="sidebar"]'));
+            const inBlockedOverlay = Boolean(target?.closest('[role="dialog"], .dsh-au-mask, [data-composer-seat], [data-rightbar-col]'));
+            const inSidebarOrModal = inSidebar || inBlockedOverlay;
+            // 实时检测原生抽屉节点，防止首屏异步挂载后状态尚未刷新的瞬时漏判
+            const liveMode = controlledFrame
+              ? swipeMode
+              : resolveSwipeDrawerMode({
+                  isMobile,
+                  customDrawerActive,
+                  nativeDrawer: nativeDrawer || hasNativeSidebarDrawer(document),
+                });
+            const initialOpen = controlledFrame
+              ? false
+              : (liveMode === 'custom' ? drawerOpen : isNativeSidebarExpanded(document));
+            const drawerWidth = liveMode === 'native-drawer'
+              ? getNativeSidebarWidth(document, window.innerWidth)
+              : getDrawerWidth(window.innerWidth);
+            const { sidebarEl, maskEl } = resolveDrawerEls(liveMode);
+            const wasSettling = root.hasAttribute(SETTLING_ATTR);
+            let virtualStartX = touch.clientX;
+            let caughtMidSlide = false;
+            if (wasSettling && liveMode === 'native-drawer' && sidebarEl) {
+              const currentTx = readComputedTranslateX(sidebarEl);
+              clearSettling();
+              if (Number.isFinite(currentTx) && currentTx > -drawerWidth + 2 && currentTx < -2) {
+                caughtMidSlide = true;
+                virtualStartX = initialOpen
+                  ? touch.clientX - currentTx
+                  : touch.clientX - (drawerWidth + currentTx);
+              }
+            } else {
+              clearSettling();
+            }
+            const now = Date.now();
+            // 展开态或左边缘起始触摸无需测量 scrollWidth，避免触碰即触发同步布局查询
+            const inScrollable = (!initialOpen && touch.clientX > EDGE_SWIPE_ZONE_PX)
+              ? isHorizontalScrollTarget(target)
+              : false;
             gestureRef.current = {
-              startX: touch.clientX,
+              startX: virtualStartX,
+              rawStartX: touch.clientX,
               startY: touch.clientY,
               anchorY: touch.clientY,
-              drawerWidth: getDrawerWidth(window.innerWidth),
-              inScrollable: isHorizontalScrollTarget(target),
+              lastX: touch.clientX,
+              lastTime: now,
+              velocityX: 0,
+              drawerWidth,
+              sidebarEl,
+              maskEl,
+              lastTranslateXPx: initialOpen ? 0 : -drawerWidth,
+              expandedRequested: false,
+              inScrollable,
+              inSidebar,
+              inBlockedOverlay,
               inSidebarOrModal,
-              active: false,
-              shouldOpen: drawerOpen,
+              mode: liveMode,
+              initialOpen,
+              lockedVertical: false,
+              active: caughtMidSlide,
+              shouldOpen: initialOpen,
             };
+            if (caughtMidSlide && sidebarEl?.style?.setProperty) {
+              root.setAttribute(DRAGGING_ATTR, 'true');
+              const currentTx = initialOpen
+                ? touch.clientX - virtualStartX
+                : -drawerWidth + (touch.clientX - virtualStartX);
+              gestureRef.current.lastTranslateXPx = currentTx;
+              writeDrawerOffset(sidebarEl, maskEl, currentTx, drawerWidth);
+            }
+          };
+
+          const applyDragFrame = (g, tx) => {
+            g.lastTranslateXPx = tx;
+            if (g.mode === 'custom') {
+              if (!drawerOpen && !g.expandedRequested) {
+                g.expandedRequested = true;
+                ensureHostSidebarExpanded();
+              }
+              root.setAttribute(DRAGGING_ATTR, 'true');
+              writeDrawerOffset(g.sidebarEl, g.maskEl, tx, g.drawerWidth);
+            } else if (g.mode === 'native-drawer') {
+              root.setAttribute(DRAGGING_ATTR, 'true');
+              writeDrawerOffset(g.sidebarEl, g.maskEl, tx, g.drawerWidth);
+            }
           };
 
           const onTouchMove = (event) => {
             const g = gestureRef.current;
             if (!g || !event.touches || event.touches.length !== 1) return;
             const touch = event.touches[0];
-            const res = customDrawerActive
+            const now = Date.now();
+            const dt = now - g.lastTime;
+            if (dt > 0 && dt <= 120) {
+              const instantVx = (touch.clientX - g.lastX) / dt;
+              g.velocityX = g.velocityX * 0.45 + instantVx * 0.55;
+            } else if (dt > 120) {
+              g.velocityX = 0;
+            }
+            g.lastX = touch.clientX;
+            g.lastTime = now;
+
+            const dx = touch.clientX - g.startX;
+            const absDx = Math.abs(dx);
+            const absDy = Math.abs(touch.clientY - g.startY);
+            // 先判定是否属于明显的纵向滚动，锁定后不再中途误触发水平侧滑拉出侧边栏；左边缘热区适度放宽纵向容忍度
+            const edgeZone = !g.initialOpen && g.rawStartX <= EDGE_SWIPE_ZONE_PX;
+            if (!g.active && !g.lockedVertical) {
+              const lockDist = edgeZone ? 20 : 16;
+              const lockRatio = edgeZone ? 1.5 : 1.35;
+              if (absDy >= lockDist && absDy > absDx * lockRatio) {
+                g.lockedVertical = true;
+              }
+            }
+            const allowHorizontal = g.active || (
+              !g.lockedVertical
+              && g.mode !== 'none'
+              && (
+                g.initialOpen
+                  // 平板横屏常驻侧栏仅允许在侧边栏内部左滑收起，避免正文区误关；抽屉态允许任意位置左滑收起
+                  ? (g.mode !== 'native-collapsible' || g.inSidebar)
+                  // 弹窗、输入框或右侧栏内滑动不拉出侧栏（最左边缘热区仍放行）
+                  : (!g.inBlockedOverlay || g.rawStartX <= EDGE_SWIPE_ZONE_PX)
+              )
+            );
+            // 刚出现明确横向拉动意图时提前拦截默认滚动，避免浏览器在跨越 5px 前抢占触摸序列
+            let touchPrevented = false;
+            if (!g.active && allowHorizontal && absDx >= 3 && absDx > absDy && (g.initialOpen ? dx < 0 : (dx > 0 && (edgeZone || !g.inScrollable)))) {
+              if (event.cancelable && typeof event.preventDefault === 'function') {
+                event.preventDefault();
+                touchPrevented = true;
+              }
+            }
+            const res = allowHorizontal
               ? evaluateSwipeGesture({
-                  drawerOpen: controlledFrame ? false : drawerOpen,
+                  drawerOpen: controlledFrame ? false : g.initialOpen,
                   startX: g.startX,
                   startY: g.startY,
                   currentX: touch.clientX,
                   currentY: touch.clientY,
                   drawerWidth: g.drawerWidth,
                   inScrollable: g.inScrollable,
+                  locked: g.active,
+                  velocityX: g.velocityX,
                 })
-              : { active: false, translateXPx: 0, shouldOpen: false };
+              : { active: false, translateXPx: 0, shouldOpen: g.initialOpen };
             if (!res.active && !g.active) {
-              if (!drawerOpen && !g.inSidebarOrModal) {
+              if (!g.initialOpen && !g.inSidebarOrModal) {
                 const vRes = evaluateVerticalHeaderSwipe({
                   headerCollapsed,
                   startX: g.startX,
@@ -1049,6 +1354,9 @@
             }
             g.active = true;
             g.shouldOpen = res.shouldOpen;
+            if (!touchPrevented && event.cancelable && typeof event.preventDefault === 'function') {
+              event.preventDefault();
+            }
             if (controlledFrame) {
               try {
                 window.parent?.postMessage({
@@ -1061,9 +1369,82 @@
               } catch {}
               return;
             }
-            if (!drawerOpen) ensureHostSidebarExpanded();
-            root.setAttribute(DRAGGING_ATTR, 'true');
-            root.style.setProperty(DRAWER_OFFSET_VAR, `${res.translateXPx}px`);
+            if (g.mode !== 'custom' && g.mode !== 'native-drawer') return;
+            applyDragFrame(g, res.translateXPx);
+          };
+
+          const settleNativeDrawer = (sidebarEl, maskEl, drawerWidth, shouldOpen, initialOpen, currentTx = shouldOpen ? -drawerWidth : 0, velocityX = 0) => {
+            const targetTx = shouldOpen ? 0 : -drawerWidth;
+            const remaining = Math.abs(targetTx - currentTx);
+            const speed = Math.max(0.7, Math.min(2.2, Math.abs(velocityX || 0)));
+            const durationMs = Math.round(Math.max(105, Math.min(210, (remaining / speed) * 1.1)));
+            const durationCss = `${durationMs}ms`;
+
+            sidebarEl.style.setProperty(SETTLE_DURATION_VAR, durationCss);
+            maskEl?.style?.setProperty?.(SETTLE_DURATION_VAR, durationCss);
+            root.removeAttribute(DRAGGING_ATTR);
+            root.setAttribute(SETTLING_ATTR, 'true');
+            // 仅刷新侧栏节点样式以锚定松手瞬间起点，随后同步切向终点，实现零停顿接续滑行
+            if (typeof window.getComputedStyle === 'function') {
+              try { void window.getComputedStyle(sidebarEl).transform; } catch {}
+            }
+            writeDrawerOffset(sidebarEl, maskEl, targetTx, drawerWidth);
+
+            let done = false;
+            let postToggleRaf = null;
+            let settleTimer = null;
+            const cleanup = () => {
+              if (postToggleRaf && typeof window.cancelAnimationFrame === 'function') {
+                window.cancelAnimationFrame(postToggleRaf);
+                postToggleRaf = null;
+              }
+              if (settleTimer) {
+                clearTimeout(settleTimer);
+                settleTimer = null;
+              }
+              sidebarEl.removeEventListener?.('transitionend', onSettleEnd);
+              root.removeAttribute(SETTLING_ATTR);
+              clearDrawerVars(sidebarEl, maskEl);
+              settleCleanup = null;
+            };
+            const finishSettle = () => {
+              if (done) return;
+              done = true;
+              if (settleTimer) {
+                clearTimeout(settleTimer);
+                settleTimer = null;
+              }
+              sidebarEl.removeEventListener?.('transitionend', onSettleEnd);
+              // 动画结束后再触发宿主 React 状态切换，避免滑行途中主线程卡顿
+              if (!initialOpen && shouldOpen) {
+                blurActiveComposer();
+                ensureHostSidebarExpanded();
+              } else if (initialOpen && !shouldOpen) {
+                blurActiveComposer();
+                ensureHostSidebarCollapsed?.();
+              }
+              if (typeof window.requestAnimationFrame === 'function') {
+                postToggleRaf = window.requestAnimationFrame(() => {
+                  postToggleRaf = null;
+                  root.removeAttribute(SETTLING_ATTR);
+                  clearDrawerVars(sidebarEl, maskEl);
+                  settleCleanup = null;
+                });
+              } else {
+                cleanup();
+              }
+            };
+            const onSettleEnd = (ev) => {
+              if (ev?.target === sidebarEl && ev?.propertyName === 'transform') {
+                finishSettle();
+              }
+            };
+            settleCleanup = () => {
+              done = true;
+              cleanup();
+            };
+            sidebarEl.addEventListener?.('transitionend', onSettleEnd);
+            settleTimer = setTimeout(finishSettle, durationMs + 50);
           };
 
           const finishGesture = () => {
@@ -1082,30 +1463,95 @@
               }
               return;
             }
+
+            if (
+              g
+              && g.active
+              && g.mode === 'native-drawer'
+              && g.sidebarEl?.style?.setProperty
+              && typeof window.requestAnimationFrame === 'function'
+            ) {
+              settleNativeDrawer(
+                g.sidebarEl,
+                g.maskEl,
+                g.drawerWidth,
+                Boolean(g.shouldOpen),
+                g.initialOpen,
+                g.lastTranslateXPx,
+                g.velocityX
+              );
+              return;
+            }
+
             root.removeAttribute(DRAGGING_ATTR);
-            root.style.removeProperty(DRAWER_OFFSET_VAR);
+            clearDrawerVars(g?.sidebarEl, g?.maskEl);
             if (g && g.active) {
-              setDrawerOpen(Boolean(g.shouldOpen));
+              if (g.mode === 'custom') {
+                if (g.shouldOpen) blurActiveComposer();
+                setDrawerOpen(Boolean(g.shouldOpen));
+              } else if (g.mode === 'native-drawer' || g.mode === 'native-collapsible') {
+                if (!g.initialOpen && g.shouldOpen) {
+                  blurActiveComposer();
+                  ensureHostSidebarExpanded();
+                } else if (g.initialOpen && !g.shouldOpen) {
+                  blurActiveComposer();
+                  ensureHostSidebarCollapsed?.();
+                }
+              }
             }
           };
 
           const onControlledSwipeMessage = (event) => {
-            if (controlledFrame || !customDrawerActive) return;
+            if (controlledFrame || swipeMode === 'none') return;
             const data = event?.data;
             if (!data || data.source !== 'dsh-au' || data.type !== 'dsh-au:mobile-drawer-swipe') return;
+            const liveMode = resolveSwipeDrawerMode({
+              isMobile,
+              customDrawerActive,
+              nativeDrawer: nativeDrawer || hasNativeSidebarDrawer(document),
+            });
+            const { sidebarEl, maskEl } = resolveDrawerEls(liveMode);
+            const drawerWidth = liveMode === 'native-drawer'
+              ? getNativeSidebarWidth(document, window.innerWidth)
+              : getDrawerWidth(window.innerWidth);
             if (data.phase === 'move') {
-              if (!drawerOpen) ensureHostSidebarExpanded();
-              root.setAttribute(DRAGGING_ATTR, 'true');
-              root.style.setProperty(DRAWER_OFFSET_VAR, `${Number(data.translateXPx) || 0}px`);
+              clearSettling();
+              const tx = Number(data.translateXPx) || 0;
+              if (liveMode === 'custom') {
+                if (!drawerOpen) ensureHostSidebarExpanded();
+                root.setAttribute(DRAGGING_ATTR, 'true');
+                writeDrawerOffset(sidebarEl, maskEl, tx, drawerWidth);
+              } else if (liveMode === 'native-drawer') {
+                root.setAttribute(DRAGGING_ATTR, 'true');
+                writeDrawerOffset(sidebarEl, maskEl, tx, drawerWidth);
+              }
             } else if (data.phase === 'end') {
+              if (
+                liveMode === 'native-drawer'
+                && sidebarEl?.style?.setProperty
+                && typeof window.requestAnimationFrame === 'function'
+              ) {
+                settleNativeDrawer(sidebarEl, maskEl, drawerWidth, Boolean(data.shouldOpen), isNativeSidebarExpanded(document));
+                return;
+              }
               root.removeAttribute(DRAGGING_ATTR);
-              root.style.removeProperty(DRAWER_OFFSET_VAR);
-              if (data.shouldOpen) {
-                blurActiveComposer();
-                ensureHostSidebarExpanded();
-                setDrawerOpen(true);
-              } else {
-                setDrawerOpen(false);
+              clearDrawerVars(sidebarEl, maskEl);
+              if (liveMode === 'custom') {
+                if (data.shouldOpen) {
+                  blurActiveComposer();
+                  ensureHostSidebarExpanded();
+                  setDrawerOpen(true);
+                } else {
+                  setDrawerOpen(false);
+                }
+              } else if (liveMode === 'native-drawer' || liveMode === 'native-collapsible') {
+                if (data.shouldOpen) {
+                  blurActiveComposer();
+                  ensureHostSidebarExpanded();
+                } else if (liveMode === 'native-drawer') {
+                  blurActiveComposer();
+                  ensureHostSidebarCollapsed?.();
+                }
               }
             }
           };
@@ -1133,13 +1579,14 @@
 
           document.addEventListener('scroll', onScrollCapture, { capture: true, passive: true });
           window.addEventListener('touchstart', onTouchStart, { passive: true });
-          window.addEventListener('touchmove', onTouchMove, { passive: true });
+          window.addEventListener('touchmove', onTouchMove, { passive: false });
           window.addEventListener('touchend', finishGesture, { passive: true });
           window.addEventListener('touchcancel', finishGesture, { passive: true });
           window.addEventListener('message', onControlledSwipeMessage);
           window.addEventListener('keydown', onKeyDown);
           document.addEventListener('click', onDocumentClick, true);
           return () => {
+            clearSettling();
             document.removeEventListener('scroll', onScrollCapture, true);
             window.removeEventListener('touchstart', onTouchStart);
             window.removeEventListener('touchmove', onTouchMove);
@@ -1149,9 +1596,10 @@
             window.removeEventListener('keydown', onKeyDown);
             document.removeEventListener('click', onDocumentClick, true);
             root.removeAttribute(DRAGGING_ATTR);
-            root.style.removeProperty(DRAWER_OFFSET_VAR);
+            root.removeAttribute(SETTLING_ATTR);
+            clearDrawerVars(null, null);
           };
-        }, [isMobile, customDrawerActive, controlledFrame, remoteDshActive, drawerOpen, headerCollapsed, closeDrawer, ensureHostSidebarExpanded]);
+        }, [isMobile, customDrawerActive, nativeDrawer, controlledFrame, remoteDshActive, drawerOpen, headerCollapsed, closeDrawer, ensureHostSidebarExpanded, ensureHostSidebarCollapsed]);
 
         // 受控远端 iframe 内部不重复挂载悬浮折叠按钮；移动端始终由外层主 DSH 提供统一侧边栏抽屉与悬浮按钮。
         if (!isDrawerMode || controlledFrame || typeof document === 'undefined') return null;
@@ -1228,6 +1676,14 @@
                     }
                   } catch {}
                 },
+                // 侧滑左滑收起时，仅当宿主侧边栏处于展开态才调用 toggleSidebar 折叠，保证幂等。
+                ensureHostSidebarCollapsed: () => {
+                  try {
+                    if (!document.querySelector('[data-sidebar-collapsed]')) {
+                      ctx.layout.toggleSidebar();
+                    }
+                  } catch {}
+                },
                 // 长按悬浮按钮时直接调用宿主工作区服务新建对话。
                 hostStartSession: () => {
                   const ws = ctx.get?.('uiWorkspace');
@@ -1255,6 +1711,9 @@
           clampTriggerPosition,
           isRemoteDshActive,
           hasNativeSidebarDrawer,
+          isNativeSidebarExpanded,
+          getNativeSidebarWidth,
+          resolveSwipeDrawerMode,
           isSoftKeyboardViewport,
           triggerNewSession,
           isHorizontalScrollTarget,

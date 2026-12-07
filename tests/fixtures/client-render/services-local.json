@@ -384,39 +384,91 @@
            "display": "flex",
            "gap": "7px",
            "paddingBottom": "3px",
-           "borderBottom": "1px solid #1f2637"
+           "borderBottom": "1px solid #1f2637",
+           "alignItems": "center",
+           "justifyContent": "space-between",
+           "flexWrap": "wrap"
           }
          },
          "c": [
           {
-           "t": "button",
+           "t": "div",
            "p": {
-            "className": "dsh-au-wb-pill sel",
-            "key": "local",
-            "onClick": "[fn]",
-            "type": "button"
+            "key": "view-pills",
+            "style": {
+             "display": "flex",
+             "gap": "7px"
+            }
            },
-           "c": "本机服务 2"
+           "c": [
+            {
+             "t": "button",
+             "p": {
+              "className": "dsh-au-wb-pill sel",
+              "key": "local",
+              "onClick": "[fn]",
+              "type": "button"
+             },
+             "c": "本机服务 2"
+            },
+            {
+             "t": "button",
+             "p": {
+              "className": "dsh-au-wb-pill ",
+              "key": "backup",
+              "onClick": "[fn]",
+              "type": "button"
+             },
+             "c": "云备份 2"
+            },
+            {
+             "t": "button",
+             "p": {
+              "className": "dsh-au-wb-pill ",
+              "key": "cloud",
+              "onClick": "[fn]",
+              "type": "button"
+             },
+             "c": "云服务 2"
+            }
+           ]
           },
           {
-           "t": "button",
+           "t": "div",
            "p": {
-            "className": "dsh-au-wb-pill ",
-            "key": "backup",
-            "onClick": "[fn]",
-            "type": "button"
+            "key": "onboarding-actions",
+            "style": {
+             "display": "flex",
+             "gap": "6px",
+             "flexWrap": "wrap"
+            }
            },
-           "c": "云备份 2"
-          },
-          {
-           "t": "button",
-           "p": {
-            "className": "dsh-au-wb-pill ",
-            "key": "cloud",
-            "onClick": "[fn]",
-            "type": "button"
-           },
-           "c": "云服务 2"
+           "c": [
+            {
+             "t": "AiPromptCopyButton",
+             "p": {
+              "className": "dsh-au-wb-pill",
+              "context": {
+               "platformLabel": "macOS",
+               "bindingFile": "machines/example-macbook-pro.json"
+              },
+              "key": "ai-service",
+              "kind": "local-service",
+              "label": "复制 AI 接入服务提示词"
+             },
+             "c": null
+            },
+            {
+             "t": "AiPromptCopyButton",
+             "p": {
+              "className": "dsh-au-wb-pill",
+              "key": "ai-ext",
+              "kind": "sync-and-extensions",
+              "label": "复制 AI 开发扩展提示词"
+             },
+             "c": null
+            }
+           ]
           }
          ]
         },

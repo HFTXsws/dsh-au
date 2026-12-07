@@ -90,6 +90,7 @@ test('只是本机版本更新时，自动把版本号写上云，不改配置',
   assert.equal(snapshot.enabled, true);
   assert.equal(readFileSync(path.join(pluginDir, 'config.yml'), 'utf8'), configText);
   const cloud = JSON.parse(readFileSync(path.join(repo.syncDir, 'cloud', 'manifest.cloud.json'), 'utf8'));
+  assert.equal(Object.hasOwn(cloud, 'updatedAt'), false);
   assert.equal(cloud.plugins[PLUGIN_ID].version, '0.5.0');
   assert.equal(cloud.plugins[PLUGIN_ID].snapshot, 'dsh-au/sync/plugins/demo-plugin');
 });

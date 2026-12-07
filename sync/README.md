@@ -13,11 +13,19 @@
 
 未配置私人仓库时，本机绑定、插件快照和开关文件**不会写入**插件自带的 `sync/`，避免把私人路径提交进开源仓。下文路径都相对于「当前正在使用的那份 `sync/`」。
 
+## 推荐接入：界面一键复制 AI 接入提示词
+
+涉及后台常驻服务、统一命令菜单、Git 弹窗自定义动作、跨机**同步仓库**初始化或**私人扩展**时，无需手写 JSON，可直接按以下闭环完成接入：
+
+1. **在对应界面复制提示词**：在工作台「本机服务 / 命令菜单 / 同步设置」或 Git 弹窗顶部点击「复制 AI 接入提示词」，剪贴板会自动生成包含配置位置、字段契约、脱敏红线与体检命令的标准说明文本。
+2. **发送给 DSH 对话落盘**：将提示词粘贴发送给 DSH，由 AI 按规范写入本机配置、`machines/<machineId>.json` 或**同步仓库**对应 JSON/脚本文件。
+3. **自动执行只读体检**：接入完成后通过只读 Doctor 检查脚本与格式校验（在插件根目录运行 `node scripts/doctor.mjs`、`node scripts/doctor.mjs --config`、`node scripts/doctor.mjs --extensions`；Windows PowerShell 下 `npm run doctor -- --extensions` 会丢掉 `--extensions` 参数，请直接用 `node`），确认无误后再刷新或重启生效。
+
 ### 可选叠加同步仓库（双层公私分离）
 
 如果希望把「可公开/团队共享的通用定义」与「个人隐私服务、私人菜单及本机备份」拆分成两层仓库，可以启用可选的 **叠加同步仓库（Overlay）**：
 
-1. **自动嵌套探测（推荐）**：在主同步仓库（如 `~/Projects/my-sync-config`）内创建子仓库 `private/dsh-sync/`，并把 `private/` 加入外层主仓的 `.gitignore`（外公内私）。只要主同步仓库下存在 `<syncRepoRoot>/private/dsh-sync`，留空 `overlayRepoRoot` 也会自动将其识别为叠加层。
+1. **自动嵌套探测（推荐）**：在主同步仓库（如 `~/Projects/my-sync-config`）内创建子仓库 `private/dsh-sync/`，并把 `private/` 加入外层主仓的 `.gitignore`（公私分层）。只要主同步仓库下存在 `<syncRepoRoot>/private/dsh-sync`，留空 `overlayRepoRoot` 也会自动将其识别为叠加层。
 2. **显式配置**：在工作台设置的 **叠加同步仓库路径（可选）** 中填写独立路径（如 `~/Projects/my-private-sync`，写入本机配置 `overlayRepoRoot`），或设置环境变量 `DSH_AU_OVERLAY_SYNC_REPO`。优先级依次为：显式参数 → `DSH_AU_OVERLAY_SYNC_REPO` → 本机配置 `overlayRepoRoot` → 自动探测 `<syncRepoRoot>/private`。
 
 合并读取与写回归属规则：
@@ -268,8 +276,120 @@ sync/
 - `styles.css`（可选）：自动注入工作台样式
 - `server.js`（可选）：导出 `export async function handleAction({ action, body, ctx })`，通过 `/dsh-au/api` 的 `extAction` 转发调用
 
-写完后运行 `npm run doctor -- --extensions` 自检；详细扩展契约可维护在你的私人同步仓库 `<syncRepoRoot>/docs/wiki/domain/private-extensions-contract.md`。
+写完后运行 `node scripts/doctor.mjs --extensions` 自检；详细扩展契约可维护在你的私人同步仓库 `<syncRepoRoot>/docs/wiki/domain/private-extensions-contract.md`。
 
+### 接入外部 Agent：复用 DSH 原生对话与模型菜单（可选）
+
+界面能复用 DSH 原生的一律复用：对话内容、输入框、附件、发送与停止都由 DSH 原生对话页承担；扩展只在 DSH 没有对应形态时自己画（如密钥解锁页、业务配置表单）。
+
+若扩展的会话通过 `openNativeSession` 打开到 DSH 原生对话页，可以在 `server.js` 的 `handleAction` 里实现 `listModels`，把自己的模型和强度放进 DSH 原生模型菜单与强度菜单：
+
+```js
+if (action === 'listModels') {
+  return {
+    ok: true,
+    defaultModelId: 'default',
+    models: [
+      { id: 'default', name: '默认', reasoning: { efforts: [{ id: 'fast', name: '快' }, { id: 'deep', name: '深' }], defaultEffort: 'fast' } },
+    ],
+  };
+}
+```
+
+- `listModels` 不能依赖密钥或网络，只读本地配置；返回 `ok: false` 视为未声明，行为与旧版一致。
+- 声明后，扩展在 DSH 模型菜单里单独成组（组名为扩展标题）；新会话默认选中 `defaultModelId` 与它的默认强度。清单变化约一分钟内自动生效。
+- 发送时 `sendMessage` 的 `body` 额外带 `modelOption`（所选模型 id）与 `effort`（所选强度 id，可能为空），由扩展自行决定怎么用。
+- 新建的空会话会先显示一条开场消息（默认「已连接「扩展名」，直接在下方输入开始对话。」），这样 DSH 不会把它当成首页而锁住输入框；可在 `listModels` 返回里加 `welcomeText` 自定义。
+- 普通 DSH 会话误选扩展模型时，dsh-au 会拦下并提示去侧边栏新建，不会发给扩展。
+- `node scripts/doctor.mjs --extensions` 会只读试调 `listModels` 并校验返回结构。
+- 侧边栏条目可带 `menu: [{ id, label, icon?, danger?, disabled?, separatorBefore?, onClick }]`：行尾出现「…」按钮（悬停显示，触屏设备常显），点开的菜单沿用 DSH 原生会话菜单样式。可用图标：`plus`、`refresh`、`lock`、`unlock`、`settings`、`fork`、`more`。
+
+### 工作区形态（`sidebarMode: "workspaces"`，可选）
+
+如果外部 Agent 天然按「工作区 → 会话」组织且无需自定义界面，可直接使用工作区形态，由 dsh-au 原生侧边栏和原生对话页完全承载，实现零前端代码接入：
+
+- **`extension.json`**：声明 `"sidebarMode": "workspaces"`，可省略 `clientFile` 与 `styleFile`（只需提供 `server.js`）：
+
+```json
+{
+  "id": "my-workspace-agent",
+  "title": "外部工作区代理",
+  "order": 30,
+  "sidebarMode": "workspaces"
+}
+```
+
+- **`server.js` 实现只读 `listWorkspaces`**：通过 `handleAction({ action: 'listWorkspaces' })` 返回工作区及下属会话清单：
+
+```js
+if (action === 'listWorkspaces') {
+  return {
+    ok: true,
+    canCreateSession: true,
+    workspaces: [
+      {
+        id: 'ws-demo',
+        title: '示例项目',
+        path: '/path/to/project',
+        updatedAt: '2026-12-07T00:00:00.000Z',
+        canCreateSession: true,
+        sessions: [
+          {
+            id: 'sess-1',
+            title: '首个会话',
+            subtitle: '可选副标题',
+            updatedAt: '2026-12-07T00:00:00.000Z',
+            cwd: '/path/to/project',
+            status: 'idle',
+          },
+        ],
+      },
+    ],
+  };
+}
+```
+
+- **`server.js` 可选实现 `createSession`**：当用户在原生侧边栏点击工作区的新建会话入口时，调用 `handleAction({ action: 'createSession', body })`，输入 `{ workspaceId, path?, cwd?, title? }`，返回 `{ ok: true, session: { id, title, cwd?, updatedAt } }`。
+- **体检校验**：运行 `node scripts/doctor.mjs --extensions` 时，工作区形态扩展会豁免 `client.js` 必填检查，改为要求 `server.js` 必须存在并导出 `handleAction`，同时只读试调 `listWorkspaces` 校验返回字段结构。
+
+## 声明式扩展路径与定制示例（可选）
+
+在 `cloud/dsh-profiles.json` 中除官方配置方案清单外，还可按需声明以下相对路径字段（**均从该层同步仓库根目录 `<syncRepoRoot>` 算起，不是从 `dsh-sync/` 目录算起**；禁止绝对路径与 `..`，被拒绝或文件不存在时运行时会静默不加载，可用 `node scripts/doctor.mjs --config` 查出；支持叠加同步层覆盖）：
+
+| 字段 | 说明 | 默认回退路径 |
+| --- | --- | --- |
+| `menuFile` | 统一命令菜单声明文件（`dsh-sync/menu.json` 存在时优先使用它，声明不生效） | `dsh-sync/menu.json` |
+| `gitWatchActionsFile` | Git 状态弹窗顶部自定义快捷动作清单 | `dsh-sync/git-watch-actions.json` |
+| `plainReportFile` | 结构化汇报卡片默认标题与提示词模板（本机设置页保存的标题优先于此文件） | `dsh-sync/plain-report.json` |
+
+```json
+{
+  "menuFile": "dsh-sync/menu/commands.json",
+  "gitWatchActionsFile": "dsh-sync/git-watch-actions.json",
+  "plainReportFile": "dsh-sync/plain-report.json"
+}
+```
+
+- **Git 弹窗自定义动作示例（`git-watch-actions.json`）**：
+
+```json
+{
+  "actions": [
+    { "id": "review-changes", "label": "提交前自检", "type": "session", "command": "请检查 demo-workspace 的改动并列出风险" },
+    { "id": "export-summary", "label": "导出摘要", "type": "terminal", "scriptPath": "scripts/git-summary.mjs" }
+  ]
+}
+```
+
+- **结构化汇报模板示例（`plain-report.json`）**：
+
+```json
+{
+  "doneTitle": "任务完成汇报",
+  "readonlyTitle": "只读结论",
+  "guidance": ["总结使用 au-report 围栏输出简洁要点。", "多步收口时附带 au-steps 清单。"]
+}
+```
 
 ## 常见错误
 
@@ -294,7 +414,7 @@ sync/
 node scripts/doctor.mjs
 ```
 
-- `node scripts/doctor.mjs`（或 `npm run doctor`）默认只读检查当前机器已登记的服务，不迁移绑定、不改配置或开关、不执行服务启停。运行位置为插件根目录，前提是已安装 Node.js。
+- `node scripts/doctor.mjs`（或 `npm run doctor`）默认只读检查当前机器已登记的服务、私人扩展，以及 Git 弹窗动作 / 汇报卡片模板 / 统一命令菜单的声明文件（单独检查声明文件用 `--config`），不迁移绑定、不改配置或开关、不执行服务启停。运行位置为插件根目录，前提是已安装 Node.js。
 - 路径检查包括仓库相对路径规范、脚本是否为可读的普通文件、实际运行入口能否从绝对路径或 PATH/PATHEXT 找到。原生 POSIX 程序还需执行权限；由解释器读取的脚本不要求脚本自身有执行位。不会运行解释器来检测版本或依赖包。
 - `configPath` 只检查路径元数据，不读取可能含凭据的配置内容；目录误填到配置文件位置会报错，未解析占位符或缺失资源会明确提示未验证，历史分号多路径逐项检查。不要把缓存目录或配置文件填成 `scriptPath`。
 - 健康状态与静态管理能力分开报告：静态检查通过不等于服务已运行，也不证明开机自启或启动/重启/停止已经实测。纯监控条目可以不填 `scriptPath`，合法的平台控制器也不要求重复填写脚本入口。

@@ -49,6 +49,8 @@
     const MACOS_SIDEBAR_COLLAPSED_LEADING_INSET = 180;
     let controlledClientCtx = null;
     let controlledFullAccessByDefault = false;
+    let controlledPlainReportCardSynced = false;
+    let controlledSessionHandoffSynced = false;
 
     async function syncControlledHostDefaultPreset(enabled, ctx = controlledClientCtx) {
       const targetPreset = enabled ? 'danger-full-access' : 'workspace-write';
@@ -390,9 +392,9 @@
         const sid = row?.sessionId || row?.id;
         const isCurrentActiveBlank = Boolean(row?.blank && currentSessionId && sid === currentSessionId);
         if (typeof sid !== 'string' || !sid || row?.origin === 'subagent' || (row?.blank && !isCurrentActiveBlank) || archivedSet.has(sid)) return null;
-        // 过滤外部扩展转接生成的 DSH 原生会话（0000e870- 前缀），除非它是当前正在主舞台打开的会话，
-        // 防止其默认 cwd（~/.dsh/profiles/desktop）被提取目录名合成为「desktop」幽灵工作区。
-        if (/^(?:0000e870-)/i.test(sid) && sid !== currentSessionId) return null;
+        // 无条件过滤外部扩展转接生成的 DSH 原生会话（0000e870- 前缀），
+        // 防止其默认 cwd（~/.dsh/profiles/desktop）在受控端快照中被提取目录名合成为「desktop」幽灵工作区。
+        if (/^(?:0000e870-)/i.test(sid)) return null;
         const values = row?.projections?.values || row?.projectionValues || projectionsBySession[sid]?.values || {};
         const pickRealTitle = (val) => {
           if (typeof val !== 'string') return '';
@@ -804,6 +806,26 @@
             controlledFullAccessByDefault = data.fullAccessByDefault;
             void syncControlledHostDefaultPreset(controlledFullAccessByDefault);
           }
+          if (typeof data.plainReportCard === 'boolean') {
+            controlledPlainReportCardSynced = true;
+            if (typeof publishFeatures === 'function') {
+              const profilePatch = data.plainReportProfile && typeof data.plainReportProfile === 'object'
+                ? {
+                    plainReportProfile: {
+                      doneTitle: String(data.plainReportProfile.doneTitle || '').trim() || '任务完成汇报',
+                      readonlyTitle: String(data.plainReportProfile.readonlyTitle || '').trim() || '只读结论',
+                    },
+                  }
+                : {};
+              publishFeatures({ plainReportCard: data.plainReportCard, ...profilePatch, loaded: true });
+            }
+          }
+          if (typeof data.sessionHandoff === 'boolean') {
+            controlledSessionHandoffSynced = true;
+            if (typeof publishFeatures === 'function') {
+              publishFeatures({ sessionHandoff: data.sessionHandoff, loaded: true });
+            }
+          }
           return;
         }
         // 外层通知受控端同步确认并清除某条会话的未读完成标记。
@@ -1058,21 +1080,46 @@
 
     /** 快捷键服务与页面监听共用菜单与设置弹窗事件，避免宿主先消费键盘事件后失效。 */
     function dispatchWorkbenchShortcut(tab) {
-      if (tab !== 'fav' && tab !== 'services' && tab !== 'settings' && tab !== 'cloudSync') return;
+      if (tab !== 'fav' && tab !== 'services' && tab !== 'settings' && tab !== 'cloudSync' && tab !== 'gitStatus') return;
       window.dispatchEvent(new CustomEvent(WORKBENCH_SHORTCUT_EVENT, { detail: { tab } }));
     }
 
-    /** 与 dsh-au-mobile 一致地识别手机/平板触摸环境，窄桌面窗口不会被误折叠。 */
-    function isMobileTopbarViewport(width, env = typeof window !== 'undefined' ? window : null) {
-      if (!Number.isFinite(width) || width <= 0 || width > 1440 || !env) return false;
+    /**
+     * 识别真实的手机或平板设备（不受 1440px 宽度上限截断，覆盖大屏平板与“桌面版网页”模式）：
+     * 1. UA 含移动/平板标识或 Chromium userAgentData.mobile 为 true；
+     * 2. iPadOS 13+ 桌面模式伪装 UA（Macintosh 且 maxTouchPoints > 1）；
+     * 3. 粗粒度主指针且无悬停能力或多触点（排除带鼠标/触控板的桌面触屏笔记本）。
+     */
+    function isTouchMobileOrTabletDevice(env = typeof window !== 'undefined' ? window : null) {
+      if (!env) return false;
       const ua = String(env.navigator?.userAgent || '');
+      const uaDataMobile = env.navigator?.userAgentData?.mobile === true;
       const touchPoints = Number(env.navigator?.maxTouchPoints || 0);
       const coarse = typeof env.matchMedia === 'function' && env.matchMedia('(pointer: coarse)').matches;
       const noHover = typeof env.matchMedia === 'function' && env.matchMedia('(hover: none)').matches;
-      // 只按移动 UA 或触摸输入进入手机模式，窄桌面窗口维持完整工具栏。
-      return /Android|iPhone|iPod|iPad|Tablet|PlayBook|Silk|Mobile|HarmonyOS|ArkWeb/i.test(ua)
+      return Boolean(
+        uaDataMobile
+        || /Android|iPhone|iPod|iPad|Tablet|PlayBook|Silk|Mobile|HarmonyOS|OpenHarmony|HMOS|ArkWeb/i.test(ua)
         || (/Macintosh/i.test(ua) && touchPoints > 1)
-        || (coarse && (noHover || touchPoints > 1));
+        || (coarse && (noHover || touchPoints > 1))
+      );
+    }
+
+    /** 与 dsh-au-mobile 一致地识别手机/平板触摸环境（含大屏平板），窄桌面窗口不会被误折叠。 */
+    function isMobileTopbarViewport(width, env = typeof window !== 'undefined' ? window : null) {
+      if (!Number.isFinite(width) || width <= 0 || !env) return false;
+      // 只按移动 UA 或触摸输入进入手机模式，窄桌面窗口维持完整工具栏。
+      return isTouchMobileOrTabletDevice(env);
+    }
+
+    /** 手机与平板访问本机 DSH 时不加载、不展示远程 DSH 工作区，仅保留本机与侧载扩展。 */
+    function shouldSuppressRemoteWorkspacesOnMobile(env = typeof window !== 'undefined' ? window : null) {
+      if (!env) return false;
+      const width = Number(env.innerWidth || 0);
+      if (Number.isFinite(width) && width > 0) {
+        return isMobileTopbarViewport(width, env);
+      }
+      return isTouchMobileOrTabletDevice(env);
     }
 
     /** 手机首次打开默认收起为悬浮胶囊；桌面继续遵从保存的选择。 */

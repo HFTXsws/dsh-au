@@ -111,6 +111,123 @@
       return () => observer.disconnect();
     }
 
+    const safeCtxService = (targetCtx, name) => {
+      if (!targetCtx) return null;
+      try {
+        if (typeof targetCtx.get === 'function') {
+          const svc = targetCtx.get(name);
+          if (svc) return svc;
+        }
+      } catch {}
+      try {
+        return targetCtx[name] || null;
+      } catch {
+        return null;
+      }
+    };
+
+    const safeProp = (obj, key) => {
+      if (!obj) return null;
+      try { return obj[key] || null; } catch { return null; }
+    };
+
+    function readSessionWorkingDirectory(ctx, sessionId) {
+      if (!ctx || !sessionId) return '';
+      let sessions = null;
+      try {
+        sessions = safeCtxService(ctx, 'sessions');
+      } catch {}
+      if (!sessions) {
+        try {
+          const uiWs = safeCtxService(ctx, 'uiWorkspace');
+          sessions = safeProp(uiWs, 'sessions');
+        } catch {}
+      }
+      if (!sessions) return '';
+
+      try {
+        const binding = typeof sessions.binding === 'function' ? sessions.binding(sessionId) : null;
+        const sess = safeProp(binding, 'session');
+        const projections = safeProp(sess, 'projections');
+        const face = typeof projections?.faceOf === 'function' ? projections.faceOf('workingDirectory') : null;
+        const liveCwd = typeof face?.getSnapshot === 'function' ? face.getSnapshot() : '';
+        if (typeof liveCwd === 'string' && liveCwd.trim()) return liveCwd.trim();
+      } catch {}
+
+      try {
+        const sessList = safeProp(sessions, 'list') || (typeof sessions.getSnapshot === 'function' ? sessions : null);
+        const snap = (typeof sessList?.__dshAuOrigGetSnapshot === 'function'
+          ? sessList.__dshAuOrigGetSnapshot()
+          : sessList?.getSnapshot?.()) || {};
+        const byId = safeProp(snap, 'byId');
+        const row = safeProp(byId, sessionId);
+        if (row) {
+          const directCwd = safeProp(row, 'cwd') || safeProp(row, 'workingDirectory') || safeProp(row, 'path');
+          if (typeof directCwd === 'string' && directCwd.trim()) return directCwd.trim();
+          const proj = safeProp(row, 'projections');
+          const vals = safeProp(proj, 'values');
+          const projCwd = safeProp(vals, 'workingDirectory') || safeProp(vals, 'cwd');
+          if (typeof projCwd === 'string' && projCwd.trim()) return projCwd.trim();
+        }
+        const projBySess = safeProp(snap, 'projectionsBySession');
+        const sessProj = safeProp(projBySess, sessionId);
+        const sessVals = safeProp(sessProj, 'values');
+        const fallbackCwd = safeProp(sessVals, 'workingDirectory') || safeProp(sessVals, 'cwd');
+        if (typeof fallbackCwd === 'string' && fallbackCwd.trim()) return fallbackCwd.trim();
+      } catch {}
+
+      return '';
+    }
+
+    function createOpenFileHandler(ctx, slotSessionId) {
+      return (rawTarget) => {
+        try {
+          const parsed = plainReportClient.parseFileLinkTarget(rawTarget);
+          if (!parsed || !parsed.filePath) return false;
+          const sidebarRight = safeCtxService(ctx, 'sidebarRight');
+          if (!sidebarRight || typeof sidebarRight.openResource !== 'function') return false;
+          let sessionId = typeof slotSessionId === 'string' ? slotSessionId.trim() : '';
+          if (!sessionId) {
+            sessionId = String(readNativeSelectedSessionId(ctx) || '').trim();
+          }
+          if (!sessionId) return false;
+          const cwd = readSessionWorkingDirectory(ctx, sessionId);
+          const url = plainReportClient.buildSessionFileResourceUrl(sessionId, cwd, parsed.filePath);
+          if (!url) return false;
+          if (parsed.line !== undefined) {
+            sidebarRight.openResource(url, { params: { line: parsed.line } });
+          } else {
+            sidebarRight.openResource(url);
+          }
+          return true;
+        } catch {
+          return false;
+        }
+      };
+    }
+
+    function registerPlainReportFences(ctx) {
+      ctx.effect(() => plainReportClient.ensureStyles(), 'dsh-au: plain report styles');
+      ctx.slots.inject('conversation.chat.markdown.fence', () => ctx.slots.register(
+        {
+          name: 'conversation.chat.markdown.fence',
+          key: 'au-report',
+          id: 'dsh-au/fence/au-report',
+          inject: (sessionId) => ({ openFile: createOpenFileHandler(ctx, sessionId) }),
+        },
+        plainReportClient.FenceLayer
+      ));
+      ctx.slots.inject('conversation.chat.markdown.fence', () => ctx.slots.register(
+        {
+          name: 'conversation.chat.markdown.fence',
+          key: 'au-steps',
+          id: 'dsh-au/fence/au-steps',
+          inject: (sessionId) => ({ openFile: createOpenFileHandler(ctx, sessionId) }),
+        },
+        plainReportClient.StepsFenceLayer
+      ));
+    }
+
     function apply(ctx) {
       // 无论作为主控制端还是受控端 iframe，均安装剪贴板兼容补丁以修补远程 HTTP 下复制代码块失效的问题。
       ctx.effect(() => {
@@ -162,7 +279,10 @@
         ctx.effect(() => installControlledFrameShortcutBridge(), 'dsh-au: controlled frame shortcut bridge');
         // 只读预热远端宿主正文缓存，不切换 mainView，也不提前激活历史 Agent。
         ctx.effect(() => installControlledSessionPreload(ctx), 'dsh-au: controlled session preload');
-        // 被控制的远端页面里，待办的会话桥与移动端样式同样要装；各自内部会按受控状态收敛。
+        // 被控制的远端页面里，待办的会话桥、代码块跨机新对话按钮与移动端样式同样要装；各自内部会按受控状态收敛。
+        ctx.effect(() => { void loadFeatures(); return () => {}; }, 'dsh-au: controlled features');
+        registerPlainReportFences(ctx);
+        ctx.effect(() => sessionHandoffClient.installCodeBlockButtons(ctx), 'dsh-au: controlled session handoff buttons');
         todoClient.apply(ctx);
         remoteWorkspacesClient.apply(ctx);
         mobileClient.apply(ctx);
@@ -176,9 +296,12 @@
       }, 'dsh-au: client singleton');
       ctx.effect(() => installPageLifecycleTrace(), 'dsh-au: page lifecycle trace');
       ctx.effect(() => ensureStyles(), 'dsh-au: style');
+      registerPlainReportFences(ctx);
       ctx.effect(() => installModelShortcuts(ctx), 'dsh-au: model shortcuts');
       ctx.effect(() => { void loadFeatures(); return () => {}; }, 'dsh-au: features');
       ctx.effect(() => initShortcutStore(), 'dsh-au: shortcut store');
+      ctx.effect(() => sessionHandoffClient.installCodeBlockButtons(ctx), 'dsh-au: session handoff code buttons');
+      ctx.effect(() => sessionHandoffClient.installTopModalMessageBridge(), 'dsh-au: session handoff modal bridge');
       todoClient.apply(ctx);
       remoteWorkspacesClient.apply(ctx);
       mobileClient.apply(ctx);
@@ -244,6 +367,7 @@
             const actionMap = {
               settings: { actionId: 'settings.open', alias: 'open dsh-au settings' },
               cloudSync: { actionId: 'cloudSync.open', alias: 'open cloud sync settings' },
+              gitStatus: { actionId: 'gitStatus.open', alias: 'open git workspace status' },
               fav: { actionId: 'menu.open', alias: 'open command menu' },
               services: { actionId: 'services.open', alias: 'open background services' },
             };
@@ -288,6 +412,7 @@
             register('device.previous.tab', 'dsh-au.device.previous.ctrl-shift-tab', '切换到左侧设备（备用）', 'Tab', -1),
             registerWorkbenchShortcut('dsh-au.settings.open', '打开 DSH AU 设置', 'settings'),
             registerWorkbenchShortcut('dsh-au.cloud-sync.open', '打开云端同步设置', 'cloudSync'),
+            registerWorkbenchShortcut('dsh-au.git-status.open', '打开 Git 工作区状态', 'gitStatus'),
             registerWorkbenchShortcut('dsh-au.workbench.menu', '打开统一菜单', 'fav'),
             registerWorkbenchShortcut('dsh-au.workbench.services', '打开后台服务', 'services'),
           );
@@ -302,6 +427,121 @@
       ctx.slots.inject('shell.overlay', () => ctx.slots.register(
         { name: 'shell.overlay', id: 'dsh-au-model-shortcuts' }, ModelShortcutOverlay
       ));
+      const readLocalWsSnapshot = () => {
+        const uiWs = safeCtxService(ctx, 'uiWorkspace');
+        const wsSvc = safeProp(uiWs, 'workspaces') || safeCtxService(ctx, 'workspaces');
+        const wsList = wsSvc?.list || (typeof wsSvc?.getSnapshot === 'function' ? wsSvc : null);
+        const wsSnap = (typeof wsList?.__dshAuOrigGetSnapshot === 'function'
+          ? wsList.__dshAuOrigGetSnapshot()
+          : wsList?.getSnapshot?.()) || {};
+        const rawItems = Array.isArray(wsSnap.items) ? wsSnap.items : Object.values(wsSnap.byId || {});
+        const items = rawItems.filter((w) => w && !w.__dshAuRemote);
+        const rawCurrentId = typeof wsSnap.current === 'string' ? wsSnap.current.trim() : '';
+        const currentIsRemote = rawCurrentId && (
+          rawCurrentId.startsWith('dsh-au-remote:')
+          || rawItems.some((w) => w?.__dshAuRemote && (w?.workspaceId || w?.id) === rawCurrentId)
+        );
+        return {
+          uiWs,
+          currentId: currentIsRemote ? '' : rawCurrentId,
+          items,
+        };
+      };
+      const readLocalSessSnapshot = (uiWs) => {
+        const sessSvc = safeCtxService(ctx, 'sessions') || safeProp(uiWs, 'sessions');
+        const sessList = sessSvc?.list || (typeof sessSvc?.getSnapshot === 'function' ? sessSvc : null);
+        return (typeof sessList?.__dshAuOrigGetSnapshot === 'function'
+          ? sessList.__dshAuOrigGetSnapshot()
+          : sessList?.getSnapshot?.()) || {};
+      };
+      ctx.slots.inject('shell.overlay', () =>
+        ctx.slots.register(
+          {
+            name: 'shell.overlay',
+            id: 'dsh-au-session-handoff',
+            inject: () => ({
+              openLocalSession: (sessionId) => {
+                const workspace = safeCtxService(ctx, 'uiWorkspace');
+                if (typeof workspace?.openSession !== 'function') return false;
+                workspace.openSession(sessionId);
+                return true;
+              },
+              refreshSessions: async () => {
+                const sessions = safeCtxService(ctx, 'sessions');
+                if (typeof sessions?.refresh === 'function') {
+                  await sessions.refresh();
+                }
+              },
+              readLocalSessionId: () => readNativeSelectedSessionId(ctx),
+              readLocalWorkspaceId: () => {
+                try {
+                  const { uiWs, currentId, items } = readLocalWsSnapshot();
+                  if (currentId) return currentId;
+                  const sid = readNativeSelectedSessionId(ctx);
+                  if (sid) {
+                    const matched = items.find((w) => Array.isArray(w?.sessionIds) && w.sessionIds.includes(sid));
+                    if (matched?.workspaceId || matched?.id) return String(matched.workspaceId || matched.id).trim();
+                    const sessSnap = readLocalSessSnapshot(uiWs);
+                    const sessRow = sessSnap.byId?.[sid];
+                    if (sessRow && !sessRow.__dshAuRemote) {
+                      const projVals = sessRow?.projections?.values || sessRow?.projectionValues || sessSnap.projectionsBySession?.[sid]?.values || {};
+                      const rowWsId = sessRow?.workspaceId || projVals.workspaceId || '';
+                      if (rowWsId) return String(rowWsId).trim();
+                    }
+                  }
+                } catch {}
+                return '';
+              },
+              readLocalWorkspaceCwd: () => {
+                try {
+                  const { uiWs, currentId, items } = readLocalWsSnapshot();
+                  const matched = currentId ? items.find((w) => (w?.workspaceId || w?.id) === currentId) : null;
+                  if (matched?.path || matched?.cwd) return String(matched.path || matched.cwd).trim();
+                  const sid = readNativeSelectedSessionId(ctx);
+                  if (sid) {
+                    const sessSnap = readLocalSessSnapshot(uiWs);
+                    const sessRow = sessSnap.byId?.[sid];
+                    if (sessRow && !sessRow.__dshAuRemote) {
+                      const projVals = sessRow?.projections?.values || sessRow?.projectionValues || sessSnap.projectionsBySession?.[sid]?.values || {};
+                      const rowCwd = sessRow?.cwd
+                        || sessRow?.path
+                        || sessRow?.workingDirectory
+                        || projVals.workingDirectory
+                        || projVals.cwd
+                        || '';
+                      if (rowCwd) return String(rowCwd).trim();
+                    }
+                    const matchedBySid = items.find((w) => Array.isArray(w?.sessionIds) && w.sessionIds.includes(sid));
+                    if (matchedBySid?.path || matchedBySid?.cwd) return String(matchedBySid.path || matchedBySid.cwd).trim();
+                  }
+                } catch {}
+                return '';
+              },
+              readLocalSessionModel: async () => {
+                try {
+                  const sid = readNativeSelectedSessionId(ctx);
+                  if (!sid) return null;
+                  const uiWs = safeCtxService(ctx, 'uiWorkspace');
+                  const dirs = safeCtxService(ctx, 'modelDirectories') || safeProp(uiWs, 'modelDirectories');
+                  const dir = typeof dirs?.directoryFor === 'function' ? dirs.directoryFor(sid) : null;
+                  const snap = typeof dir?.load === 'function' ? await dir.load() : null;
+                  const cur = snap?.current || null;
+                  if (cur && (cur.provider || cur.providerId) && (cur.model || cur.modelId)) {
+                    const effort = cur.reasoningEffort || cur.reasoning?.effort || cur.reasoning?.default || '';
+                    return {
+                      provider: String(cur.provider || cur.providerId).trim(),
+                      model: String(cur.model || cur.modelId).trim(),
+                      ...(effort ? { reasoningEffort: String(effort).trim() } : {}),
+                    };
+                  }
+                } catch {}
+                return null;
+              },
+            }),
+          },
+          sessionHandoffClient.Overlay
+        )
+      );
       ctx.slots.inject('shell.overlay', () =>
         ctx.slots.register(
           {
@@ -322,7 +562,10 @@
                   throw new Error('uiWorkspace.openSession 未就绪');
                 }
                 const sessions = ctx.get?.('sessions') || ctx.sessions;
-                const known = Boolean(sessions?.list?.getSnapshot?.()?.byId?.[sessionId]);
+                const origSnap = typeof sessions?.list?.__dshAuOrigGetSnapshot === 'function'
+                  ? sessions.list.__dshAuOrigGetSnapshot()
+                  : sessions?.list?.getSnapshot?.();
+                const known = Boolean(origSnap?.byId?.[sessionId] || sessions?.list?.getSnapshot?.()?.byId?.[sessionId]);
                 if (!known && typeof sessions?.refresh === 'function') {
                   await sessions.refresh();
                 }
@@ -387,6 +630,8 @@
     }
     apply.remoteWorkspaces = remoteWorkspacesClient.helpers;
     apply.todo = todoClient.helpers;
+    apply.sessionHandoff = sessionHandoffClient.helpers;
+    apply.plainReport = plainReportClient.helpers;
     // 新功能沿用现有 apply.helpers 风格，保持插件顶层导出契约不变。
     apply.modelShortcuts = modelShortcutHelpers;
     apply.modelShortcutSettings = modelShortcutSettingsHelpers;

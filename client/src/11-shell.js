@@ -259,6 +259,19 @@
             h('path', { key: 'a', d: 'M21 12a9 9 0 1 1-2.64-6.36' }),
             h('polyline', { key: 'b', points: '21 3 21 9 15 9' }),
           ]);
+        case 'more':
+          return h('svg', { ...common, fill: 'currentColor', stroke: 'none' }, [
+            h('circle', { key: 'a', cx: 5, cy: 12, r: 1.7 }),
+            h('circle', { key: 'b', cx: 12, cy: 12, r: 1.7 }),
+            h('circle', { key: 'c', cx: 19, cy: 12, r: 1.7 }),
+          ]);
+        case 'fork':
+          return h('svg', common, [
+            h('circle', { key: 'a', cx: 6, cy: 12, r: 2.2 }),
+            h('circle', { key: 'b', cx: 18, cy: 6, r: 2.2 }),
+            h('circle', { key: 'c', cx: 18, cy: 18, r: 2.2 }),
+            h('path', { key: 'd', d: 'M8.1 11l7.8-4M8.1 13l7.8 4' }),
+          ]);
         case 'lock':
           return h('svg', common, [
             h('rect', { key: 'r', x: 5, y: 11, width: 14, height: 10, rx: 2 }),
@@ -297,6 +310,29 @@
       const [topExpanded, setTopExpanded] = useState(() => readExtSidebarExpanded(topStorageKey, defaultTopExpanded));
       const [groupExpandedMap, setGroupExpandedMap] = useState(() => readExtSidebarGroupsMap(groupsStorageKey));
       const [expandedMoreMap, setExpandedMoreMap] = useState({});
+      // 条目「…」更多菜单：{ key, items, rect }；同一时间只开一个
+      const [openRowMenu, setOpenRowMenu] = useState(null);
+
+      // 点菜单外、按 Esc、滚动或改变窗口大小时关闭（与 DSH 原生会话菜单一致）
+      useEffect(() => {
+        if (!openRowMenu) return undefined;
+        const close = () => setOpenRowMenu(null);
+        const onPointer = (event) => {
+          if (event.target?.closest?.('.dsh-au-ext-row-menu, .dsh-au-ext-row-more')) return;
+          close();
+        };
+        const onKey = (event) => { if (event.key === 'Escape') close(); };
+        document.addEventListener('pointerdown', onPointer, true);
+        document.addEventListener('keydown', onKey, true);
+        window.addEventListener('resize', close);
+        document.addEventListener('scroll', close, true);
+        return () => {
+          document.removeEventListener('pointerdown', onPointer, true);
+          document.removeEventListener('keydown', onKey, true);
+          window.removeEventListener('resize', close);
+          document.removeEventListener('scroll', close, true);
+        };
+      }, [openRowMenu]);
 
       const safeSvg = useMemo(() => sanitizeExtIconSvg(ext?.iconSvg), [ext?.iconSvg]);
       const groups = Array.isArray(tree?.groups) ? tree.groups : [];
@@ -333,8 +369,13 @@
         return '';
       }, [flatItems, groups, isItemSelected, tree?.defaultVisibleCount]);
 
+      // 记录上一次选中签名：首次挂载（页面刷新或初始渲染）不覆盖用户已折叠的分组状态，
+      // 仅在挂载后用户主动切换导致 selectedSignature 变更（由旧值变为新的非空值）时自动展开定位。
+      const prevSelectedSignatureRef = useRef(selectedSignature);
       useEffect(() => {
-        if (!selectedSignature) return;
+        const prevSig = prevSelectedSignatureRef.current;
+        prevSelectedSignatureRef.current = selectedSignature;
+        if (!selectedSignature || prevSig === selectedSignature) return;
         const parts = selectedSignature.split(':');
         const kind = parts[0];
         const needsMore = parts[parts.length - 1] === '1';
@@ -363,12 +404,33 @@
       }, [groupsStorageKey, selectedSignature, topStorageKey]);
 
       const toggleTopExpanded = useCallback(() => {
-        setTopExpanded((prev) => {
-          const next = !prev;
-          writeExtSidebarExpanded(topStorageKey, next);
-          return next;
-        });
-      }, [topStorageKey]);
+        const next = !topExpanded;
+        setTopExpanded(next);
+        writeExtSidebarExpanded(topStorageKey, next);
+        if (groups.length > 0) {
+          setGroupExpandedMap((prev) => {
+            const nextMap = { ...prev };
+            groups.forEach((group, gIdx) => {
+              if (!group) return;
+              const groupId = String(group.id || gIdx);
+              if (!next) {
+                // 折叠顶级分组时，同步折叠其下所有二级分组并持久化
+                nextMap[groupId] = false;
+              } else {
+                // 展开顶级分组时，仅自动展开存在运行/等待中会话的二级分组，其余保持折叠
+                const groupItems = Array.isArray(group.items) ? group.items : [];
+                const hasRunning = groupItems.some((it) => {
+                  const st = typeof it?.status === 'string' ? it.status.trim().toLowerCase() : '';
+                  return st === 'busy' || st === 'running' || st === 'waiting';
+                });
+                nextMap[groupId] = hasRunning;
+              }
+            });
+            writeExtSidebarGroupsMap(groupsStorageKey, nextMap);
+            return nextMap;
+          });
+        }
+      }, [groups, groupsStorageKey, topExpanded, topStorageKey]);
 
       const toggleGroupExpanded = useCallback((groupId, currentExpanded) => {
         setGroupExpandedMap((prev) => {
@@ -389,11 +451,14 @@
         const showDot = status === 'busy' || status === 'running' || status === 'waiting' || status === 'error';
         const timeText = formatExtSidebarRelativeTime(item.updatedAt);
         const rowTitle = item.subtitle ? `${item.title} · ${item.subtitle}` : (item.title || '');
+        const menuItems = Array.isArray(item.menu) ? item.menu.filter((mi) => mi && (mi.label || mi.id)) : [];
+        const menuKey = `${keyPrefix}:${item.id || idx}`;
+        const menuOpen = openRowMenu?.key === menuKey;
         return h('div', {
           key: `${keyPrefix}:${item.id || idx}`,
           role: 'treeitem',
           'aria-selected': selected,
-          className: `dsh-au-remote-session-row${selected ? ' selected' : ''}`,
+          className: `dsh-au-remote-session-row${selected ? ' selected' : ''}${menuItems.length > 0 ? ' has-menu' : ''}${menuOpen ? ' menu-open' : ''}`,
           title: rowTitle,
           onClick: (event) => {
             event.stopPropagation();
@@ -410,7 +475,60 @@
               : null),
           h('span', { key: 'title', className: 'dsh-au-remote-session-title' }, item.title || item.id || ''),
           timeText ? h('span', { key: 'time', className: 'dsh-au-remote-session-time' }, timeText) : null,
+          // 扩展给条目声明了 menu 时，行尾显示「…」按钮，点开与 DSH 原生会话菜单同款的菜单
+          menuItems.length > 0
+            ? h('button', {
+                key: 'more',
+                type: 'button',
+                className: `dsh-au-ext-row-more${menuOpen ? ' open' : ''}`,
+                title: '更多',
+                'aria-label': '更多',
+                'aria-haspopup': 'menu',
+                'aria-expanded': menuOpen,
+                onClick: (event) => {
+                  event.stopPropagation();
+                  if (menuOpen) { setOpenRowMenu(null); return; }
+                  const rect = event.currentTarget.getBoundingClientRect();
+                  setOpenRowMenu({ key: menuKey, items: menuItems, rect: { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right } });
+                },
+              }, h(ExtSidebarIcon, { name: 'more', size: 14 }))
+            : null,
         ]);
+      };
+
+      // 条目更多菜单：挂到 body 上避免被侧边栏滚动区裁切；默认在按钮下方右对齐，放不下时翻到上方
+      const renderRowMenu = () => {
+        if (!openRowMenu || typeof document === 'undefined') return null;
+        const { rect, items } = openRowMenu;
+        const estHeight = items.length * 34 + 10;
+        const below = rect.bottom + 4 + estHeight <= window.innerHeight - 8;
+        // 固定定位写在样式类里，这里只传坐标变量
+        const style = {
+          '--dsh-au-row-menu-top': below ? `${rect.bottom + 4}px` : 'auto',
+          '--dsh-au-row-menu-bottom': below ? 'auto' : `${Math.max(8, window.innerHeight - rect.top + 4)}px`,
+          '--dsh-au-row-menu-left': `${Math.max(8, Math.min(rect.right - 200, window.innerWidth - 208))}px`,
+        };
+        return ReactDOM.createPortal(
+          h('div', { className: 'dsh-au-ext-row-menu', role: 'menu', style }, items.map((mi, idx) => [
+            mi.separatorBefore && idx > 0 ? h('div', { key: `sep:${mi.id || idx}`, className: 'dsh-au-ext-row-menu-sep', role: 'separator' }) : null,
+            h('button', {
+              key: mi.id || idx,
+              type: 'button',
+              role: 'menuitem',
+              className: `dsh-au-ext-row-menu-item${mi.danger ? ' danger' : ''}`,
+              disabled: Boolean(mi.disabled),
+              onClick: (event) => {
+                event.stopPropagation();
+                setOpenRowMenu(null);
+                if (!mi.disabled && typeof mi.onClick === 'function') mi.onClick();
+              },
+            }, [
+              mi.icon ? h('span', { key: 'i', className: 'dsh-au-ext-row-menu-icon' }, h(ExtSidebarIcon, { name: mi.icon, size: 15 })) : null,
+              h('span', { key: 'l', className: 'dsh-au-ext-row-menu-label' }, mi.label || mi.id || ''),
+            ]),
+          ])),
+          document.body,
+        );
       };
 
       const headerActions = Array.isArray(tree?.headerActions) ? tree.headerActions : [];
@@ -595,6 +713,7 @@
                 : null,
             ])
           : null,
+        h(React.Fragment, { key: 'row-menu' }, renderRowMenu()),
       ]);
     }
 
@@ -605,10 +724,11 @@
      */
     function PrivateSidebarExtensionRunner({ ext, active, activeStageItem, activeNativeSession, onSelectStage, onOpenNativeSession, onClearStage, parentSeq, runtimesRef, onExtUpdate, mountNode, stageTarget, showExtStage }) {
       const cacheRef = useRef({ script: null, compiled: null });
-      if (cacheRef.current.script !== ext?.clientScript) {
+      const rawClientScript = typeof ext?.clientScript === 'string' ? ext.clientScript : '';
+      if (cacheRef.current.script !== rawClientScript) {
         cacheRef.current = {
-          script: ext?.clientScript,
-          compiled: compilePrivateExtension(ext?.clientScript),
+          script: rawClientScript,
+          compiled: rawClientScript.trim() ? compilePrivateExtension(rawClientScript) : null,
         };
       }
       const compiled = cacheRef.current.compiled;
@@ -645,25 +765,27 @@
       runtimesRef.current[ext.id] = runtime;
       useEffect(() => () => { delete runtimesRef.current[ext.id]; }, [ext.id, runtimesRef]);
 
-      // 侧边栏节点：优先保持自定义 renderSidebar 向后兼容，默认推荐通过 sidebarTree 走纯原生渲染器
+      // 侧边栏节点：工作区形态（sidebarMode === 'workspaces'）由 14a 注入 DSH 原生侧边栏，这里跳过底部扩展区避免重复渲染
       const hasCustomSidebar = typeof runtime?.renderSidebar === 'function';
       const hasSidebarTree = Boolean(runtime?.sidebarTree && typeof runtime.sidebarTree === 'object');
-      const sidebarPortal = mountNode && typeof ReactDOM?.createPortal === 'function' && (hasCustomSidebar || hasSidebarTree)
-        ? ReactDOM.createPortal(
-            hasCustomSidebar
-              ? h(React.Fragment, { key: `sb-ext-${ext.id}` }, runtime.renderSidebar())
-              : h(NativeExtensionSidebarTree, {
-                  key: `sb-ext-${ext.id}`,
-                  ext,
-                  tree: runtime.sidebarTree,
-                  active,
-                  activeStageItem,
-                  activeNativeSession,
-                  openNativeSession,
-                }),
-            mountNode
-          )
-        : null;
+      const sidebarPortal = ext?.sidebarMode === 'workspaces'
+        ? null
+        : (mountNode && typeof ReactDOM?.createPortal === 'function' && (hasCustomSidebar || hasSidebarTree)
+          ? ReactDOM.createPortal(
+              hasCustomSidebar
+                ? h(React.Fragment, { key: `sb-ext-${ext.id}` }, runtime.renderSidebar())
+                : h(NativeExtensionSidebarTree, {
+                    key: `sb-ext-${ext.id}`,
+                    ext,
+                    tree: runtime.sidebarTree,
+                    active,
+                    activeStageItem,
+                    activeNativeSession,
+                    openNativeSession,
+                  }),
+              mountNode
+            )
+          : null);
 
       // 主舞台节点：当前扩展处于激活且允许展示时，直接在 Runner 同步渲染并通过 Portal 挂载到舞台宿主，彻底消除 useEffect 跨组件异步延迟导致输入法候选框被重置
       const stagePortal = active && showExtStage && stageTarget && typeof ReactDOM?.createPortal === 'function'
@@ -826,6 +948,40 @@
       window.setTimeout(trySelect, 0);
     }
 
+    /** 过滤本机已启用的工作区形态私人扩展清单，供 14a 原生侧边栏桥接层使用。 */
+    function buildVisibleWorkspaceExtensionDescriptors(extensions, sidebarExtFlags = {}) {
+      const list = Array.isArray(extensions) ? extensions : [];
+      const flags = sidebarExtFlags && typeof sidebarExtFlags === 'object' ? sidebarExtFlags : {};
+      return list
+        .filter((ext) => ext?.sidebarMode === 'workspaces'
+          && ext?.id
+          && (!Array.isArray(ext.surfaces) || ext.surfaces.includes('sidebar'))
+          && flags[ext.id] !== false)
+        .map((ext) => ({
+          id: ext.id,
+          title: ext.title || ext.id,
+          order: Number.isFinite(Number(ext.order)) ? Number(ext.order) : 50,
+          iconSvg: ext.iconSvg || '',
+          sidebarMode: 'workspaces',
+        }));
+    }
+
+    /** 同步过滤后的工作区扩展清单到 window 与 14a；仅在签名变化或显式强制时派发事件。 */
+    function syncWorkspaceExtensionDescriptors(extensions, sidebarExtFlags = {}, { forceDispatch = false } = {}) {
+      const wsExts = buildVisibleWorkspaceExtensionDescriptors(extensions, sidebarExtFlags);
+      if (typeof window === 'undefined') return wsExts;
+      const nextSig = JSON.stringify(wsExts.map((ext) => [ext.id, ext.order, ext.title, ext.iconSvg]));
+      const prevSig = window.__dshAuWorkspaceExtensionsSig;
+      window.__dshAuWorkspaceExtensions = wsExts;
+      window.__dshAuWorkspaceExtensionsSig = nextSig;
+      if (forceDispatch || prevSig !== nextSig) {
+        try {
+          window.dispatchEvent(new CustomEvent('dsh-au:private-extensions-updated', { detail: wsExts }));
+        } catch {}
+      }
+      return wsExts;
+    }
+
     function AuFleetShell({ selectPanel, collapseSidebar, expandSidebar, toggleSidebar, usePanelInfo, openLocalSession, openBridgedLocalSession, readLocalSessionId }) {
       const doToggleSidebar = useCallback(() => {
         if (typeof toggleSidebar === 'function') {
@@ -912,6 +1068,8 @@
       const [activeNativeSession, setActiveNativeSession] = useState(null);
       const sidebarExtRuntimesRef = useRef({});
       const [, setSidebarExtTick] = useState(0);
+      // 放在已有 useState 声明末尾，保持壳层单测的 state 槽位索引稳定。
+      const [gitWatchOpen, setGitWatchOpen] = useState(false);
       const triggerSidebarExtRender = useCallback(() => setSidebarExtTick((n) => n + 1), []);
       useEffect(() => {
         if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return undefined;
@@ -960,6 +1118,9 @@
       const [cloudSyncNoticeBusy, setCloudSyncNoticeBusy] = useState(false);
       const [cloudSyncNoticeFeedback, setCloudSyncNoticeFeedback] = useState('');
       const [cloudSyncToast, setCloudSyncToast] = useState(null);
+      const [gitWatchTarget, setGitWatchTarget] = useState(null);
+      const gitWatchOpenRef = useRef(false);
+      gitWatchOpenRef.current = gitWatchOpen;
       const mobileToolsButtonRef = useRef(null);
       const lastSeenCloudSyncToastIdRef = useRef('');
       const cloudSyncToastTimerRef = useRef(null);
@@ -990,6 +1151,11 @@
         if (Array.isArray(snap.privateExtensions)) {
           const sbExts = snap.privateExtensions.filter((ext) => Array.isArray(ext?.surfaces) && ext.surfaces.includes('sidebar'));
           setSidebarExtensions((prev) => (prev.length === 0 && sbExts.length === 0 ? prev : sbExts));
+          // 把已启用的工作区形态扩展清单同步给 14a 原生工作区侧边栏桥接层（遵守本机 sidebarExtensions 开关）
+          const liveFlags = (typeof featuresStore !== 'undefined' && featuresStore?.snapshot?.loaded)
+            ? (featuresStore.snapshot.sidebarExtensions || {})
+            : (snap.self?.features?.sidebarExtensions || {});
+          syncWorkspaceExtensionDescriptors(sbExts, liveFlags, { forceDispatch: true });
         }
         const nextDeviceIds = new Set((snap.devices || []).map((device) => device.id));
         setStartupCloudSyncNotice(snap.startupCloudSyncNotice || null);
@@ -1076,8 +1242,15 @@
             },
           }));
         }
+        if (snap?.pendingNavigation && typeof sessionHandoffClient?.consumePendingNavigation === 'function') {
+          sessionHandoffClient.consumePendingNavigation(snap.pendingNavigation, {
+            localDeviceId: snap?.self?.deviceId || 'local',
+            openLocalSession,
+            openBridgedLocalSession,
+          });
+        }
         return snap;
-      }, [clearCloudSyncToastTimer]);
+      }, [clearCloudSyncToastTimer, openLocalSession, openBridgedLocalSession]);
 
       // 折叠偏好仅属于当前浏览器，不影响其它设备或 dsh-au 服务端配置。
       useEffect(() => {
@@ -1328,7 +1501,7 @@
           routeId: activeId ? openedRouteIdsRef.current.get(activeId) || '' : '',
           frameKey: activeFrameKey, frame,
           loaded: activeId ? Boolean(loadedMap[activeFrameKey]) : true,
-          allowed: !activePanelId && !remoteManager && !workbenchTab && !editingDevice && !editingRemote,
+          allowed: !activePanelId && !remoteManager && !workbenchTab && !gitWatchOpen && !editingDevice && !editingRemote,
         });
       });
 
@@ -1339,7 +1512,7 @@
           : null;
         updateModelShortcutTarget({ deviceId: activeId || 'local', frame,
           routeId: activeId ? openedRouteIdsRef.current.get(activeId) || '' : '',
-          allowed: !activePanelId && !remoteManager && !workbenchTab && !editingDevice && !editingRemote
+          allowed: !activePanelId && !remoteManager && !workbenchTab && !gitWatchOpen && !editingDevice && !editingRemote
             && (!activeId || Boolean(loadedMap[activeFrameKey] && frame)),
         });
       });
@@ -1611,6 +1784,35 @@
         selectExtStage(extId, itemId);
         return { ok: false, fallback: 'stage' };
       }, [clearStageTransition, collapseSidebar, compactMobile, selectExtStage, selectPanel]);
+      // 与 14a 原生工作区侧边栏桥接层互通：接收打开外部会话事件，并同步当前高亮的外部原生会话
+      useEffect(() => {
+        if (typeof window === 'undefined') return undefined;
+        window.__dshAuActiveExtNativeSession = activeNativeSession || null;
+        try {
+          window.dispatchEvent(new CustomEvent('dsh-au:active-ext-native-session-change', { detail: activeNativeSession || null }));
+        } catch {}
+        return undefined;
+      }, [activeNativeSession]);
+      useEffect(() => {
+        if (typeof window === 'undefined') return undefined;
+        const onOpenExtNative = (event) => {
+          const detail = event?.detail;
+          if (!detail?.extId || !detail?.itemId) return;
+          void openExtNativeSession(detail.extId, detail.itemId, {
+            title: detail.title || '',
+            cwd: detail.cwd || '',
+          });
+        };
+        const onClearExtNative = () => {
+          setActiveNativeSession(null);
+        };
+        window.addEventListener('dsh-au:open-ext-native-session', onOpenExtNative);
+        window.addEventListener('dsh-au:clear-ext-native-session', onClearExtNative);
+        return () => {
+          window.removeEventListener('dsh-au:open-ext-native-session', onOpenExtNative);
+          window.removeEventListener('dsh-au:clear-ext-native-session', onClearExtNative);
+        };
+      }, [openExtNativeSession]);
       const selectDevice = useCallback((id, { preserveTopbar = false, targetUrl = '', navigateTopLevel = false } = {}) => {
         const selectedDevice = devices.find((device) => device.id === id);
         if (!selectedDevice?.selectedRoute) return;
@@ -1760,6 +1962,15 @@
         ? (featuresSnap.sidebarExtensions || {})
         : (state.self?.features?.sidebarExtensions || {});
       const visibleSidebarExtensions = sidebarExtensions.filter((ext) => sidebarExtFlags[ext.id] !== false);
+      const visibleWorkspaceExtSig = JSON.stringify(
+        buildVisibleWorkspaceExtensionDescriptors(sidebarExtensions, sidebarExtFlags)
+          .map((ext) => [ext.id, ext.order, ext.title, ext.iconSvg])
+      );
+
+      // 开关变化或 featuresStore 加载完成后，立即把最新工作区扩展可见清单同步给 14a，确保关闭后立刻卸载并停止轮询。
+      useEffect(() => {
+        syncWorkspaceExtensionDescriptors(sidebarExtensions, sidebarExtFlags);
+      }, [visibleWorkspaceExtSig]);
 
       // 设置页「管理远程设备」按钮请求打开远程设备管理弹窗。
       useEffect(() => {
@@ -1773,12 +1984,15 @@
         if (!remoteManagementEnabled && activeId) selectLocal({ reason: 'remote-management-off' });
       }, [remoteManagementEnabled, activeId, selectLocal]);
 
-      // 关闭某个侧边栏扩展时，若当前正停留在它的主舞台，立即切回本机对话。
+      // 关闭某个侧边栏扩展时，若当前正停留在它的主舞台或原生虚拟会话，立即清理并切回本机对话。
       useEffect(() => {
         if (activeExtStage && sidebarExtFlags[activeExtStage.extId] === false) {
           selectLocal({ reason: 'sidebar-ext-off' });
         }
-      }, [activeExtStage, sidebarExtFlags, selectLocal]);
+        if (activeNativeSession?.extId && sidebarExtFlags[activeNativeSession.extId] === false) {
+          setActiveNativeSession(null);
+        }
+      }, [activeExtStage, activeNativeSession, sidebarExtFlags, selectLocal]);
 
       // 若已打开的远端后来确认是本机映射，立即回到本机而不是留下空白舞台。
       useEffect(() => {
@@ -1906,6 +2120,8 @@
             if (isDeviceSwitchMessageFromStage(event.source, frames)) dispatchWorkbenchShortcut('settings');
           } else if (event.data.type === SHORTCUT_ACTION_MESSAGE && event.data.action === 'cloudSync.open') {
             if (isDeviceSwitchMessageFromStage(event.source, frames)) dispatchWorkbenchShortcut('cloudSync');
+          } else if (event.data.type === SHORTCUT_ACTION_MESSAGE && event.data.action === 'gitStatus.open') {
+            if (isDeviceSwitchMessageFromStage(event.source, frames)) dispatchWorkbenchShortcut('gitStatus');
           } else if (event.data.type === SHORTCUT_ACTION_MESSAGE && event.data.action === 'menu.open') {
             if (isDeviceSwitchMessageFromStage(event.source, frames)) dispatchWorkbenchShortcut('fav');
           } else if (event.data.type === SHORTCUT_ACTION_MESSAGE && event.data.action === 'services.open') {
@@ -1959,6 +2175,20 @@
           else if (tab === 'services') setWorkbenchTab((prev) => (prev === 'services' ? null : 'services'));
           else if (tab === 'settings') openDshAuSettingsDialog();
           else if (tab === 'cloudSync') openCloudSyncSettingsDialog();
+          else if (tab === 'gitStatus') {
+            if (gitWatchOpenRef.current) {
+              setGitWatchOpen(false);
+              setGitWatchTarget(null);
+            } else {
+              const dev = activeDevRef.current;
+              setGitWatchTarget(dev ? {
+                deviceId: dev.id,
+                deviceName: dev.name || dev.id,
+                routeId: openedRouteIdsRef.current.get(dev.id) || dev.selectedRoute?.id || '',
+              } : null);
+              setGitWatchOpen(true);
+            }
+          }
         };
         const onKey = (event) => {
           // 输入法组词阶段（isComposing / keyCode 229）绝不拦截按键
@@ -1971,6 +2201,9 @@
           } else if (actionId === 'cloudSync.open') {
             event.preventDefault();
             dispatchWorkbenchShortcut('cloudSync');
+          } else if (actionId === 'gitStatus.open') {
+            event.preventDefault();
+            dispatchWorkbenchShortcut('gitStatus');
           } else if (actionId === 'menu.open') {
             event.preventDefault();
             dispatchWorkbenchShortcut('fav');
@@ -1990,6 +2223,8 @@
             triggerDshRestart();
           } else if (event.key === 'Escape') {
             setWorkbenchTab(null);
+            setGitWatchOpen(false);
+            setGitWatchTarget(null);
           }
         };
         window.addEventListener(WORKBENCH_SHORTCUT_EVENT, onWorkbenchShortcut);
@@ -2319,6 +2554,50 @@
           onSetLocal: handleSetLocalDevice,
         }), document.body) : null,
         workbenchTab ? ReactDOM.createPortal(h(UnifiedWorkbenchModal, { initialTab: workbenchTab, onClose: () => setWorkbenchTab(null) }), document.body) : null,
+        gitWatchOpen ? ReactDOM.createPortal(h(GitWatchModal, {
+          targetDevice: gitWatchTarget,
+          onClose: () => {
+            setGitWatchOpen(false);
+            setGitWatchTarget(null);
+          },
+          onOpenSession: (sessionId, meta = {}) => {
+            if (!sessionId) return;
+            const targetDeviceId = typeof meta?.deviceId === 'string' ? meta.deviceId.trim() : '';
+            if (targetDeviceId && targetDeviceId !== 'local' && meta?.isLocal === false) {
+              if (activeIdRef.current !== targetDeviceId) {
+                try { selectDevice?.(targetDeviceId, { preserveTopbar: true }); } catch {}
+              }
+              const card = {
+                deviceId: targetDeviceId,
+                sessionId,
+                workspaceId: typeof meta.workspaceId === 'string' ? meta.workspaceId : '',
+                isLocal: false,
+              };
+              const syncRemote = typeof remoteWorkspacesClient !== 'undefined'
+                ? remoteWorkspacesClient?.helpers?.syncExternalRemoteSelection
+                : null;
+              if (typeof syncRemote === 'function') {
+                try { syncRemote(card); } catch {}
+                return;
+              }
+              if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
+                const frames = document.querySelectorAll(`iframe[name="${CONTROLLED_FRAME_NAME_PREFIX}${targetDeviceId}"]`);
+                for (const frame of frames) {
+                  frame?.contentWindow?.postMessage?.({
+                    source: 'dsh-au',
+                    type: 'dsh-au:open-remote-session',
+                    deviceId: targetDeviceId,
+                    sessionId,
+                    workspaceId: card.workspaceId,
+                  }, '*');
+                }
+              }
+              return;
+            }
+            try { selectLocal?.({ reason: 'git-watch-launch', sessionId }); } catch {}
+            try { openLocalSession?.(sessionId); } catch {}
+          },
+        }), document.body) : null,
         startupCloudSyncNotice
           && startupCloudSyncNotice.id !== dismissedCloudSyncNoticeId
           && startupCloudSyncNotice.status !== 'upgrading'

@@ -1,10 +1,10 @@
     /** 内置功能开关存宿主机配置；新建目标限制默认关闭，不投射到其他主机。 */
     const featuresStore = {
       snapshot: {
-        todo: false, remoteManagement: true, fullAccessByDefault: false, blockGoalCreation: false, disconnectRemotesOnLock: false, sidebarWorkbench: false, sidebarExtensions: {}, sidebarExtensionCatalog: [], goalCreationError: '',
+        todo: false, remoteManagement: true, fullAccessByDefault: false, blockGoalCreation: false, disconnectRemotesOnLock: false, sidebarWorkbench: false, sessionHandoff: false, plainReportCard: false, plainReportProfile: { doneTitle: '任务完成汇报', readonlyTitle: '只读结论' }, sidebarExtensions: {}, sidebarExtensionCatalog: [], goalCreationError: '',
         loaded: false, busy: false, error: '',
         /** 自动续跑默认关闭，且没有规则。 */
-        autoContinue: { enabled: false, retryDelaySec: 60, maxRetries: 5, compactOnDisconnect: true, continueOnTruncate: true, prompt: '继续', rules: [] },
+        autoContinue: { enabled: false, retryDelaySec: 60, maxRetries: 5, compactOnDisconnect: true, continueOnTruncate: true, prompt: '继续', rephraseOnFiltered: false, filteredMaxRetries: 2, filteredPrompt: '', splitOnPrematureStream: false, prematureStreamMaxRetries: 2, prematureStreamPrompt: '', rules: [] },
       },
       listeners: new Set(),
     };
@@ -59,8 +59,22 @@
             compactOnDisconnect:typeof ac.compactOnDisconnect=== 'boolean' ? ac.compactOnDisconnect: def.compactOnDisconnect,
             continueOnTruncate: typeof ac.continueOnTruncate === 'boolean' ? ac.continueOnTruncate : def.continueOnTruncate,
             prompt:             typeof ac.prompt             === 'string'  ? ac.prompt             : def.prompt,
+            rephraseOnFiltered:        typeof ac.rephraseOnFiltered        === 'boolean' ? ac.rephraseOnFiltered        : def.rephraseOnFiltered,
+            filteredMaxRetries:        typeof ac.filteredMaxRetries        === 'number'  ? ac.filteredMaxRetries        : def.filteredMaxRetries,
+            filteredPrompt:            typeof ac.filteredPrompt            === 'string'  ? ac.filteredPrompt            : def.filteredPrompt,
+            splitOnPrematureStream:    typeof ac.splitOnPrematureStream    === 'boolean' ? ac.splitOnPrematureStream    : def.splitOnPrematureStream,
+            prematureStreamMaxRetries: typeof ac.prematureStreamMaxRetries === 'number'  ? ac.prematureStreamMaxRetries : def.prematureStreamMaxRetries,
+            prematureStreamPrompt:     typeof ac.prematureStreamPrompt     === 'string'  ? ac.prematureStreamPrompt     : def.prematureStreamPrompt,
             rules,
           };
+          const useHostPlainReportCard = typeof isControlledFrame === 'function'
+            && isControlledFrame()
+            && typeof controlledPlainReportCardSynced !== 'undefined'
+            && controlledPlainReportCardSynced;
+          const useHostSessionHandoff = typeof isControlledFrame === 'function'
+            && isControlledFrame()
+            && typeof controlledSessionHandoffSynced !== 'undefined'
+            && controlledSessionHandoffSynced;
           publishFeatures({
             todo: res.features.todo !== false,
             remoteManagement: res.features.remoteManagement !== false,
@@ -68,6 +82,20 @@
             blockGoalCreation: res.features.blockGoalCreation === true,
             disconnectRemotesOnLock: res.features.disconnectRemotesOnLock === true,
             sidebarWorkbench: res.features.sidebarWorkbench === true,
+            sessionHandoff: useHostSessionHandoff
+              ? featuresStore.snapshot.sessionHandoff === true
+              : res.features.sessionHandoff === true,
+            plainReportCard: useHostPlainReportCard
+              ? featuresStore.snapshot.plainReportCard === true
+              : res.features.plainReportCard === true,
+            plainReportProfile: useHostPlainReportCard && featuresStore.snapshot.plainReportProfile
+              ? featuresStore.snapshot.plainReportProfile
+              : (res.plainReportProfile && typeof res.plainReportProfile === 'object'
+                ? {
+                    doneTitle: String(res.plainReportProfile.doneTitle || '').trim() || '任务完成汇报',
+                    readonlyTitle: String(res.plainReportProfile.readonlyTitle || '').trim() || '只读结论',
+                  }
+                : featuresStore.snapshot.plainReportProfile),
             sidebarExtensions: res.features.sidebarExtensions && typeof res.features.sidebarExtensions === 'object' && !Array.isArray(res.features.sidebarExtensions)
               ? res.features.sidebarExtensions
               : {},
@@ -157,6 +185,64 @@
       }
     }
 
+    /** 保存结构化汇报与步骤卡片实验开关；切换后即时生效并广播给受控 iframe。 */
+    async function savePlainReportCardFeature(next) {
+      publishFeatures({ busy: true, error: '' });
+      try {
+        const res = await callApi('saveFeatures', { plainReportCard: Boolean(next) });
+        if (!res?.ok || typeof res.features?.plainReportCard !== 'boolean') {
+          throw new Error(res?.error || '保存失败，请稍后重试');
+        }
+        publishFeatures({
+          plainReportCard: res.features.plainReportCard,
+          busy: false,
+        });
+        broadcastFeaturesToControlledFrames();
+      } catch (error) {
+        publishFeatures({ busy: false, error: error?.message || '保存失败，请稍后重试' });
+      }
+    }
+
+    /** 保存结构化汇报默认标题（本机配置）；成功后更新快照并广播受控端。 */
+    async function savePlainReportProfile(doneTitle, readonlyTitle) {
+      publishFeatures({ busy: true, error: '' });
+      try {
+        const nextProfile = {
+          doneTitle: String(doneTitle || '').trim() || '任务完成汇报',
+          readonlyTitle: String(readonlyTitle || '').trim() || '只读结论',
+        };
+        const res = await callApi('saveFeatures', { plainReport: nextProfile });
+        if (!res?.ok) throw new Error(res?.error || '保存失败，请稍后重试');
+        const savedProfile = res.plainReportProfile && typeof res.plainReportProfile === 'object'
+          ? {
+              doneTitle: String(res.plainReportProfile.doneTitle || '').trim() || nextProfile.doneTitle,
+              readonlyTitle: String(res.plainReportProfile.readonlyTitle || '').trim() || nextProfile.readonlyTitle,
+            }
+          : nextProfile;
+        publishFeatures({ plainReportProfile: savedProfile, busy: false });
+        broadcastFeaturesToControlledFrames();
+        return true;
+      } catch (error) {
+        publishFeatures({ busy: false, error: error?.message || '保存失败，请稍后重试' });
+        return false;
+      }
+    }
+
+    /** 保存跨对话交接开关；关闭时不再向代码块右上角挂载快捷按钮。 */
+    async function saveSessionHandoffFeature(next) {
+      publishFeatures({ busy: true, error: '' });
+      try {
+        const res = await callApi('saveFeatures', { sessionHandoff: Boolean(next) });
+        if (!res?.ok || typeof res.features?.sessionHandoff !== 'boolean') {
+          throw new Error(res?.error || '保存失败，请稍后重试');
+        }
+        publishFeatures({ sessionHandoff: res.features.sessionHandoff, busy: false });
+        broadcastFeaturesToControlledFrames();
+      } catch (error) {
+        publishFeatures({ busy: false, error: error?.message || '保存失败，请稍后重试' });
+      }
+    }
+
     /** 保存本机单个侧边栏私人扩展的挂载开关；仅落盘本机，不同步到其它设备。 */
     async function saveSidebarExtensionFeature(extId, next) {
       publishFeatures({ busy: true, error: '' });
@@ -214,6 +300,12 @@
             compactOnDisconnect:typeof ac.compactOnDisconnect=== 'boolean' ? ac.compactOnDisconnect: def.compactOnDisconnect,
             continueOnTruncate: typeof ac.continueOnTruncate === 'boolean' ? ac.continueOnTruncate : def.continueOnTruncate,
             prompt:             typeof ac.prompt             === 'string'  ? ac.prompt             : def.prompt,
+            rephraseOnFiltered:        typeof ac.rephraseOnFiltered        === 'boolean' ? ac.rephraseOnFiltered        : def.rephraseOnFiltered,
+            filteredMaxRetries:        typeof ac.filteredMaxRetries        === 'number'  ? ac.filteredMaxRetries        : def.filteredMaxRetries,
+            filteredPrompt:            typeof ac.filteredPrompt            === 'string'  ? ac.filteredPrompt            : def.filteredPrompt,
+            splitOnPrematureStream:    typeof ac.splitOnPrematureStream    === 'boolean' ? ac.splitOnPrematureStream    : def.splitOnPrematureStream,
+            prematureStreamMaxRetries: typeof ac.prematureStreamMaxRetries === 'number'  ? ac.prematureStreamMaxRetries : def.prematureStreamMaxRetries,
+            prematureStreamPrompt:     typeof ac.prematureStreamPrompt     === 'string'  ? ac.prematureStreamPrompt     : def.prematureStreamPrompt,
             rules,
           },
         });
@@ -418,6 +510,8 @@
         return source.map(normalizeRuleForDraft);
       });
       const [continueOnTruncate, setContinueOnTruncate] = useState(() => autoContinue?.continueOnTruncate ?? true);
+      const [rephraseOnFiltered, setRephraseOnFiltered] = useState(() => autoContinue?.rephraseOnFiltered === true);
+      const [splitOnPrematureStream, setSplitOnPrematureStream] = useState(() => autoContinue?.splitOnPrematureStream === true);
       const [prompt, setPrompt] = useState(() => autoContinue?.prompt ?? '继续');
       const [localError, setLocalError] = useState('');
 
@@ -426,6 +520,8 @@
         const source = Array.isArray(autoContinue?.rules) ? autoContinue.rules : [];
         setDraftRules(source.map(normalizeRuleForDraft));
         setContinueOnTruncate(autoContinue?.continueOnTruncate ?? true);
+        setRephraseOnFiltered(autoContinue?.rephraseOnFiltered === true);
+        setSplitOnPrematureStream(autoContinue?.splitOnPrematureStream === true);
         setPrompt(autoContinue?.prompt ?? '继续');
         setLocalError('');
       }, [isOpen, autoContinue]);
@@ -535,6 +631,8 @@
           maxRetries: typeof firstWait.maxRetries === 'number' ? firstWait.maxRetries : 5,
           compactOnDisconnect: Boolean(firstWait.compactOnSecondAttempt),
           continueOnTruncate: Boolean(continueOnTruncate),
+          rephraseOnFiltered: Boolean(rephraseOnFiltered),
+          splitOnPrematureStream: Boolean(splitOnPrematureStream),
           prompt: typeof prompt === 'string' && prompt.trim() ? prompt.trim() : '继续',
         };
 
@@ -809,6 +907,34 @@
                   placeholder: '继续',
                   onChange: (e) => setPrompt(e.target.value),
                 })
+              )
+            ),
+            h(
+              'div',
+              { className: 'dsh-au-ac-truncate-card', style: { flexDirection: 'column', alignItems: 'flex-start', gap: '8px', marginTop: '8px' } },
+              h(
+                'label',
+                { className: 'dsh-au-auto-continue-checkbox-label' },
+                h('input', {
+                  type: 'checkbox',
+                  className: 'dsh-au-auto-continue-checkbox',
+                  checked: Boolean(rephraseOnFiltered),
+                  disabled: busy,
+                  onChange: (e) => setRephraseOnFiltered(e.target.checked),
+                }),
+                '上游内容过滤拦截时自动换词重发重试'
+              ),
+              h(
+                'label',
+                { className: 'dsh-au-auto-continue-checkbox-label' },
+                h('input', {
+                  type: 'checkbox',
+                  className: 'dsh-au-auto-continue-checkbox',
+                  checked: Boolean(splitOnPrematureStream),
+                  disabled: busy,
+                  onChange: (e) => setSplitOnPrematureStream(e.target.checked),
+                }),
+                '流式输出提前中断时自动分段续跑'
               )
             )
           ),
@@ -2562,24 +2688,33 @@
             },
             h('span', { className: 'dsh-au-switch-knob', 'aria-hidden': 'true' })
           ),
-          actions: h(
-            'button',
-            {
-              type: 'button',
-              className: 'dsh-au-btn',
-              onClick: () => {
-                setMessage('');
-                setModalOpen(true);
-                void refreshSettings();
+          actions: [
+            h(
+              'button',
+              {
+                key: 'select',
+                type: 'button',
+                className: 'dsh-au-btn',
+                onClick: () => {
+                  setMessage('');
+                  setModalOpen(true);
+                  void refreshSettings();
+                },
               },
-            },
-            '选择同步项',
-            cloudSync.conflict
-              ? h('span', { className: 'dsh-au-cloud-sync-outer-diff' }, '双端冲突')
-              : totalDiffCount > 0
-                ? h('span', { className: 'dsh-au-cloud-sync-outer-diff' }, `${totalDiffCount} 项待同步`)
-                : null
-          ),
+              '选择同步项',
+              cloudSync.conflict
+                ? h('span', { className: 'dsh-au-cloud-sync-outer-diff' }, '双端冲突')
+                : totalDiffCount > 0
+                  ? h('span', { className: 'dsh-au-cloud-sync-outer-diff' }, `${totalDiffCount} 项待同步`)
+                  : null
+            ),
+            h(AiPromptCopyButton, {
+              key: 'ai-sync-init',
+              kind: 'sync-and-extensions',
+              label: '复制 AI 初始化同步仓提示词',
+              className: 'dsh-au-btn',
+            }),
+          ],
         }),
         cloudSync.conflict
           ? h('div', { className: 'dsh-au-settings-note is-warn', role: 'alert' }, cloudSync.conflictReason || '检测到本机与云端均有未同步改动，已暂停自动覆盖，请点「选择同步项」手动推送或拉取。')
@@ -2859,6 +2994,51 @@
       });
     }
 
+    function PlainReportCardFeatureGroup() {
+      const features = useFeatures();
+      const enabled = features.plainReportCard === true;
+      const profile = features.plainReportProfile || { doneTitle: '任务完成汇报', readonlyTitle: '只读结论' };
+      const [doneTitle, setDoneTitle] = useState(profile.doneTitle || '任务完成汇报');
+      const [readonlyTitle, setReadonlyTitle] = useState(profile.readonlyTitle || '只读结论');
+      const [titleSaved, setTitleSaved] = useState(false);
+      useEffect(() => {
+        setDoneTitle(profile.doneTitle || '任务完成汇报');
+        setReadonlyTitle(profile.readonlyTitle || '只读结论');
+      }, [profile.doneTitle, profile.readonlyTitle]);
+      const titleId = 'dsh-au-feature-plain-report-card-title';
+      return h(
+        'section',
+        { className: 'dsh-au-settings-group', 'aria-labelledby': titleId },
+        h('h3', { id: titleId }, '结构化汇报与步骤卡片'),
+        h(SettingsItem, {
+          title: '结构化汇报与步骤卡片（实验）',
+          description: '开启后将聊天中的 au-steps 步骤清单与 au-report 总结汇报渲染为交互卡片；支持直接修改本机默认标题，或复制 AI 提示词定制跨机模板。',
+          hint: features.error || (titleSaved ? '默认标题已保存并生效。' : (enabled ? '已开启：聊天中的 au-steps 步骤清单与 au-report 汇报将渲染为专属卡片样式。' : '已关闭：聊天中的 au-steps 与 au-report 保持原生代码块文本展示。')),
+          control: h('button', {
+            type: 'button', role: 'switch', className: 'dsh-au-switch', 'aria-checked': enabled, 'aria-labelledby': titleId,
+            disabled: !features.loaded || features.busy, onClick: () => { void savePlainReportCardFeature(!enabled); },
+          }, h('span', { className: 'dsh-au-switch-knob', 'aria-hidden': 'true' })),
+          extra: enabled ? h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' } }, [
+            h('label', { key: 'done', style: { display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12px' } }, [
+              h('span', { key: 'lbl' }, '完成汇报默认标题'),
+              h('input', { key: 'inp', className: 'dsh-au-input', style: { width: '150px' }, value: doneTitle, disabled: features.busy, onChange: (e) => setDoneTitle(e.target.value) }),
+            ]),
+            h('label', { key: 'ro', style: { display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12px' } }, [
+              h('span', { key: 'lbl' }, '只读结论默认标题'),
+              h('input', { key: 'inp', className: 'dsh-au-input', style: { width: '150px' }, value: readonlyTitle, disabled: features.busy, onChange: (e) => setReadonlyTitle(e.target.value) }),
+            ]),
+          ]) : null,
+          actions: enabled ? [
+            h('button', {
+              key: 'save', type: 'button', className: 'dsh-au-btn', disabled: features.busy,
+              onClick: async () => { if (await savePlainReportProfile(doneTitle, readonlyTitle)) { setTitleSaved(true); setTimeout(() => setTitleSaved(false), 2000); } },
+            }, '保存默认标题'),
+            h(AiPromptCopyButton, { key: 'ai', kind: 'plain-report', label: '复制 AI 定制提示词', className: 'dsh-au-btn' }),
+          ] : null,
+        })
+      );
+    }
+
     /** 侧边栏私人扩展本机独立开关组；无可用侧边栏扩展时隐藏。 */
     function SidebarExtensionsFeatureGroup() {
       const features = useFeatures();
@@ -2899,6 +3079,21 @@
       );
     }
 
+    function SessionHandoffFeatureGroup() {
+      const features = useFeatures();
+      const enabled = features.sessionHandoff === true;
+      return h(FeatureSwitchGroup, {
+        id: 'session-handoff',
+        heading: '跨对话交接',
+        title: '启用跨对话交接',
+        description: '开启后在聊天代码块右上角显示「新对话」快捷按钮，并允许调用跨设备新开对话工具；关闭时不注入代码块按钮。',
+        checked: enabled,
+        disabled: !features.loaded || features.busy,
+        onToggle: () => { void saveSessionHandoffFeature(!enabled); },
+        hint: features.error || (enabled ? '已开启：代码块右上角显示「新对话」快捷按钮。' : '已关闭：不注入代码块按钮。'),
+      });
+    }
+
     /** 设置页按使用频率分组：日常工作台、对话权限默认展开，快捷键和同步默认收起。 */
     function AuSettingsSection() {
       return h(
@@ -2913,10 +3108,12 @@
           h(WindowMemoryFeatureGroup),
           h(LockRemoteFeatureGroup)
         ),
-        h(SettingsCategory, { id: 'conversation', title: '对话与权限', hint: '权限 · 目标 · 续跑', defaultOpen: true },
+        h(SettingsCategory, { id: 'conversation', title: '对话与权限', hint: '权限 · 目标 · 续跑 · 交接 · 卡片', defaultOpen: true },
           h(FullAccessFeatureGroup),
           h(GoalCreationFeatureGroup),
-          h(AutoContinueFeatureGroup)
+          h(AutoContinueFeatureGroup),
+          h(SessionHandoffFeatureGroup),
+          h(PlainReportCardFeatureGroup)
         ),
         h(SettingsCategory, { id: 'shortcuts', title: '快捷操作', hint: '快捷键 · 模型', defaultOpen: false },
           h(ShortcutSettingsSection),

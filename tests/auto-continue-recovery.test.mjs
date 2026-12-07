@@ -5,6 +5,9 @@ import { DEFAULT_AUTO_CONTINUE } from '../lib/features.js';
 import {
   installAutoContinueRecovery,
   isPayloadTooLargeOrOverflowFailure,
+  isPrematureStreamCloseFailure,
+  isPrematureStreamCloseTurnEnd,
+  isContentFilteredTurnEnd,
   isTimeoutFailure,
   matchAutoContinueRule,
 } from '../lib/auto-continue-recovery.js';
@@ -271,6 +274,98 @@ test('max-tokens 与 interrupted 回合结束时自动按配置提示词续写�
   host.emit('session/event', agent.session, { type: 'turn/end', data: { reason: { kind: 'completed' } } });
   host.emit('session/event', agent.session, { type: 'turn/end', data: { reason: { kind: 'max-tokens' } } });
   assert.equal(agent.followups.length, 3);
+});
+
+test('上游内容过滤中断的回合：发送换说法提示词续写，单独限次，completed 重置', async (t) => {
+  const agent = createAgent('filtered');
+  const host = createHost({
+    autoContinue: { enabled: true, rephraseOnFiltered: true, maxRetries: 5, filteredMaxRetries: 2, filteredPrompt: '换个说法继续' },
+    agents: [agent],
+    options: { truncateDelayMs: 0, randomUUID: () => 'uuid-filtered' },
+  });
+  t.after(host.dispose);
+
+  const filteredEnd = { type: 'turn/end', data: { reason: { kind: 'error', error: { message: 'upstream_content_filtered: upstream output filter interrupted this response; retry with different wording' } } } };
+  host.emit('session/event', agent.session, filteredEnd);
+  assert.equal(agent.followups.length, 1);
+  assert.deepEqual(agent.followups[0], {
+    id: 'uuid-filtered',
+    role: 'user',
+    content: [{ type: 'text', text: '换个说法继续' }],
+    source: { kind: 'dsh-au-filtered-rephrase' },
+  });
+
+  // 旧网关未映射时的报错文本同样识别
+  host.emit('session/event', agent.session, { type: 'turn/end', data: { reason: { kind: 'error', error: { message: 'Unhandled stop reason: content_filtered', code: 'PI_AI_ERROR' } } } });
+  assert.equal(agent.followups.length, 2);
+
+  // 达到 filteredMaxRetries=2 后停止
+  host.emit('session/event', agent.session, filteredEnd);
+  assert.equal(agent.followups.length, 2);
+
+  // 正常完成后重置计数
+  host.emit('session/event', agent.session, { type: 'turn/end', data: { reason: { kind: 'completed' } } });
+  host.emit('session/event', agent.session, filteredEnd);
+  assert.equal(agent.followups.length, 3);
+});
+
+test('内容过滤续写：总开关关闭、rephraseOnFiltered 未开启或普通错误均不触发', async (t) => {
+  const defaultOff = createAgent('filtered-default-off');
+  const hostDefaultOff = createHost({ autoContinue: { enabled: true }, agents: [defaultOff], options: { truncateDelayMs: 0 } });
+  t.after(hostDefaultOff.dispose);
+  hostDefaultOff.emit('session/event', defaultOff.session, { type: 'turn/end', data: { reason: { kind: 'error', error: { message: 'upstream_content_filtered: x' } } } });
+  assert.equal(defaultOff.followups.length, 0);
+
+  const off = createAgent('filtered-off');
+  const hostOff = createHost({ autoContinue: { enabled: true, rephraseOnFiltered: false }, agents: [off], options: { truncateDelayMs: 0 } });
+  t.after(hostOff.dispose);
+  hostOff.emit('session/event', off.session, { type: 'turn/end', data: { reason: { kind: 'error', error: { message: 'upstream_content_filtered: x' } } } });
+  assert.equal(off.followups.length, 0);
+
+  const plain = createAgent('plain-error');
+  const hostPlain = createHost({ autoContinue: { enabled: true, rephraseOnFiltered: true }, agents: [plain], options: { truncateDelayMs: 0 } });
+  t.after(hostPlain.dispose);
+  hostPlain.emit('session/event', plain.session, { type: 'turn/end', data: { reason: { kind: 'error', error: { message: '500 internal error' } } } });
+  assert.equal(plain.followups.length, 0);
+
+  assert.equal(isContentFilteredTurnEnd({ kind: 'completed' }), false);
+  assert.equal(isContentFilteredTurnEnd({ kind: 'error', error: { message: 'Unhandled stop reason: content_filtered' } }), true);
+  assert.equal(isContentFilteredTurnEnd(null), false);
+});
+
+test('真实宿主未 inject 时读取 ctx.agents 会抛错：定时续写改走 ctx.get(agents)，且绝不让异常逃出定时器', async () => {
+  const agent = createAgent('guarded');
+  const listeners = new Map();
+  const ctx = {
+    // 模拟 DSH：未 inject 直接读 agents 抛出致命错误
+    get agents() { throw new Error('cannot get property "agents" without inject'); },
+    get(name) {
+      if (name === 'agents') return { get: (sid) => (sid === agent.session.id ? agent : undefined) };
+      return undefined;
+    },
+    on(name, listener) {
+      const group = listeners.get(name) || [];
+      group.push(listener);
+      listeners.set(name, group);
+      return () => {};
+    },
+  };
+  const cfg = { autoContinue: { ...DEFAULT_AUTO_CONTINUE, enabled: true, rephraseOnFiltered: true, rules: [] } };
+  const dispose = installAutoContinueRecovery(ctx, () => cfg, { truncateDelayMs: 0, randomUUID: () => 'uuid-guard' });
+  const emit = (event) => { for (const l of listeners.get('session/event') || []) l(agent.session, event); };
+
+  emit({ type: 'turn/end', data: { reason: { kind: 'error', error: { message: 'upstream_content_filtered: x' } } } });
+  emit({ type: 'turn/end', data: { reason: { kind: 'max-tokens' } } });
+  assert.equal(agent.followups.length, 2);
+  assert.equal(agent.followups[0].source.kind, 'dsh-au-filtered-rephrase');
+  assert.equal(agent.followups[1].source.kind, 'dsh-au-continue');
+
+  // agents 服务本身也取不到时：安静放弃，不抛错
+  const ctxNone = { get agents() { throw new Error('no inject'); }, get() { throw new Error('no service'); }, on: ctx.on };
+  const dispose2 = installAutoContinueRecovery(ctxNone, () => cfg, { truncateDelayMs: 0 });
+  assert.doesNotThrow(() => emit({ type: 'turn/end', data: { reason: { kind: 'error', error: { message: 'upstream_content_filtered: y' } } } }));
+  dispose();
+  dispose2();
 });
 
 test('isPayloadTooLargeOrOverflowFailure 正确识别 413 / 超大请求体与上下文溢出', () => {
@@ -651,6 +746,103 @@ test('TIMEOUT 流空闲超时连续失败 2 次及以上时仅延迟重试，绝
   assert.deepEqual(fourth.result, { kind: 'retry' });
   assert.equal(compactions.length, 1);
   assert.deepEqual(compactions[0], { id: 'main', trigger: 'context-overflow' });
+});
+
+test('上游流静默超时提前关闭：matchAutoContinueRule 不兜底误中 rule-503，保留 isTimeoutFailure 识别', () => {
+  const prematureFailure = {
+    code: 'TIMEOUT',
+    message: '{"type": "error", "error": {"type": "api_error", "message": "upstream stream closed prematurely before completion (possible 60s idle timeout)"}}',
+  };
+  const rules = [
+    {
+      id: 'rule-503',
+      enabled: true,
+      statusCodes: [503],
+      keywords: ['auth_unavailable', 'no auth available'],
+      action: 'wait_retry',
+    },
+  ];
+  assert.equal(isPrematureStreamCloseFailure(prematureFailure), true);
+  assert.equal(isTimeoutFailure(prematureFailure), true);
+  assert.equal(matchAutoContinueRule(prematureFailure, rules), null);
+});
+
+test('上游流静默超时提前关闭的回合：发送拆小分片提示词续写，单独限次，completed 重置，未开启或关闭开关时不发送', async (t) => {
+  const defaultOffAgent = createAgent('split-default-off');
+  const hostDefaultOff = createHost({
+    autoContinue: { enabled: true },
+    agents: [defaultOffAgent],
+    options: { truncateDelayMs: 0 },
+  });
+  t.after(hostDefaultOff.dispose);
+  hostDefaultOff.emit('session/event', defaultOffAgent.session, {
+    type: 'turn/end',
+    data: { reason: { kind: 'error', error: { message: 'upstream_stream_interrupted' } } },
+  });
+  assert.equal(defaultOffAgent.followups.length, 0);
+
+  const agent = createAgent('split-writer');
+  const host = createHost({
+    autoContinue: {
+      enabled: true,
+      splitOnPrematureStream: true,
+      maxRetries: 5,
+      prematureStreamMaxRetries: 2,
+      prematureStreamPrompt: '请拆成极小片段继续',
+    },
+    agents: [agent],
+    options: { truncateDelayMs: 0, randomUUID: () => 'uuid-split' },
+  });
+  t.after(host.dispose);
+
+  const prematureEnd = {
+    type: 'turn/end',
+    data: {
+      reason: {
+        kind: 'error',
+        error: {
+          message: '{"type": "error", "error": {"type": "api_error", "message": "upstream stream closed prematurely before completion (possible 60s idle timeout)"}}',
+        },
+      },
+    },
+  };
+  assert.equal(isPrematureStreamCloseTurnEnd(prematureEnd.data.reason), true);
+
+  host.emit('session/event', agent.session, prematureEnd);
+  assert.equal(agent.followups.length, 1);
+  assert.deepEqual(agent.followups[0], {
+    id: 'uuid-split',
+    role: 'user',
+    content: [{ type: 'text', text: '请拆成极小片段继续' }],
+    source: { kind: 'dsh-au-split-continue' },
+  });
+
+  // upstream_stream_interrupted 同样识别
+  host.emit('session/event', agent.session, {
+    type: 'turn/end',
+    data: { reason: { kind: 'error', error: { message: 'upstream_stream_interrupted' } } },
+  });
+  assert.equal(agent.followups.length, 2);
+
+  // 达到 prematureStreamMaxRetries=2 后停止
+  host.emit('session/event', agent.session, prematureEnd);
+  assert.equal(agent.followups.length, 2);
+
+  // 正常完成后重置计数
+  host.emit('session/event', agent.session, { type: 'turn/end', data: { reason: { kind: 'completed' } } });
+  host.emit('session/event', agent.session, prematureEnd);
+  assert.equal(agent.followups.length, 3);
+
+  // splitOnPrematureStream: false 时不发送
+  const offAgent = createAgent('split-off');
+  const hostOff = createHost({
+    autoContinue: { enabled: true, splitOnPrematureStream: false },
+    agents: [offAgent],
+    options: { truncateDelayMs: 0 },
+  });
+  t.after(hostOff.dispose);
+  hostOff.emit('session/event', offAgent.session, prematureEnd);
+  assert.equal(offAgent.followups.length, 0);
 });
 
 

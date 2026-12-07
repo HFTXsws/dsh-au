@@ -282,6 +282,23 @@
       ]);
     };
 
+    function AiPromptCopyButton({ kind, context = null, label = '复制 AI 提示词', className = 'dsh-au-btn', title = '', onCopied = null }) {
+      const [copied, setCopied] = useState(false);
+      return h('button', {
+        type: 'button',
+        className,
+        title: title || label,
+        onClick: async () => {
+          const text = typeof buildAiOnboardingPrompt === 'function' ? buildAiOnboardingPrompt(kind, context || {}) : '';
+          const ok = text && typeof copyAiOnboardingPromptText === 'function' ? await copyAiOnboardingPromptText(text) : false;
+          if (!ok) return;
+          setCopied(true);
+          if (typeof onCopied === 'function') onCopied();
+          setTimeout(() => setCopied(false), 1600);
+        },
+      }, copied ? '✓ 已复制' : label);
+    }
+
     const renderCenterContent = (scope) => {
       const { wb, activeTab, renderActiveExtensionCenter, setPluginView, setServiceView, serviceNotice, groups, services, favorites, dshPlugins, localDshPlugins, isCloudPluginTab, isCloudServiceTab, isBackupServiceTab, localBinding, machineBackups, localBindingServiceIds, serviceView, currentHostKey, currentMachinePluginIds, activePluginList, localServices, cloudServices, visibleServices, runningCount, selectedAiServiceIds, aiSyncPromptVisible, aiSyncPrompt, aiSyncPromptCopied, showAiSyncPrompt, copyAiSyncPrompt, setAiSyncPromptVisible, pluginSaving, pluginNotice, pluginNoticeOwner, selectedPlugin, pluginRestorePreview, setPluginRestorePreview, previewRestorePlugins, confirmRestorePlugins, runPluginDoctor, q, matchMenu, matchService } = scope;
       if (typeof activeTab === 'string' && activeTab.startsWith('ext:')) return renderActiveExtensionCenter();
@@ -291,6 +308,14 @@
         return h('section', { className: 'dsh-au-quota-shell', role: 'status' }, [
           h('strong', { key: 'title' }, '未配置私人同步仓库'),
           h('span', { key: 'text', style: { color: '#fbbf24', fontSize: '15px' } }, wb?.menuSpec?.message || '未配置私人同步仓库 (syncRepoRoot)'),
+          h('div', { key: 'actions', className: 'dsh-au-act', style: { marginTop: '8px' } }, [
+            h(AiPromptCopyButton, {
+              key: 'ai-menu',
+              kind: 'command-menu',
+              label: '复制 AI 接入菜单提示词',
+              className: 'dsh-au-btn on',
+            }),
+          ]),
         ]);
       }
 
@@ -371,12 +396,30 @@
         const bindingLabel = localBinding?.file ? localBinding.file.split('/').slice(-2).join('/') : '';
         // file 是按主机名推导的预期路径；只有 exists 才能称为“已绑定”。
         const hasLocalBinding = localBinding?.exists === true;
+        const localPlatformLabel = { win32: 'Windows', darwin: 'macOS', linux: 'Linux' }[wb?.platformOs || ''] || '';
         return h(React.Fragment, null, [
-          h('div', { key: 'tabs', style: { display: 'flex', gap: '7px', paddingBottom: '3px', borderBottom: '1px solid #1f2637' } }, [
-            h('button', { key: 'local', type: 'button', className: `dsh-au-wb-pill ${serviceView === 'local' ? 'sel' : ''}`, onClick: () => setServiceView('local') }, `本机服务 ${localServices.length}`),
-            // 第三层：云备份。定义在云服务，本机事实在云备份，当前用哪份由本机指针决定。
-            h('button', { key: 'backup', type: 'button', className: `dsh-au-wb-pill ${isBackupServiceTab ? 'sel' : ''}`, onClick: () => setServiceView('backup') }, `云备份 ${machineBackups.length}`),
-            h('button', { key: 'cloud', type: 'button', className: `dsh-au-wb-pill ${isCloudServiceTab ? 'sel' : ''}`, onClick: () => setServiceView('cloud') }, `云服务 ${cloudServices.length}`),
+          h('div', { key: 'tabs', style: { display: 'flex', gap: '7px', paddingBottom: '3px', borderBottom: '1px solid #1f2637', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' } }, [
+            h('div', { key: 'view-pills', style: { display: 'flex', gap: '7px' } }, [
+              h('button', { key: 'local', type: 'button', className: `dsh-au-wb-pill ${serviceView === 'local' ? 'sel' : ''}`, onClick: () => setServiceView('local') }, `本机服务 ${localServices.length}`),
+              // 第三层：云备份。定义在云服务，本机事实在云备份，当前用哪份由本机指针决定。
+              h('button', { key: 'backup', type: 'button', className: `dsh-au-wb-pill ${isBackupServiceTab ? 'sel' : ''}`, onClick: () => setServiceView('backup') }, `云备份 ${machineBackups.length}`),
+              h('button', { key: 'cloud', type: 'button', className: `dsh-au-wb-pill ${isCloudServiceTab ? 'sel' : ''}`, onClick: () => setServiceView('cloud') }, `云服务 ${cloudServices.length}`),
+            ]),
+            (!isCloudServiceTab && !isBackupServiceTab) ? h('div', { key: 'onboarding-actions', style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } }, [
+              h(AiPromptCopyButton, {
+                key: 'ai-service',
+                kind: 'local-service',
+                context: { platformLabel: localPlatformLabel, bindingFile: bindingLabel },
+                label: '复制 AI 接入服务提示词',
+                className: 'dsh-au-wb-pill',
+              }),
+              h(AiPromptCopyButton, {
+                key: 'ai-ext',
+                kind: 'sync-and-extensions',
+                label: '复制 AI 开发扩展提示词',
+                className: 'dsh-au-wb-pill',
+              }),
+            ]) : null,
           ]),
           h('section', { key: 'notice', className: 'dsh-au-quota-shell' }, [
             h('strong', { key: 'title' }, isBackupServiceTab

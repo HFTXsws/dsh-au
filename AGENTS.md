@@ -2,9 +2,9 @@
 
 本仓库为**开源项目**。为防止真实域名、设备名、绝对路径、内网 IP、私人仓库名或凭据意外混入开源提交，**本仓库不维护 `docs/wiki/`，严禁在本仓库新建或写入任何 Wiki 页面**。
 
-- **唯一 Wiki 位置**：维护者的私人同步仓库 Wiki 目录——若存在叠加同步仓则优先 `<overlayRepoRoot>/docs/wiki/`（含自动探测的 `<syncRepoRoot>/private/docs/wiki/`），否则 `<syncRepoRoot>/docs/wiki/`（包含 `SCHEMA.md`、`index.md`、`log.md` 与具体页）。
+- **唯一 Wiki 位置**：维护者私人同步仓库下的 `dsh-au` 专属目录——若存在叠加同步仓则优先 `<overlayRepoRoot>/docs/dsh-au/wiki/`（含自动探测的 `<syncRepoRoot>/private/docs/dsh-au/wiki/`），否则 `<syncRepoRoot>/docs/dsh-au/wiki/`（包含 `SCHEMA.md`、`index.md`、`log.md` 与具体页）。
 - **如何定位 `<syncRepoRoot>` / `<overlayRepoRoot>`**：依次读取 `~/.dsh/dsh-au.config.json` 中的 `syncRepoRoot` / `overlayRepoRoot` 字段，或环境变量 `DSH_AU_SYNC_REPO` / `DSH_AU_OVERLAY_SYNC_REPO`（留空时若 `<syncRepoRoot>/private/dsh-sync` 存在则自动识别 `<syncRepoRoot>/private`）；若本机未配置私人同步仓库（例如外部协作者环境），则跳过 Wiki，直接以本仓库 `README.md`、`sync/README.md` 与源码为准。
-- **读写规范**：需要项目历史背景、架构取舍或踩坑记录时，先读对应 `docs/wiki/index.md` 再读具体页；对话里出现「下次还会踩」的结论，列出候选页，经用户确认后写回私人仓库 Wiki（绝不写入本开源仓库）。
+- **读写规范**：需要项目历史背景、架构取舍或踩坑记录时，先读对应 `docs/dsh-au/wiki/index.md` 再按索引读具体页；对话里出现「下次还会踩」的结论，列出候选页，经用户确认后写回私人仓库 `docs/dsh-au/wiki/`（绝不写入本开源仓库）。
 
 ## 开源脱敏与隐私红线
 
@@ -41,6 +41,15 @@
 
 ## 前端构建校验（Windows CRLF）
 
-- 若 `npm test` / `npm run check:client` 报错 `client/client.js 与 client/src 不一致`，先执行 `npm run build:client` 再重跑 `npm test`（详情见 `<syncRepoRoot>/docs/wiki/gotchas/windows-client-bundle-crlf-check.md`）。
+- 若 `npm test` / `npm run check:client` 报错 `client/client.js 与 client/src 不一致`，先执行 `npm run build:client` 再重跑 `npm test`（详见私人 Wiki `docs/dsh-au/wiki/index.md` 收录的 `windows-client-bundle-crlf-check.md`）。
 - 构建后若仅因 CRLF/LF 差异导致 `git add client/client.js` 无实质变更，无需额外提交。
+
+## 架构蓝图（人类已签字 SSOT）
+
+- 入口：`docs/blueprints/index.md`（若项目无此目录则直接忽略，不打扰）。
+- **改前必读**：改动命中某蓝图的 `watch_paths` 时，先读对应 `.blueprint.md`；仅 `status: verified` 且 `mode: as-is` 为现网权威依据。
+- **读前防呆**：若该蓝图已有 `verified_commit`，可用 `check_health.py --repo . --blueprint <路径>` 顺手校验是否已严重落后；若判定 `stale`，先提醒用户决定按现代码执行还是先复核。
+- **冲突熔断**：实现需求与已盖章 `as-is` 蓝图冲突时，停下来请用户二选一（「按蓝图改代码」或「批准顺带更新蓝图」），禁止私自突破架构红线。
+- **改后节奏**：普通 bugfix 与样式微调静默跳过；若本次改动实质改变了模块边界、数据流、红线或界面开关，在回复末尾补问一句是否顺带更新蓝图草稿。
+
 

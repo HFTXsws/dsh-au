@@ -410,6 +410,50 @@ test('swipe gesture engine supports right-swipe open, left-swipe close, and scro
   assert.equal(swipeClose.active, true);
   assert.equal(swipeClose.shouldOpen, false);
   assert.equal(swipeClose.translateXPx, -90);
+
+  // 已进入跟手锁定时：即使手指轻微纵向抖动或速度归零，也不回跳至起点
+  const lockedJitter = mod.evaluateSwipeGesture({
+    drawerOpen: false,
+    startX: 20,
+    startY: 200,
+    currentX: 52,
+    currentY: 260,
+    drawerWidth: 280,
+    inScrollable: false,
+    locked: true,
+  });
+  assert.equal(lockedJitter.active, true);
+  assert.equal(lockedJitter.translateXPx, -248);
+
+  // 快速轻滑（位移较小但向右速度足够）：直接触发展开
+  const flickOpen = mod.evaluateSwipeGesture({
+    drawerOpen: false,
+    startX: 16,
+    startY: 220,
+    currentX: 48,
+    currentY: 224,
+    drawerWidth: 280,
+    inScrollable: false,
+    locked: true,
+    velocityX: 0.45,
+  });
+  assert.equal(flickOpen.active, true);
+  assert.equal(flickOpen.shouldOpen, true);
+
+  // 展开态快速向左轻滑：即使位移未满 52px 也触发关闭
+  const flickClose = mod.evaluateSwipeGesture({
+    drawerOpen: true,
+    startX: 220,
+    startY: 220,
+    currentX: 190,
+    currentY: 222,
+    drawerWidth: 280,
+    inScrollable: false,
+    locked: true,
+    velocityX: -0.45,
+  });
+  assert.equal(flickClose.active, true);
+  assert.equal(flickClose.shouldOpen, false);
 });
 
 test('vertical swipe engine collapses header on swipe-up and expands header on swipe-down', () => {
@@ -477,7 +521,14 @@ test('client styles and overlay mount off-canvas drawer, top-left trigger, and r
   assert.match(clientCode, /grid-column:\s*1\s*\/\s*-1\s*!important/);
   assert.match(clientCode, /--dsh-chat-user-width:\s*100%\s*!important/);
   assert.match(clientCode, /--dsh-chat-content-width:\s*100%\s*!important/);
-  assert.match(clientCode, /padding-left:\s*8px\s*!important/);
+  assert.match(clientCode, /--dsh-composer-side-clearance:\s*10px\s*!important/);
+  assert.match(clientCode, /\[data-conversation-scroll\] \[class\*="_scroll"\]:not\(\[data-input-scroll\]\)/);
+  assert.match(clientCode, /padding-left:\s*14px\s*!important/);
+  assert.match(clientCode, /padding-right:\s*14px\s*!important/);
+  assert.match(clientCode, /\[class\*="_markdown"\] ol:not\(:where\(ul, ol\) ol\)/);
+  assert.match(clientCode, /padding-left:\s*26px\s*!important/);
+  assert.match(clientCode, /\[data-conversation-scroll\]::-webkit-scrollbar/);
+  assert.match(clientCode, /data-dsh-au-mobile-settling/);
   assert.match(clientCode, /--dsh-content-font-size:\s*15px\s*!important/);
   assert.match(clientCode, /translate3d\(-104%, 0, 0\)/);
   assert.match(clientCode, /\.dsh-au-mobile-trigger/);
@@ -503,4 +554,434 @@ test('backs down custom mobile drawer when DSH native sidebar drawer is present'
   assert.match(clientCode, /if \(nativeDrawer\) return null;/);
   assert.match(clientCode, /\[data-sidebar-drawer\] #\$\{TOP_HOST_ID\}/);
   assert.match(clientCode, /html\[\$\{MOBILE_ATTR\}="true"\]\[\$\{DRAWER_ATTR\}\] \[class\*="_frame"\]/);
+});
+
+test('large tablets (>1440px) and HarmonyOS/OpenHarmony tablets are recognized as mobile while touch Windows laptops with fine pointer stay desktop', () => {
+  const { mod, clientCode } = loadClientModule();
+
+  // iPad Pro 13" 更多空间模式（1600px，伪装 Macintosh + maxTouchPoints > 1）
+  assert.equal(mod.isMobileViewport(1600, {
+    matchMedia: () => ({ matches: false }),
+    navigator: { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15', maxTouchPoints: 5 },
+  }), true);
+
+  // 高分鸿蒙/安卓平板横屏（1520px）
+  assert.equal(mod.isMobileViewport(1520, {
+    matchMedia: (q) => ({ matches: q.includes('coarse') }),
+    navigator: { userAgent: 'Mozilla/5.0 (OpenHarmony; Tablet) AppleWebKit/537.36', maxTouchPoints: 10 },
+  }), true);
+
+  // Windows 触屏笔记本（精细鼠标主指针 + 非平板 UA）必须维持桌面模式
+  assert.equal(mod.isMobileViewport(1440, {
+    matchMedia: () => ({ matches: false }),
+    navigator: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36', maxTouchPoints: 10 },
+  }), false);
+
+  // 平板横屏仅挂载 data-dsh-au-mobile-header 时也必须通过 CSS 隐藏侧边栏远端工作区
+  assert.match(clientCode, /html\[\$\{HEADER_ATTR\}\] \[class\*="_groupSection"\]:has\(\[data-row-key\^="workspace:dsh-au-remote-ws:"\]\)/);
+  assert.match(clientCode, /html\[\$\{HEADER_ATTR\}\] \[data-dsh-au-device-group-header="1"\]\[data-dsh-au-group-key\^="remote:"\]/);
+});
+
+test('native sidebar drawer and collapsible tablet sidebar support swipe-to-open and swipe-to-close gestures', () => {
+  const { mod, clientCode } = loadClientModule();
+
+  assert.equal(mod.resolveSwipeDrawerMode({ isMobile: false, customDrawerActive: false, nativeDrawer: false }), 'none');
+  assert.equal(mod.resolveSwipeDrawerMode({ isMobile: true, customDrawerActive: true, nativeDrawer: false }), 'custom');
+  assert.equal(mod.resolveSwipeDrawerMode({ isMobile: true, customDrawerActive: false, nativeDrawer: true }), 'native-drawer');
+  assert.equal(mod.resolveSwipeDrawerMode({ isMobile: true, customDrawerActive: false, nativeDrawer: false }), 'native-collapsible');
+
+  // 原生侧栏状态判定：存在 [data-sidebar-collapsed] 为收起，否则为展开
+  assert.equal(mod.isNativeSidebarExpanded({
+    querySelector: (sel) => (sel === '[data-sidebar-collapsed]' ? {} : {}),
+  }), false);
+  assert.equal(mod.isNativeSidebarExpanded({
+    querySelector: (sel) => (sel === '[data-sidebar-collapsed]' ? null : {}),
+  }), true);
+
+  // 宽度测量：读取真实侧栏宽度，过小或缺失时回退 getDrawerWidth
+  assert.equal(mod.getNativeSidebarWidth({
+    querySelector: () => ({ getBoundingClientRect: () => ({ width: 280 }) }),
+  }, 390), 280);
+  assert.equal(mod.getNativeSidebarWidth({ querySelector: () => null }, 320), 262);
+
+  // 原生抽屉跟手位移样式与收起回调均已注入
+  assert.match(clientCode, /html\[\$\{DRAGGING_ATTR\}="true"\]:not\(\[data-dsh-au-controlled-frame="true"\]\) \[data-sidebar-drawer\] \[class\*="sidebarCol"\]/);
+  assert.match(clientCode, /ensureHostSidebarCollapsed:\s*\(\)\s*=>/);
+
+  // 端到端挂载 MobileDrawerShell，验证新版原生抽屉下右滑拉出、左滑收起与纵向滚动防误触
+  const listeners = new Map();
+  const docListeners = new Map();
+  const rootAttrs = new Map();
+  const rootStyles = new Map();
+  let collapsed = true;
+  let expandCalls = 0;
+  let collapseCalls = 0;
+
+  class FakeEl {
+    constructor(matches = {}) { this._matches = matches; }
+    closest(sel) {
+      for (const [k, v] of Object.entries(this._matches)) {
+        if (sel.includes(k)) return v;
+      }
+      return null;
+    }
+    matches() { return false; }
+  }
+
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+  const prevElement = globalThis.Element;
+  const prevLocalStorage = globalThis.localStorage;
+  const store = new Map([['dsh-au.mobile-enabled', 'true']]);
+  const cleanups = [];
+  let MobileDrawerShellComp = null;
+
+  try {
+    globalThis.Element = FakeEl;
+    globalThis.localStorage = {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => { store.set(k, String(v)); },
+    };
+    globalThis.document = {
+      documentElement: {
+        setAttribute: (k, v) => rootAttrs.set(k, String(v)),
+        removeAttribute: (k) => rootAttrs.delete(k),
+        getAttribute: (k) => (rootAttrs.has(k) ? rootAttrs.get(k) : null),
+        hasAttribute: (k) => rootAttrs.has(k),
+        style: {
+          setProperty: (k, v) => rootStyles.set(k, String(v)),
+          removeProperty: (k) => rootStyles.delete(k),
+        },
+      },
+      head: { appendChild() {} },
+      body: {},
+      getElementById: () => null,
+      createElement: () => ({ id: '', textContent: '' }),
+      querySelector: (sel) => {
+        if (sel === '[data-sidebar-collapsed]') return collapsed ? {} : null;
+        if (sel.includes('[data-sidebar-drawer]')) return { getBoundingClientRect: () => ({ width: 280 }) };
+        return null;
+      },
+      addEventListener: (type, fn) => { docListeners.set(type, fn); },
+      removeEventListener: (type) => { docListeners.delete(type); },
+    };
+    globalThis.window = {
+      name: '',
+      innerWidth: 390,
+      innerHeight: 844,
+      navigator: { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile', maxTouchPoints: 5 },
+      matchMedia: (q) => ({ matches: q.includes('coarse') || q.includes('none') }),
+      document: globalThis.document,
+      addEventListener: (type, fn) => { listeners.set(type, fn); },
+      removeEventListener: (type) => { listeners.delete(type); },
+    };
+
+    const clientCodeRaw = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8');
+    let captured = null;
+    new Function('window', clientCodeRaw)({ ...globalThis.window, __ModuleLoader__: { load(def) { captured = def; } } });
+    const fakeReact = {
+      createElement: (type, props, ...children) => ({ type, props, children }),
+      Fragment: Symbol('Fragment'),
+      useState: (init) => [typeof init === 'function' ? init() : init, () => {}],
+      useEffect: (fn) => { const c = fn(); if (typeof c === 'function') cleanups.push(c); },
+      useCallback: (cb) => cb,
+      useRef: (val) => ({ current: val }),
+    };
+    const fakeReactDOM = { createPortal: (node) => node };
+    const plugin = captured.factory((id) => (id === 'react' ? fakeReact : fakeReactDOM));
+
+    let injectedProps = null;
+    const ctx = {
+      effect: () => {},
+      layout: {
+        toggleSidebar: () => {
+          if (collapsed) { collapsed = false; expandCalls += 1; }
+          else { collapsed = true; collapseCalls += 1; }
+        },
+      },
+      slots: {
+        inject: (_slot, factory) => factory(),
+        register: (meta, Comp) => {
+          if (meta.id === 'dsh-au-mobile-shell') {
+            MobileDrawerShellComp = Comp;
+            injectedProps = meta.inject();
+          }
+          return () => {};
+        },
+      },
+    };
+    plugin.apply(ctx);
+    assert.ok(MobileDrawerShellComp, 'MobileDrawerShell should be registered');
+    // 渲染组件并挂载手势监听（原生抽屉存在时返回 null，但保留侧滑手势）
+    const rendered = MobileDrawerShellComp(injectedProps);
+    assert.equal(rendered, null);
+
+    const onTouchStart = listeners.get('touchstart');
+    const onTouchMove = listeners.get('touchmove');
+    const onTouchEnd = listeners.get('touchend');
+    assert.equal(typeof onTouchStart, 'function');
+    assert.equal(typeof onTouchMove, 'function');
+    assert.equal(typeof onTouchEnd, 'function');
+
+    const bodyTarget = new FakeEl({});
+
+    // 1) 收起态从正文右滑超过阈值：拖动中实时更新偏移量，松手后调用宿主展开原生抽屉
+    onTouchStart({ touches: [{ clientX: 24, clientY: 240 }], target: bodyTarget });
+    onTouchMove({ touches: [{ clientX: 112, clientY: 244 }] });
+    assert.equal(rootAttrs.get('data-dsh-au-mobile-dragging'), 'true');
+    assert.equal(rootStyles.get('--dsh-au-mobile-drawer-tx'), '-192px');
+    onTouchEnd();
+    assert.equal(rootAttrs.has('data-dsh-au-mobile-dragging'), false);
+    assert.equal(expandCalls, 1);
+    assert.equal(collapsed, false);
+
+    // 2) 展开态任意位置左滑超过阈值：拖动中跟手收回，松手后调用宿主收起原生抽屉
+    onTouchStart({ touches: [{ clientX: 220, clientY: 240 }], target: bodyTarget });
+    onTouchMove({ touches: [{ clientX: 140, clientY: 245 }] });
+    assert.equal(rootAttrs.get('data-dsh-au-mobile-dragging'), 'true');
+    assert.equal(rootStyles.get('--dsh-au-mobile-drawer-tx'), '-80px');
+    onTouchEnd();
+    assert.equal(collapseCalls, 1);
+    assert.equal(collapsed, true);
+
+    // 3) 纵向滚动后再斜向右滑：垂直方向锁阻止误拉出侧边栏
+    onTouchStart({ touches: [{ clientX: 80, clientY: 300 }], target: bodyTarget });
+    onTouchMove({ touches: [{ clientX: 82, clientY: 260 }] });
+    onTouchMove({ touches: [{ clientX: 180, clientY: 255 }] });
+    onTouchEnd();
+    assert.equal(expandCalls, 1, 'vertical scroll must lock out accidental horizontal drawer open');
+    assert.equal(collapsed, true);
+
+    // 4) 在弹窗或输入框内部右滑（非最左边缘）：不误拉出侧边栏
+    const composerTarget = new FakeEl({ '[data-composer-seat]': {} });
+    onTouchStart({ touches: [{ clientX: 90, clientY: 700 }], target: composerTarget });
+    onTouchMove({ touches: [{ clientX: 210, clientY: 702 }] });
+    onTouchEnd();
+    assert.equal(expandCalls, 1, 'composer horizontal drag should not open sidebar');
+    assert.equal(collapsed, true);
+  } finally {
+    for (const c of cleanups) { try { c(); } catch {} }
+    if (prevWindow === undefined) delete globalThis.window; else globalThis.window = prevWindow;
+    if (prevDocument === undefined) delete globalThis.document; else globalThis.document = prevDocument;
+    if (prevElement === undefined) delete globalThis.Element; else globalThis.Element = prevElement;
+    if (prevLocalStorage === undefined) delete globalThis.localStorage; else globalThis.localStorage = prevLocalStorage;
+  }
+});
+
+test('isHorizontalScrollTarget ignores main conversation vertical scroller even with slight horizontal overflow', () => {
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+  const prevElement = globalThis.Element;
+
+  class MockEl {
+    constructor({ tagName = 'DIV', id = '', attrs = [], scrollWidth = 0, clientWidth = 0, overflowX = 'visible', parentElement = null } = {}) {
+      this.tagName = tagName;
+      this.id = id;
+      this._attrs = attrs;
+      this.scrollWidth = scrollWidth;
+      this.clientWidth = clientWidth;
+      this._overflowX = overflowX;
+      this.parentElement = parentElement;
+      this.classList = { contains: () => false };
+    }
+    hasAttribute(name) { return this._attrs.includes(name); }
+    matches(sel) {
+      return this._attrs.some((a) => sel.includes(a));
+    }
+  }
+
+  try {
+    globalThis.Element = MockEl;
+    globalThis.document = { body: {}, documentElement: {} };
+    globalThis.window = {
+      getComputedStyle: (el) => ({ overflowX: el._overflowX || 'visible' }),
+    };
+    const { mod } = loadClientModule();
+    const convScroller = new MockEl({
+      attrs: ['data-conversation-scroll'],
+      scrollWidth: 420,
+      clientWidth: 390,
+      overflowX: 'auto',
+      parentElement: globalThis.document.body,
+    });
+    const msgText = new MockEl({ tagName: 'P', parentElement: convScroller });
+    assert.equal(mod.isHorizontalScrollTarget(msgText), false);
+
+    const codeBlock = new MockEl({
+      tagName: 'PRE',
+      scrollWidth: 600,
+      clientWidth: 360,
+      overflowX: 'auto',
+      parentElement: convScroller,
+    });
+    assert.equal(mod.isHorizontalScrollTarget(codeBlock), true);
+  } finally {
+    if (prevWindow === undefined) delete globalThis.window; else globalThis.window = prevWindow;
+    if (prevDocument === undefined) delete globalThis.document; else globalThis.document = prevDocument;
+    if (prevElement === undefined) delete globalThis.Element; else globalThis.Element = prevElement;
+  }
+});
+
+test('native-drawer swipe uses rAF, preventDefault, scoped sidebar variables, and smooth settling transition on release', () => {
+  const listeners = new Map();
+  const rootAttrs = new Map();
+  const sidebarStyles = new Map();
+  const maskStyles = new Map();
+  const sidebarListeners = new Map();
+  const rafQueue = [];
+  let rafSeq = 0;
+  let collapsed = true;
+  let expandCalls = 0;
+
+  class FakeEl {
+    closest() { return null; }
+    matches() { return false; }
+  }
+
+  const sidebarEl = {
+    getBoundingClientRect: () => ({ width: 280 }),
+    style: {
+      setProperty: (k, v) => sidebarStyles.set(k, String(v)),
+      removeProperty: (k) => sidebarStyles.delete(k),
+    },
+    addEventListener: (t, fn) => sidebarListeners.set(t, fn),
+    removeEventListener: (t) => sidebarListeners.delete(t),
+  };
+  const maskEl = {
+    style: {
+      setProperty: (k, v) => maskStyles.set(k, String(v)),
+      removeProperty: (k) => maskStyles.delete(k),
+    },
+  };
+
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+  const prevElement = globalThis.Element;
+  const prevLocalStorage = globalThis.localStorage;
+  const store = new Map([['dsh-au.mobile-enabled', 'true']]);
+  const cleanups = [];
+  let MobileDrawerShellComp = null;
+
+  try {
+    globalThis.Element = FakeEl;
+    globalThis.localStorage = {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => { store.set(k, String(v)); },
+    };
+    globalThis.document = {
+      documentElement: {
+        setAttribute: (k, v) => rootAttrs.set(k, String(v)),
+        removeAttribute: (k) => rootAttrs.delete(k),
+        getAttribute: (k) => (rootAttrs.has(k) ? rootAttrs.get(k) : null),
+        hasAttribute: (k) => rootAttrs.has(k),
+        style: { setProperty() {}, removeProperty() {} },
+      },
+      head: { appendChild() {} },
+      body: {},
+      getElementById: () => null,
+      createElement: () => ({ id: '', textContent: '' }),
+      querySelector: (sel) => {
+        if (sel === '[data-sidebar-collapsed]') return collapsed ? {} : null;
+        if (sel.includes('[data-sidebar-mask]')) return maskEl;
+        if (sel.includes('[data-sidebar-drawer]')) return sidebarEl;
+        return null;
+      },
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    globalThis.window = {
+      name: '',
+      innerWidth: 390,
+      innerHeight: 844,
+      navigator: { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile', maxTouchPoints: 5 },
+      matchMedia: (q) => ({ matches: q.includes('coarse') || q.includes('none') }),
+      document: globalThis.document,
+      requestAnimationFrame: (cb) => {
+        const id = ++rafSeq;
+        rafQueue.push({ id, cb });
+        return id;
+      },
+      cancelAnimationFrame: (id) => {
+        const idx = rafQueue.findIndex((item) => item.id === id);
+        if (idx >= 0) rafQueue.splice(idx, 1);
+      },
+      addEventListener: (type, fn) => { listeners.set(type, fn); },
+      removeEventListener: (type) => { listeners.delete(type); },
+    };
+
+    const clientCodeRaw = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8');
+    let captured = null;
+    new Function('window', clientCodeRaw)({ ...globalThis.window, __ModuleLoader__: { load(def) { captured = def; } } });
+    const fakeReact = {
+      createElement: (type, props, ...children) => ({ type, props, children }),
+      Fragment: Symbol('Fragment'),
+      useState: (init) => [typeof init === 'function' ? init() : init, () => {}],
+      useEffect: (fn) => { const c = fn(); if (typeof c === 'function') cleanups.push(c); },
+      useCallback: (cb) => cb,
+      useRef: (val) => ({ current: val }),
+    };
+    const fakeReactDOM = { createPortal: (node) => node };
+    const plugin = captured.factory((id) => (id === 'react' ? fakeReact : fakeReactDOM));
+    let injectedProps = null;
+    plugin.apply({
+      effect: () => {},
+      layout: {
+        toggleSidebar: () => {
+          if (collapsed) { collapsed = false; expandCalls += 1; }
+          else { collapsed = true; }
+        },
+      },
+      slots: {
+        inject: (_slot, factory) => factory(),
+        register: (meta, Comp) => {
+          if (meta.id === 'dsh-au-mobile-shell') {
+            MobileDrawerShellComp = Comp;
+            injectedProps = meta.inject();
+          }
+          return () => {};
+        },
+      },
+    });
+    MobileDrawerShellComp(injectedProps);
+
+    const onTouchStart = listeners.get('touchstart');
+    const onTouchMove = listeners.get('touchmove');
+    const onTouchEnd = listeners.get('touchend');
+    const bodyTarget = new FakeEl();
+    let prevented = 0;
+
+    onTouchStart({ touches: [{ clientX: 16, clientY: 240 }], target: bodyTarget });
+    onTouchMove({
+      touches: [{ clientX: 116, clientY: 244 }],
+      cancelable: true,
+      preventDefault: () => { prevented += 1; },
+    });
+    assert.equal(prevented, 1, 'active horizontal drag calls preventDefault to block scroll fight');
+    assert.equal(rootAttrs.get('data-dsh-au-mobile-dragging'), 'true');
+    assert.equal(sidebarStyles.get('--dsh-au-mobile-drawer-tx'), '-180px');
+    assert.equal(maskStyles.get('--dsh-au-mobile-backdrop-opacity'), '0.357');
+
+    // 松手立刻同步进入平滑归位态（settling）且零帧停顿推至 0px，滑行期间不触发 React 重排；transitionend 后再提交状态并在下一帧清理
+    onTouchEnd();
+    assert.equal(rootAttrs.has('data-dsh-au-mobile-dragging'), false);
+    assert.equal(rootAttrs.get('data-dsh-au-mobile-settling'), 'true');
+    assert.equal(expandCalls, 0, 'host toggleSidebar waits until settle slide finishes so main thread stays silky');
+    assert.equal(sidebarStyles.get('--dsh-au-mobile-drawer-tx'), '0px');
+    assert.equal(maskStyles.get('--dsh-au-mobile-backdrop-opacity'), '1.000');
+    assert.ok(/^\d+ms$/.test(sidebarStyles.get('--dsh-au-mobile-settle-ms')));
+
+    sidebarListeners.get('transitionend')({ target: sidebarEl, propertyName: 'transform' });
+    assert.equal(expandCalls, 1);
+    assert.equal(rafQueue.length, 1);
+    rafQueue.shift().cb();
+    assert.equal(rootAttrs.has('data-dsh-au-mobile-settling'), false);
+    assert.equal(sidebarStyles.has('--dsh-au-mobile-drawer-tx'), false);
+    assert.equal(maskStyles.has('--dsh-au-mobile-backdrop-opacity'), false);
+  } finally {
+    for (const c of cleanups) { try { c(); } catch {} }
+    if (prevWindow === undefined) delete globalThis.window; else globalThis.window = prevWindow;
+    if (prevDocument === undefined) delete globalThis.document; else globalThis.document = prevDocument;
+    if (prevElement === undefined) delete globalThis.Element; else globalThis.Element = prevElement;
+    if (prevLocalStorage === undefined) delete globalThis.localStorage; else globalThis.localStorage = prevLocalStorage;
+  }
 });

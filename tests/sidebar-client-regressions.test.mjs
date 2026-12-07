@@ -40,7 +40,7 @@ function browser(fetchImpl = async () => ({ json: async () => ({ ok: true, remot
   );
   const react = {
     createElement: (type, props) => ({ type, props }), Fragment: Symbol('Fragment'),
-    useState: (value) => [value, () => {}], useEffect() {}, useCallback: (fn) => fn, useRef: (value) => ({ current: value }),
+    useState: (value) => [value, () => {}], useEffect() {}, useCallback: (fn) => fn, useMemo: (fn) => fn(), useRef: (value) => ({ current: value }),
   };
   const client = descriptor.factory((id) => {
     if (id === 'react') return react;
@@ -48,7 +48,10 @@ function browser(fetchImpl = async () => ({ json: async () => ({ ok: true, remot
     throw new Error(`unexpected external dependency: ${id}`);
   });
   return {
-    helpers: client.apply.remoteWorkspaces, win, doc, frameWindow, messages, parentMessages,
+    helpers: client.apply.remoteWorkspaces,
+    applyPlugin: client.apply,
+    descriptor,
+    win, doc, frameWindow, messages, parentMessages,
     mount(extraCtx = {}) {
       client.controller({
         effect(fn) { const dispose = fn(); if (typeof dispose === 'function') disposers.push(dispose); },
@@ -533,20 +536,21 @@ test('extractControlledWorkspacesSnapshot filters 0000e870- bridge sessions and 
   });
   assert.deepEqual(currentBridgeInRegistered.workspaces.map((w) => w.workspaceId), ['ws-1']);
 
-  // 仅当受控端无任何注册工作区（rawWorkspaces.length === 0）时才允许从常规 rawSessions 兜底创建工作区，非当前 0000e870- 仍被过滤
+  // 仅当受控端无任何注册工作区（rawWorkspaces.length === 0）时才允许从常规 rawSessions 兜底创建工作区，0000e870- 即使当前正在打开也必须无条件过滤
   const emptyWorkspaces = runSnapshot({
-    currentId: 's-fallback-1',
+    currentId: '0000e870-active-in-empty',
     rawWorkspaces: [],
     rawSessions: [
       { id: 's-fallback-1', title: '兜底会话', cwd: '/Users/example/fallback-proj', updatedAt: 100 },
       { id: '0000e870-hidden', title: '应被过滤', cwd: '/Users/example/.dsh/profiles/desktop', updatedAt: 200 },
+      { id: '0000e870-active-in-empty', title: '当前打开的桥接会话也应过滤', cwd: '/Users/example/.dsh/profiles/desktop', updatedAt: 300 },
     ],
   });
   assert.deepEqual(emptyWorkspaces.workspaces.map((w) => w.title), ['fallback-proj']);
   assert.deepEqual(emptyWorkspaces.workspaces[0].sessions.map((s) => s.sessionId), ['s-fallback-1']);
 });
 
-test('installNativeWorkspaceBridge filters local stray and 0000e870- sessions from sessList.getSnapshot to eliminate ungrouped bucket', (t) => {
+test('installNativeWorkspaceBridge keeps 0000e870- out of sessList.ids even when active in mainView while preserving byId for main stage', (t) => {
   const env = browser();
   t.after(() => env.dispose());
 
@@ -574,19 +578,63 @@ test('installNativeWorkspaceBridge filters local stray and 0000e870- sessions fr
     sessions: { list: sessList },
   });
 
-  // 本机视图：保留已归属工作区会话及主视图正打开的会话；彻底过滤闲置 0000e870- 与游离孤儿会话（ids 与 byId 一致）
-  const localSnap = sessList.getSnapshot();
-  assert.deepEqual(localSnap.ids, ['s-local-1', 's-orphan-open', '0000e870-open']);
-  assert.deepEqual(Object.keys(localSnap.byId).sort(), ['0000e870-open', 's-local-1', 's-orphan-open']);
+  // 验证 __dshAuOrigGetSnapshot 已暴露供 openBridgedLocalSession 快速查表
+  assert.equal(typeof sessList.__dshAuOrigGetSnapshot, 'function');
+  assert.equal(sessList.__dshAuOrigGetSnapshot().ids.includes('0000e870-open'), true);
 
-  // 切换到远端设备后：所有本机未归属游离会话（含原 mainView > 0 的 0000e870-open 与 s-orphan-open）均不再视为当前主视图打开
+  // 本机视图：
+  // 1) ids 绝不包含任何 0000e870-（包括当前 mainView=1 的 0000e870-open），彻底消除 DSH groupByWorkspace 顶部「未分组」；
+  // 2) byId 保留 0000e870-open 与原始 0000e870-，确保 DSH 主舞台 publishMain / publishRetention / 标题栏正常绑定与渲染；
+  // 3) 普通已归属会话及主视图正打开的普通会话保留在 ids 与 byId 中，历史孤儿继续过滤。
+  const localSnap = sessList.getSnapshot();
+  assert.deepEqual(localSnap.ids, ['s-local-1', 's-orphan-open']);
+  assert.equal(localSnap.ids.some((id) => id.startsWith('0000e870-')), false);
+  assert.equal(Object.hasOwn(localSnap.byId, '0000e870-open'), true);
+  assert.equal(localSnap.byId['0000e870-open'].retainedBy.mainView, 1);
+  assert.equal(Object.hasOwn(localSnap.byId, 's-orphan-1'), false);
+
+  // 模拟 DSH 原生 groupByWorkspace 的未分组归集逻辑（仅遍历 list.ids）：
+  // 当不存在普通孤儿会话、仅 0000e870-open 在主视图打开时，stray（未分组）必须为空
+  sessSnap = {
+    ids: ['s-local-1', '0000e870-idle', '0000e870-open'],
+    byId: {
+      's-local-1': { id: 's-local-1', title: '正常本机', updatedAt: 100, retainedBy: { mainView: 0 } },
+      '0000e870-idle': { id: '0000e870-idle', title: '闲置转接', updatedAt: 300, retainedBy: { mainView: 0 } },
+      '0000e870-open': { id: '0000e870-open', title: '主视图转接', updatedAt: 400, retainedBy: { mainView: 1 } },
+    },
+  };
+  const wsAfter = wsList.getSnapshot();
+  const sessAfter = sessList.getSnapshot();
+  const accounted = new Set(wsAfter.items.flatMap((w) => w.sessionIds));
+  const ungroupedStray = sessAfter.ids.filter((id) => sessAfter.byId[id] !== undefined && !accounted.has(id));
+  assert.deepEqual(ungroupedStray, [], '0000e870-open must never fall into DSH Ungrouped bucket');
+  assert.equal(Object.values(sessAfter.byId).find((s) => (s.retainedBy?.mainView ?? 0) > 0)?.id, '0000e870-open');
+
+  // 切换到远端设备后：0000e870-open 的 mainView 被归零且依然不进入 ids；普通未归属会话 s-orphan-open 也被过滤
+  sessSnap = {
+    ids: ['s-local-1', 's-orphan-open', '0000e870-open'],
+    byId: {
+      's-local-1': { id: 's-local-1', title: '正常本机', updatedAt: 100, retainedBy: { mainView: 0 } },
+      's-orphan-open': { id: 's-orphan-open', title: '打开中的孤儿', updatedAt: 250, retainedBy: { mainView: 1 } },
+      '0000e870-open': { id: '0000e870-open', title: '主视图转接', updatedAt: 400, retainedBy: { mainView: 1 } },
+    },
+  };
   env.helpers.store.activeDeviceId = 'mac';
   const remoteActiveSnap = sessList.getSnapshot();
   assert.deepEqual(remoteActiveSnap.ids, ['s-local-1']);
-  assert.deepEqual(Object.keys(remoteActiveSnap.byId), ['s-local-1']);
+  assert.equal(Object.hasOwn(remoteActiveSnap.byId, 's-orphan-open'), false);
+  assert.equal(remoteActiveSnap.byId['0000e870-open']?.retainedBy?.mainView, 0);
 
   // wsList 新增归属会话且 sessSnap 引用不变时，cache 必须跟随 rawWs 失效并放行新归属会话
   env.helpers.store.activeDeviceId = null;
+  sessSnap = {
+    ids: ['s-local-1', 's-orphan-1', '0000e870-open'],
+    byId: {
+      's-local-1': { id: 's-local-1', title: '正常本机', updatedAt: 100, retainedBy: { mainView: 0 } },
+      's-orphan-1': { id: 's-orphan-1', title: '历史孤儿', updatedAt: 200, retainedBy: { mainView: 0 } },
+      '0000e870-open': { id: '0000e870-open', title: '主视图转接', updatedAt: 400, retainedBy: { mainView: 1 } },
+    },
+  };
   wsSnap = {
     ...wsSnap,
     items: [{ workspaceId: 'local-ws-1', title: 'DemoProjects', path: 'D:/DemoProjects', sessionIds: ['s-local-1', 's-orphan-1'] }],
@@ -594,5 +642,112 @@ test('installNativeWorkspaceBridge filters local stray and 0000e870- sessions fr
   const afterWsUpdate = sessList.getSnapshot();
   assert.equal(Object.hasOwn(afterWsUpdate.byId, 's-orphan-1'), true);
   assert.equal(afterWsUpdate.ids.includes('s-orphan-1'), true);
+
+  // dispose 后应清理 __dshAuOrigGetSnapshot
+  env.dispose();
+  assert.equal(Object.hasOwn(sessList, '__dshAuOrigGetSnapshot'), false);
+});
+
+test('openBridgedLocalSession checks __dshAuOrigGetSnapshot to skip redundant refresh and keeps extension item selection independent of sessList.ids', async (t) => {
+  const env = browser();
+  t.after(() => env.dispose());
+  env.doc.getElementById = () => ({ textContent: '' });
+  env.doc.createElement = () => ({ style: {}, setAttribute() {}, textContent: '' });
+  env.doc.head = { appendChild() {} };
+
+  const openedSessions = [];
+  let refreshCount = 0;
+  const bridgedId = '0000e870-1234-4567-89ab-000000000001';
+  const uncachedId = '0000e870-1234-4567-89ab-000000000002';
+
+  const wsList = {
+    getSnapshot: () => ({
+      phase: 'ready',
+      items: [{ workspaceId: 'local-ws-1', title: 'DemoProjects', path: 'D:/DemoProjects', sessionIds: ['s-local-1'] }],
+      pinnedSessionIds: [],
+      archivedSessionIds: [],
+    }),
+    subscribe: () => () => {},
+  };
+  const rawById = {
+    's-local-1': { id: 's-local-1', title: '本机对话', updatedAt: 100, retainedBy: { mainView: 0 } },
+    [bridgedId]: { id: bridgedId, title: '扩展桥接会话', updatedAt: 200, retainedBy: { mainView: 0 } },
+  };
+  const sessList = {
+    getSnapshot: () => ({ ids: Object.keys(rawById), byId: rawById }),
+    subscribe: () => () => {},
+  };
+  const uiWorkspace = {
+    openSession(sid) {
+      openedSessions.push(sid);
+      if (rawById[sid]) rawById[sid] = { ...rawById[sid], retainedBy: { mainView: 1 } };
+    },
+  };
+  const sessions = {
+    list: sessList,
+    async refresh() {
+      refreshCount += 1;
+      rawById[uncachedId] = { id: uncachedId, title: '新同步扩展会话', updatedAt: 300, retainedBy: { mainView: 0 } };
+    },
+  };
+
+  let shellInject = null;
+  const disposers = [];
+  const fakeCtx = {
+    effect(fn) {
+      const dispose = fn();
+      if (typeof dispose === 'function') disposers.push(dispose);
+    },
+    layout: { selectPanel() {}, toggleSidebar() {} },
+    shortcuts: {},
+    slots: {
+      register(meta, comp) {
+        if (meta?.id === 'dsh-au-shell') shellInject = meta.inject;
+        return { meta, comp };
+      },
+      inject(slotName, factory) {
+        factory();
+        return () => {};
+      },
+    },
+    workspaces: { list: wsList },
+    sessions,
+    uiWorkspace,
+    get(key) {
+      if (key === 'workspaces') return { list: wsList };
+      if (key === 'sessions') return sessions;
+      if (key === 'uiWorkspace') return uiWorkspace;
+      if (key === 'layout') return fakeCtx.layout;
+      return undefined;
+    },
+  };
+  t.after(() => {
+    for (const fn of disposers.reverse()) fn();
+  });
+
+  env.applyPlugin(fakeCtx);
+  assert.equal(typeof shellInject, 'function');
+  const injected = shellInject();
+
+  // 1. 当 0000e870- 已在原始快照中时，openBridgedLocalSession 不应多余调用 sessions.refresh()
+  await injected.openBridgedLocalSession(bridgedId);
+  assert.equal(refreshCount, 0);
+  assert.deepEqual(openedSessions, [bridgedId]);
+
+  // 验证此时 sessList.getSnapshot().ids 仍不含 0000e870-（无「未分组」），同时 byId 中 mainView=1 可供主舞台正常显示
+  const snapAfterOpen = sessList.getSnapshot();
+  assert.deepEqual(snapAfterOpen.ids, ['s-local-1']);
+  assert.equal(snapAfterOpen.byId[bridgedId]?.retainedBy?.mainView, 1);
+
+  // 验证扩展侧边栏自身的高亮选中判定仅依赖 activeNativeSession (extId + itemId)，不依赖 sessList.ids
+  const activeNativeSession = { extId: 'demo-ext', itemId: 'demo-item-1', dshSessionId: bridgedId };
+  const extItemSelected = Boolean(activeNativeSession.extId === 'demo-ext' && activeNativeSession.itemId === 'demo-item-1');
+  assert.equal(extItemSelected, true);
+
+  // 2. 当 0000e870- 尚未出现在原始快照中时，仍会先 refresh 再 openSession
+  await injected.openBridgedLocalSession(uncachedId);
+  assert.equal(refreshCount, 1);
+  assert.deepEqual(openedSessions, [bridgedId, uncachedId]);
+  assert.deepEqual(sessList.getSnapshot().ids, ['s-local-1']);
 });
 

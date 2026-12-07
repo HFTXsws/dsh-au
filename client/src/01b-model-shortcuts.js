@@ -229,11 +229,11 @@
     function modelShortcutVendorTone(provider = '', model = '') {
       const p = String(provider || '').toLowerCase();
       const m = String(model || '').toLowerCase();
-      if (p.includes('kiro') || p.includes('claude') || p.includes('anthropic')
+      if (p.includes('claude') || p.includes('anthropic')
         || m.includes('claude') || m.includes('opus') || m.includes('sonnet') || m.includes('haiku')) {
         return 'anthropic';
       }
-      if (p.includes('antigravity') || p.includes('gemini') || p.includes('google')
+      if (p.includes('gemini') || p.includes('google')
         || m.includes('gemini') || m.includes('gemma')) {
         return 'google';
       }

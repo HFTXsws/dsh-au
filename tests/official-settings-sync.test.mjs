@@ -2,7 +2,7 @@ import './isolate-sync.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1025,7 +1025,7 @@ test('loadDshProfilesManifest：支持私有仓自定义方案名、任意模板
         },
         {
           id: 'office',
-          label: '公司专网',
+          label: '示例专网',
           file: 'templates/office-only.yaml',
           platforms: ['darwin'],
           selectable: true,
@@ -2758,6 +2758,102 @@ test('resolveSaveCloudSyncState：勾选一致项立即刷新双基线，新增�
   });
   assert.equal(firstEnableResult.conflict, false);
   assert.equal(firstEnableResult.lastSyncedHash, '');
+});
+
+test('pushLocalOfficialSettingsToRepo：dsh-au-preferences.json 与 model-shortcuts.json 内容未变时不重刷文件，变更时保留原 CRLF', (t) => {
+  const tempRoot = mkdtempSync(path.join(tmpdir(), 'dsh-au-prefs-no-churn-'));
+  const prevEnv = {
+    DSH_AU_SYNC_REPO: process.env.DSH_AU_SYNC_REPO,
+    DSH_AU_MACHINES_DIR: process.env.DSH_AU_MACHINES_DIR,
+    DSH_AU_MACHINE_ID: process.env.DSH_AU_MACHINE_ID,
+    DSH_AU_CONFIG_PATH: process.env.DSH_AU_CONFIG_PATH,
+    DSH_AU_MODEL_SHORTCUTS_PATH: process.env.DSH_AU_MODEL_SHORTCUTS_PATH,
+  };
+  t.after(() => {
+    for (const [k, v] of Object.entries(prevEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    rmSync(tempRoot, { recursive: true, force: true });
+  });
+
+  const repoRoot = path.join(tempRoot, 'repo');
+  const dshHome = path.join(tempRoot, 'dshHome');
+  const cloudDir = path.join(repoRoot, 'dsh-sync', 'cloud');
+  const machinesDir = path.join(repoRoot, 'dsh-sync', 'machines');
+  const cfgPath = path.join(dshHome, 'dsh-au.config.json');
+  const modelShortcutsPath = path.join(dshHome, 'model-shortcuts.json');
+  mkdirSync(cloudDir, { recursive: true });
+  mkdirSync(machinesDir, { recursive: true });
+  mkdirSync(dshHome, { recursive: true });
+  writeTestProfilesManifest(repoRoot);
+
+  process.env.DSH_AU_SYNC_REPO = repoRoot;
+  process.env.DSH_AU_MACHINES_DIR = machinesDir;
+  process.env.DSH_AU_MACHINE_ID = 'win-crlf-pc';
+  process.env.DSH_AU_CONFIG_PATH = cfgPath;
+  process.env.DSH_AU_MODEL_SHORTCUTS_PATH = modelShortcutsPath;
+
+  const initialModelShortcuts = {
+    schemaVersion: 1,
+    enabled: false,
+    binding: null,
+    slots: Array(9).fill(null),
+  };
+  writeFileSync(cfgPath, JSON.stringify({
+    features: { todo: true, fullAccessByDefault: false, blockGoalCreation: false },
+  }));
+  writeFileSync(modelShortcutsPath, JSON.stringify(initialModelShortcuts));
+
+  // 先生成一次云端基线文件，再改写为 Windows CRLF 检出形态并固定早期 mtime
+  pushLocalOfficialSettingsToRepo({
+    repoRoot,
+    dshHome,
+    selectedItems: [],
+    selectedPlugins: [],
+    selectedPreferences: ['modelShortcuts'],
+  });
+
+  const cloudPrefsPath = path.join(cloudDir, 'dsh-au-preferences.json');
+  const cloudShortcutsPath = path.join(cloudDir, 'model-shortcuts.json');
+  const crlfPrefs = readFileSync(cloudPrefsPath, 'utf8').replace(/\r?\n/g, '\r\n');
+  const crlfShortcuts = readFileSync(cloudShortcutsPath, 'utf8').replace(/\r?\n/g, '\r\n');
+  writeFileSync(cloudPrefsPath, crlfPrefs, 'utf8');
+  writeFileSync(cloudShortcutsPath, crlfShortcuts, 'utf8');
+  const oldTime = new Date(Date.now() - 60_000);
+  utimesSync(cloudPrefsPath, oldTime, oldTime);
+  utimesSync(cloudShortcutsPath, oldTime, oldTime);
+  const prefsMtimeBefore = statSync(cloudPrefsPath).mtimeMs;
+  const shortcutsMtimeBefore = statSync(cloudShortcutsPath).mtimeMs;
+
+  // 1. 内容完全一致时再次推送：不重刷磁盘、不破坏 CRLF、dshAuPrefsUpdated 为 false
+  const noChange = pushLocalOfficialSettingsToRepo({
+    repoRoot,
+    dshHome,
+    selectedItems: [],
+    selectedPlugins: [],
+    selectedPreferences: ['modelShortcuts'],
+  });
+  assert.equal(noChange.dshAuPrefsUpdated, false);
+  assert.equal(statSync(cloudPrefsPath).mtimeMs, prefsMtimeBefore);
+  assert.equal(statSync(cloudShortcutsPath).mtimeMs, shortcutsMtimeBefore);
+  assert.equal(readFileSync(cloudPrefsPath, 'utf8').includes('\r\n'), true);
+
+  // 2. 开关真实变化时再次推送：正常落盘更新且保留原有 CRLF 换行风格
+  writeFileSync(cfgPath, JSON.stringify({
+    features: { todo: false, fullAccessByDefault: false, blockGoalCreation: false },
+  }));
+  const changed = pushLocalOfficialSettingsToRepo({
+    repoRoot,
+    dshHome,
+    selectedItems: [],
+    selectedPlugins: [],
+    selectedPreferences: ['modelShortcuts'],
+  });
+  assert.equal(changed.dshAuPrefsUpdated, true);
+  const updatedRaw = readFileSync(cloudPrefsPath, 'utf8');
+  assert.equal(updatedRaw.includes('\r\n'), true);
+  assert.equal(JSON.parse(updatedRaw).todo, false);
 });
 
 

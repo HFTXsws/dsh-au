@@ -15,14 +15,18 @@
  *   node scripts/doctor.mjs --service <id> [--probe-lifecycle]
  *   node scripts/doctor.mjs --extensions
  *   node scripts/doctor.mjs --ext <id>
+ *   node scripts/doctor.mjs --config   （只检查 Git 弹窗动作、汇报卡片模板、统一命令菜单的声明文件）
  */
 
+import { existsSync, readFileSync } from 'node:fs';
 import process from 'node:process';
 import { runLocalServicesDoctor } from '../lib/service-doctor.js';
 import { runPrivateExtensionsDoctor } from '../lib/private-extensions.js';
+import { runConfigFilesDoctor } from '../lib/config-doctor.js';
+import { resolveConfigPath } from '../lib/config-store.js';
 
 function parseArgs(argv) {
-  const opts = { json: false, serviceId: '', probeLifecycle: false, hostname: '', extensionsOnly: false, extId: '' };
+  const opts = { json: false, serviceId: '', probeLifecycle: false, hostname: '', extensionsOnly: false, extId: '', configOnly: false };
   const value = (flag, raw) => {
     if (!raw || !raw.trim() || raw.startsWith('--')) throw new Error(`${flag} 缺少有效参数`);
     return raw.trim();
@@ -39,6 +43,7 @@ function parseArgs(argv) {
     else if (arg.startsWith('--service=')) setService(arg.slice('--service='.length));
     else if (arg === '--hostname') opts.hostname = value('--hostname', argv[++i]);
     else if (arg === '--extensions') opts.extensionsOnly = true;
+    else if (arg === '--config') opts.configOnly = true;
     else if (arg === '--ext') opts.extId = value('--ext', argv[++i]);
     else if (arg.startsWith('--ext=')) opts.extId = value('--ext=', argv[i].slice('--ext='.length));
     else throw new Error(`未知参数：${arg}`);
@@ -142,6 +147,31 @@ function printHumanReport(report) {
   );
 }
 
+/** 只读读取本机 dsh-au.config.json 原文（不走 loadConfig 归一化，避免把无效条目悄悄过滤掉）。 */
+function readLocalConfigRaw() {
+  try {
+    const filePath = resolveConfigPath();
+    return existsSync(filePath) ? JSON.parse(readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '')) : null;
+  } catch {
+    return null;
+  }
+}
+
+function printConfigReport(cfgReport) {
+  console.log('');
+  console.log('=== 声明配置文件 Doctor（Git 弹窗动作 / 汇报卡片模板 / 统一命令菜单）===');
+  if (cfgReport.entries.length === 0) {
+    console.log('[PASS] 未发现相关声明文件，对应功能保持出厂默认。');
+    return;
+  }
+  for (const entry of cfgReport.entries) {
+    const count = Number.isFinite(entry.count) ? ` · ${entry.count} 项` : '';
+    const where = entry.path ? ` · ${entry.path}` : '';
+    console.log(`${badge(entry.status === 'pass', entry.status === 'warn')} ${entry.label} · 层=${entry.layer}${count}${where}`);
+    for (const issue of entry.issues) console.log(`       [问题] ${issue}`);
+  }
+}
+
 function printExtensionsReport(extReport) {
   console.log('');
   console.log('=== 私人工作台扩展 Doctor ===');
@@ -188,7 +218,12 @@ function printExtensionsReport(extReport) {
 
 try {
   const opts = parseArgs(process.argv.slice(2));
-  if (opts.extensionsOnly) {
+  if (opts.configOnly) {
+    const cfgReport = runConfigFilesDoctor({ localConfig: readLocalConfigRaw() });
+    if (opts.json) console.log(JSON.stringify(cfgReport, null, 2));
+    else printConfigReport(cfgReport);
+    process.exitCode = cfgReport.ok ? 0 : 1;
+  } else if (opts.extensionsOnly) {
     const extReport = await runPrivateExtensionsDoctor({ extId: opts.extId || undefined });
     if (opts.json) console.log(JSON.stringify(extReport, null, 2));
     else printExtensionsReport(extReport);
@@ -200,12 +235,15 @@ try {
       probeLifecycle: opts.probeLifecycle,
     });
     const extReport = opts.serviceId ? null : await runPrivateExtensionsDoctor({});
-    const allOk = report.ok && (extReport ? extReport.ok : true);
+    // 指定单个服务时只看该服务；默认全量体检还要带上扩展与声明配置文件。
+    const cfgReport = opts.serviceId ? null : runConfigFilesDoctor({ localConfig: readLocalConfigRaw() });
+    const allOk = report.ok && (extReport ? extReport.ok : true) && (cfgReport ? cfgReport.ok : true);
     if (opts.json) {
-      console.log(JSON.stringify(extReport ? { ...report, privateExtensions: extReport, ok: allOk } : report, null, 2));
+      console.log(JSON.stringify(extReport ? { ...report, privateExtensions: extReport, configFiles: cfgReport, ok: allOk } : report, null, 2));
     } else {
       printHumanReport(report);
       if (extReport) printExtensionsReport(extReport);
+      if (cfgReport) printConfigReport(cfgReport);
     }
     process.exitCode = allOk ? 0 : 1;
   }
