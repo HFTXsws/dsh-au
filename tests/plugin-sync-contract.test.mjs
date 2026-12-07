@@ -261,3 +261,22 @@ test('retired cloud plugin in removedPlugins is uninstalled and cleaned idempote
   assert.equal(pkgAfterSecond.dsh.profile.bundles.includes(privatePkg), true);
   assert.match(read(profileDir, 'cordis.patch.yml'), /secret: mine/);
 });
+
+test('Doctor 跳过 dsh-au 与 local/local-repo 插件的版本不一致与未固定版本警告', (t) => {
+  const { root, profileDir } = fixture(t);
+  const dshAuDir = path.join(profileDir, 'node_modules', 'dsh-au');
+  mkdirSync(dshAuDir, { recursive: true });
+  writeFileSync(path.join(dshAuDir, 'package.json'), JSON.stringify({ name: 'dsh-au', version: '0.2.2-rc.5-3' }));
+  writeFileSync(path.join(profileDir, 'package.json'), JSON.stringify({
+    dependencies: { 'dsh-au': 'link:../repo' },
+    dsh: { profile: { bundles: ['dsh-au'] } },
+  }));
+  const dshAuPlugin = { id: 'dsh-au', package: 'dsh-au', source: 'local', version: '0.2.2-rc.5-2' };
+  const report = runPluginsDoctor({
+    dshHome: root,
+    repoRoot: root,
+    plugins: [dshAuPlugin],
+    runtimeOptions: { ancestorExecPaths: [], appRoots: [], pnpmCandidates: [], env: { PATH: '' }, homeDir: root },
+  });
+  assert.equal(report.warnings.some((w) => w.package === 'dsh-au' && (w.code === 'VERSION_MISMATCH' || w.code === 'VERSION_NOT_PINNED')), false);
+});

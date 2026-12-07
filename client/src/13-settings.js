@@ -1805,7 +1805,15 @@
                           type: 'button',
                           className: 'dsh-au-cs-mini-btn',
                           disabled: busy,
-                          onClick: () => { if (typeof onPushToRepo === 'function') void onPushToRepo(buildPayload()); },
+                          onClick: async () => {
+                            if (typeof onPushToRepo !== 'function') return;
+                            const res = await onPushToRepo(buildPayload());
+                            if (res && res.ok === false) {
+                              showToast(res.error || '用本机覆盖云端失败', true);
+                            } else {
+                              showToast(res?.message || '✓ 已将本机勾选配置覆盖到云端');
+                            }
+                          },
                         },
                         '全部用本机'
                       ),
@@ -1815,7 +1823,17 @@
                           type: 'button',
                           className: 'dsh-au-cs-mini-btn primary',
                           disabled: busy,
-                          onClick: () => { if (typeof onSaveAndSync === 'function') void onSaveAndSync(buildPayload()); },
+                          onClick: async () => {
+                            if (typeof onSaveAndSync !== 'function') return;
+                            const res = await onSaveAndSync(buildPayload());
+                            if (res && res.ok === false) {
+                              showToast(res.error || '用云端覆盖本机失败', true);
+                            } else if (res?.skipped) {
+                              showToast(res.message || '未执行覆盖（已跳过）', true);
+                            } else {
+                              showToast(res?.message || '✓ 已将云端勾选配置覆盖到本机');
+                            }
+                          },
                         },
                         '全部用云端'
                       )
@@ -2420,12 +2438,17 @@
             }
             void loadFeatures();
             if (typeof loadModelShortcuts === 'function') void loadModelShortcuts();
-            setMessage(res.message || '立即同步成功');
+            const msg = res.message || '立即同步成功';
+            setMessage(msg);
+            return { ok: true, skipped: Boolean(res.skipped), message: msg };
           } else {
-            setMessage(res?.error || '同步失败，请检查脚本输出');
+            const err = res?.error || '同步失败，请检查脚本输出';
+            setMessage(err);
+            return { ok: false, skipped: false, error: err };
           }
         } catch {
           setMessage('同步请求异常');
+          return { ok: false, skipped: false, error: '同步请求异常' };
         } finally {
           setBusy(false);
         }
@@ -2519,9 +2542,10 @@
           if (res?.ok && res.cloudSync) {
             applyCloudSyncResponse(res);
           }
-          await handleRunSync({ profile, selectedItems, selectedPlugins, syncPluginConfigs, selectedPreferences });
+          return await handleRunSync({ profile, selectedItems, selectedPlugins, syncPluginConfigs, selectedPreferences });
         } catch {
           setMessage('保存并同步异常');
+          return { ok: false, skipped: false, error: '保存并同步异常' };
         } finally {
           setBusy(false);
         }
@@ -2545,12 +2569,17 @@
           });
           if (res?.ok) {
             applyCloudSyncResponse(res);
-            setMessage(res.message || '已成功将当前设置推送到仓库');
+            const msg = res.message || '已成功将当前设置推送到仓库';
+            setMessage(msg);
+            return { ok: true, message: msg };
           } else {
-            setMessage(res?.error || '推送到仓库失败');
+            const err = res?.error || '推送到仓库失败';
+            setMessage(err);
+            return { ok: false, error: err };
           }
         } catch {
           setMessage('推送请求异常');
+          return { ok: false, error: '推送请求异常' };
         } finally {
           setBusy(false);
         }

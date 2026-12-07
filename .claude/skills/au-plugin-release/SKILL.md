@@ -104,7 +104,5 @@ Release 日志草稿要求（适配 `dshmarket` 宽屏 Markdown 渲染器）：
      ```powershell
      git checkout dev; git rebase main; git push --force-with-lease private dev
      ```
-2. **手动对齐云清单（防多机 `VERSION_MISMATCH`）**：`dsh-au` 作为 `local` / `local-repo` 软链插件，官方配置同步在启动时会自动跳过版号上云（避免其他机器未 `git pull` 时产生假不一致）。请在当前已更新到新版的机器上：
-   - 在 DSH 中打开「插件管理 → 同步到云」，将云清单中的 `dsh-au` 版本更新为 `<nextVersion>`。
-   - 在对应的同步仓库中提交并推送该变更，避免其他机器执行 Doctor 时触发 `VERSION_MISMATCH`。
+2. **无需对齐云清单版本号**：`dsh-au` 作为本地仓库软链插件，版本号随代码仓库直接更新，不写入同步仓云清单与快照 `plugin.json`，多机仅需拉取最新代码即可（无需再特意执行「同步到云」刷新版号）。
 

@@ -10,6 +10,7 @@ import {
   normalizePortableConfigPaths,
   readPluginBundles,
   resolvePluginBundleDir,
+  updatePluginBundleVersion,
   writePluginBundle,
 } from '../lib/plugin-bundles.js';
 import {
@@ -790,4 +791,65 @@ test('writePluginBundle rewrites and updates syncedAt/syncedFrom when version, e
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('dsh-au 与 local-repo 插件写入快照与云清单时不记录版本号，updatePluginBundleVersion 也跳过', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-au-no-ver-'));
+  const prevManifest = process.env.DSH_AU_CLOUD_MANIFEST_PATH;
+  const prevSyncRepo = process.env.DSH_AU_SYNC_REPO;
+  t.after(() => {
+    if (prevManifest === undefined) delete process.env.DSH_AU_CLOUD_MANIFEST_PATH;
+    else process.env.DSH_AU_CLOUD_MANIFEST_PATH = prevManifest;
+    if (prevSyncRepo === undefined) delete process.env.DSH_AU_SYNC_REPO;
+    else process.env.DSH_AU_SYNC_REPO = prevSyncRepo;
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const repoRoot = join(dir, 'repo');
+  const profileDir = join(dir, 'profiles', 'desktop');
+  const pkgDir = join(dir, 'src', 'dsh-au');
+  mkdirSync(join(profileDir, 'node_modules'), { recursive: true });
+  mkdirSync(join(repoRoot, 'dsh-sync', 'cloud'), { recursive: true });
+  mkdirSync(pkgDir, { recursive: true });
+  writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({ name: 'dsh-au', version: '0.2.2-rc.5-3', license: 'MIT' }));
+  writeFileSync(join(profileDir, 'package.json'), JSON.stringify({
+    dependencies: { 'dsh-au': '0.2.2-rc.5-3' },
+    dsh: { profile: { bundles: ['dsh-au'] } },
+  }));
+  symlinkSync(pkgDir, join(profileDir, 'node_modules', 'dsh-au'), process.platform === 'win32' ? 'junction' : 'dir');
+
+  const manifestPath = join(repoRoot, 'dsh-sync', 'cloud', 'manifest.cloud.json');
+  writeFileSync(manifestPath, JSON.stringify({ schemaVersion: 1, services: {}, devices: [], plugins: {} }));
+  process.env.DSH_AU_SYNC_REPO = repoRoot;
+  process.env.DSH_AU_CLOUD_MANIFEST_PATH = manifestPath;
+
+  const saved = writePluginBundle({
+    repoRoot,
+    profileDir,
+    plugin: { package: 'dsh-au', name: 'dsh-au', version: '0.2.2-rc.5-3', enabled: true, source: 'local' },
+    configText: '- id: dsh-au\n  disabled: false\n',
+    patchId: 'dsh-au',
+  });
+  assert.equal(saved.manifest.source.type, 'local-repo');
+  assert.equal(Object.hasOwn(saved.manifest, 'version'), false);
+  assert.equal(Object.hasOwn(saved.manifest, 'requestedSpec'), false);
+  assert.equal(Object.hasOwn(saved.manifest, 'versionVerified'), false);
+  assert.equal(Object.hasOwn(saved.manifest.source, 'ref'), false);
+  assert.match(readFileSync(join(saved.dir, 'README.md'), 'utf8'), /随本地代码仓库更新/);
+
+  const bumped = updatePluginBundleVersion({ repoRoot, packageName: 'dsh-au', version: '0.9.9' });
+  assert.equal(bumped.updated, false);
+  assert.equal(Object.hasOwn(bumped.manifest, 'version'), false);
+
+  upsertCloudPlugin({
+    id: 'dsh-au',
+    package: 'dsh-au',
+    name: 'dsh-au',
+    source: 'local',
+    version: '0.2.2-rc.5-3',
+    snapshotDir: saved.dir,
+  }, 'dsh-au');
+  const cloud = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  assert.equal(cloud.plugins['dsh-au'].source, 'local');
+  assert.equal(Object.hasOwn(cloud.plugins['dsh-au'], 'version'), false);
 });

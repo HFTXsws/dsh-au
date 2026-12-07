@@ -2856,6 +2856,72 @@ test('pushLocalOfficialSettingsToRepo：dsh-au-preferences.json 与 model-shortc
   assert.equal(JSON.parse(updatedRaw).todo, false);
 });
 
+test('dsh-acp-adapter：未启用 ACP 且双端同为 disabled:true 时不制造假差异，文案明确停用态，且局部用云端可删除旧块', (t) => {
+  const tempRoot = mkdtempSync(path.join(tmpdir(), 'dsh-acp-sync-fix-'));
+  const prevManifest = process.env.DSH_AU_CLOUD_MANIFEST_PATH;
+  t.after(() => {
+    if (prevManifest === undefined) delete process.env.DSH_AU_CLOUD_MANIFEST_PATH;
+    else process.env.DSH_AU_CLOUD_MANIFEST_PATH = prevManifest;
+    rmSync(tempRoot, { recursive: true, force: true });
+  });
+
+  const repoRoot = path.join(tempRoot, 'repo');
+  const dshHome = path.join(tempRoot, 'dshHome');
+  const profileDir = path.join(dshHome, 'profiles', 'desktop');
+  mkdirSync(path.join(repoRoot, 'custom'), { recursive: true });
+  mkdirSync(profileDir, { recursive: true });
+
+  const cloudManifestPath = path.join(tempRoot, 'manifest.cloud.json');
+  process.env.DSH_AU_CLOUD_MANIFEST_PATH = cloudManifestPath;
+  writeFileSync(cloudManifestPath, JSON.stringify({
+    schemaVersion: 1,
+    plugins: { 'zaimokuza-dsh-acp-adapter': { package: '@zaimokuza/dsh-acp-adapter' } },
+  }));
+  // 本机在 dependencies 安装了 ACP 插件但未列入 bundles（处于停用状态）
+  writeFileSync(path.join(profileDir, 'package.json'), JSON.stringify({
+    dependencies: { '@zaimokuza/dsh-acp-adapter': '0.2.2-rc.5.3' },
+    dsh: { profile: { bundles: [] } },
+  }));
+  const disabledBlock = '- id: dsh-acp-adapter\n  name: "@zaimokuza/dsh-acp-adapter"\n  disabled: true\n';
+  writeFileSync(path.join(repoRoot, 'custom', 'patch.yml'), disabledBlock);
+  writeFileSync(path.join(profileDir, 'cordis.patch.yml'), disabledBlock);
+  writeTestProfilesManifest(repoRoot, {
+    defaultProfile: 'general',
+    profiles: [{
+      id: 'general',
+      label: '通用',
+      file: 'custom/patch.yml',
+      selectable: true,
+      acpFallback: { removeBlocks: ['dsh-acp-adapter'], defaultModel: { provider: 'kiro', model: 'k1' } },
+    }],
+  });
+
+  // 1. 双端都是停用占位块时，不得因 acpFallback 删掉云端块而造出假不一致
+  const items1 = Object.fromEntries(buildOfficialSyncItems({ repoRoot, dshHome, profile: 'general' }).map((i) => [i.id, i]));
+  assert.equal(items1['dsh-acp-adapter'].inSync, true);
+
+  // 2. 真实差异（如本机启用 ACP 且为 disabled:true，云端为未设置）时，文案不得反转显示为「开启 (true)」
+  writeFileSync(path.join(profileDir, 'package.json'), JSON.stringify({
+    dependencies: { '@zaimokuza/dsh-acp-adapter': '0.2.2-rc.5.3' },
+    dsh: { profile: { bundles: ['@zaimokuza/dsh-acp-adapter'] } },
+  }));
+  writeFileSync(path.join(repoRoot, 'custom', 'patch.yml'), '- id: ui-theme\n  config:\n    fontSize: 14\n');
+  const items2 = Object.fromEntries(buildOfficialSyncItems({ repoRoot, dshHome, profile: 'general' }).map((i) => [i.id, i]));
+  assert.equal(items2['dsh-acp-adapter'].inSync, false);
+  const disabledField = items2['dsh-acp-adapter'].fields.find((f) => f.key === 'dsh-acp-adapter.disabled');
+  assert.equal(disabledField.local, '已停用（disabled: true）');
+  assert.equal(disabledField.cloud, null);
+
+  // 3. 局部仅选 dsh-acp-adapter 执行用云端覆盖时，若云端无此块，应同步移除本机旧块
+  const merged = applySelectedOfficialPatchBlocks({
+    currentPatchText: `${disabledBlock}- id: ui-theme\n  config:\n    fontSize: 14\n`,
+    renderedProfilePatch: '- id: ui-theme\n  config:\n    fontSize: 14\n',
+    selectedItems: ['dsh-acp-adapter'],
+  });
+  assert.doesNotMatch(merged, /dsh-acp-adapter/);
+  assert.match(merged, /ui-theme/);
+});
+
 
 
 
