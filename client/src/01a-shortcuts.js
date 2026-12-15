@@ -30,7 +30,7 @@
       { id: 'gitStatus.open', label: '打开 Git 工作区状态', defaults: platformShortcut(keyBinding('Digit3', { ctrl: true }), keyBinding('Digit3', { alt: true })), forward: true },
       { id: 'menu.open', label: '打开统一菜单', defaults: platformShortcut(keyBinding('Digit9', { ctrl: true }), keyBinding('Digit9', { alt: true })), forward: true },
       { id: 'services.open', label: '打开后台服务', defaults: platformShortcut(keyBinding('Digit0', { ctrl: true }), keyBinding('Digit0', { alt: true })), forward: true },
-      { id: 'todo.toggle', label: '展开 / 收起待办面板', defaults: keyBinding('Backslash', { shift: true }), forward: true },
+      { id: 'todo.toggle', label: '展开 / 收起侧栏最近分组', defaults: keyBinding('Backslash', { shift: true }), forward: true },
       { id: 'todo.cycle', label: '轮流跳转待处理对话', defaults: platformShortcut(keyBinding('Delete', { meta: true }), keyBinding('Delete', { ctrl: true })), forward: true },
       { id: 'device.refresh', label: '刷新远程DSH', defaults: keyBinding('F5'), forward: true },
       { id: 'dsh.reload', label: '重新加载 DSH 页面', defaults: keyBinding('F5', { ctrl: true }), forward: true },

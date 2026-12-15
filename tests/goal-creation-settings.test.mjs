@@ -265,7 +265,7 @@ test('an unavailable host explains its saved restriction on reload and still all
   assert.equal(switchOf(tree).props.disabled, false, 'Capability failure must not lock the user out of turning the policy off');
   assert.ok(textOf(section(tree, '目标创建限制')).includes(host.goalCreationError));
   assert.equal(textOf(section(tree, '目标创建限制')).includes('对后续工具执行立即生效'), false);
-  for (const heading of ['待办面板', '默认权限模式']) {
+  for (const heading of ['侧栏最近分组', '默认权限模式']) {
     assert.equal(switchOf(tree, heading).props.disabled, false);
     assert.equal(textOf(section(tree, heading)).includes('tools.guard'), false);
   }
@@ -284,7 +284,7 @@ test('an unavailable host explains its saved restriction on reload and still all
 });
 
 test('saving another host setting with a partial receipt does not drop the goal restriction', async (t) => {
-  for (const heading of ['待办面板', '默认权限模式']) {
+  for (const heading of ['侧栏最近分组', '默认权限模式']) {
     await t.test(heading, async () => {
       const host = makeHost({ blockGoalCreation: true });
       host.save = () => response({ ok: true, features: { todo: false, fullAccessByDefault: true } });

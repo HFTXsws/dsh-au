@@ -206,6 +206,125 @@
       };
     }
 
+    function resolveSessionInput(ctx, slotSessionId) {
+      try {
+        let sessionId = typeof slotSessionId === 'string' ? slotSessionId.trim() : '';
+        if (!sessionId) {
+          sessionId = String(readNativeSelectedSessionId(ctx) || '').trim();
+        }
+        if (!sessionId) return null;
+        const sessions = safeCtxService(ctx, 'sessions');
+        if (!sessions || typeof sessions.scope !== 'function') return null;
+        const scoped = sessions.scope(sessionId);
+        if (!scoped || typeof scoped.get !== 'function') return null;
+        const conversation = scoped.get('conversation');
+        const inputSvc = safeProp(conversation, 'input');
+        if (inputSvc && typeof inputSvc.for === 'function') {
+          return inputSvc.for(scoped) || null;
+        }
+        return inputSvc || null;
+      } catch {
+        return null;
+      }
+    }
+
+    function readSessionInputDraft(input) {
+      try {
+        const snap = typeof input?.state?.getSnapshot === 'function' ? input.state.getSnapshot() : null;
+        if (typeof snap?.draft === 'string') return snap.draft;
+      } catch {}
+      try {
+        if (typeof input?.projection?.detectText === 'string') return input.projection.detectText;
+      } catch {}
+      return '';
+    }
+
+    function createInsertOptionHandler(ctx, slotSessionId) {
+      return (rawToken, propInputActions) => {
+        const token = String(rawToken || '').trim();
+        if (!token) return { ok: false, mode: 'empty', text: '' };
+        const input = resolveSessionInput(ctx, slotSessionId);
+        const draft = readSessionInputDraft(input);
+
+        // 优先级 1：组件通过 fence slot 收到的标准 props.inputActions
+        if (
+          propInputActions
+          && typeof propInputActions.captureInsertion === 'function'
+          && typeof propInputActions.insertText === 'function'
+        ) {
+          try {
+            const span = propInputActions.captureInsertion();
+            const payload = plainReportClient.formatOptionInsertPayload(token, draft, span);
+            const applied = propInputActions.insertText(payload, span);
+            if (applied !== false) {
+              try { input?.focus?.(); } catch {}
+              return { ok: true, mode: 'inserted', text: token, payload };
+            }
+          } catch {}
+        }
+
+        // 优先级 2：通过 SessionInput 增量 insertText 或 paste（严禁调用 setDraft）
+        if (input) {
+          const actions = safeProp(input, 'actions');
+          const capture = typeof actions?.captureInsertion === 'function'
+            ? () => actions.captureInsertion()
+            : (typeof input.captureInsertion === 'function' ? () => input.captureInsertion() : null);
+          const insertFn = typeof input.insertText === 'function'
+            ? (payload, span) => input.insertText(payload, span)
+            : (typeof actions?.insertText === 'function' ? (payload, span) => actions.insertText(payload, span) : null);
+
+          if (capture && insertFn) {
+            try {
+              const span = capture();
+              const payload = plainReportClient.formatOptionInsertPayload(token, draft, span);
+              const applied = insertFn(payload, span);
+              if (applied !== false) {
+                try { input?.focus?.(); } catch {}
+                return { ok: true, mode: 'inserted', text: token, payload };
+              }
+            } catch {}
+          }
+
+          if (typeof input.paste === 'function') {
+            try {
+              const payload = plainReportClient.formatOptionInsertPayload(token, draft);
+              input.paste(payload);
+              try { input?.focus?.(); } catch {}
+              return { ok: true, mode: 'pasted', text: token, payload };
+            } catch {}
+          }
+        }
+
+        // 优先级 3：交由组件侧兜底复制到剪贴板并提示
+        return { ok: false, mode: 'unavailable', text: token };
+      };
+    }
+
+    function createSubmitComposerHandler(ctx, slotSessionId) {
+      return (propInputActions) => {
+        const input = resolveSessionInput(ctx, slotSessionId);
+        const draft = readSessionInputDraft(input);
+        if (input && !String(draft || '').trim()) {
+          return { ok: false, mode: 'empty-draft' };
+        }
+        // 优先级 1：组件通过 fence slot 收到的标准 props.inputActions.submit
+        if (propInputActions && typeof propInputActions.submit === 'function') {
+          try {
+            propInputActions.submit();
+            return { ok: true, mode: 'submitted' };
+          } catch {}
+        }
+        // 优先级 2：通过 SessionInput.submit 触发标准提交
+        if (input && typeof input.submit === 'function') {
+          try {
+            input.submit('queue', 'click');
+            return { ok: true, mode: 'submitted' };
+          } catch {}
+        }
+        return { ok: false, mode: 'unavailable' };
+      };
+    }
+
     function registerPlainReportFences(ctx) {
       ctx.effect(() => plainReportClient.ensureStyles(), 'dsh-au: plain report styles');
       ctx.slots.inject('conversation.chat.markdown.fence', () => ctx.slots.register(
@@ -213,7 +332,10 @@
           name: 'conversation.chat.markdown.fence',
           key: 'au-report',
           id: 'dsh-au/fence/au-report',
-          inject: (sessionId) => ({ openFile: createOpenFileHandler(ctx, sessionId) }),
+          inject: (sessionId) => ({
+            openFile: createOpenFileHandler(ctx, sessionId),
+            insertOptionText: createInsertOptionHandler(ctx, sessionId),
+          }),
         },
         plainReportClient.FenceLayer
       ));
@@ -225,6 +347,28 @@
           inject: (sessionId) => ({ openFile: createOpenFileHandler(ctx, sessionId) }),
         },
         plainReportClient.StepsFenceLayer
+      ));
+      ctx.slots.inject('conversation.chat.markdown.fence', () => ctx.slots.register(
+        {
+          name: 'conversation.chat.markdown.fence',
+          key: 'au-step',
+          id: 'dsh-au/fence/au-step',
+          inject: (sessionId) => ({ openFile: createOpenFileHandler(ctx, sessionId) }),
+        },
+        plainReportClient.StepNoteFenceLayer
+      ));
+      ctx.slots.inject('conversation.chat.markdown.fence', () => ctx.slots.register(
+        {
+          name: 'conversation.chat.markdown.fence',
+          key: 'au-options',
+          id: 'dsh-au/fence/au-options',
+          inject: (sessionId) => ({
+            openFile: createOpenFileHandler(ctx, sessionId),
+            insertOptionText: createInsertOptionHandler(ctx, sessionId),
+            submitComposer: createSubmitComposerHandler(ctx, sessionId),
+          }),
+        },
+        plainReportClient.OptionsFenceLayer
       ));
     }
 
@@ -454,6 +598,26 @@
           ? sessList.__dshAuOrigGetSnapshot()
           : sessList?.getSnapshot?.()) || {};
       };
+      const readLocalSessionModel = async () => {
+        try {
+          const sid = readNativeSelectedSessionId(ctx);
+          if (!sid) return null;
+          const uiWs = safeCtxService(ctx, 'uiWorkspace');
+          const dirs = safeCtxService(ctx, 'modelDirectories') || safeProp(uiWs, 'modelDirectories');
+          const dir = typeof dirs?.directoryFor === 'function' ? dirs.directoryFor(sid) : null;
+          const snap = typeof dir?.load === 'function' ? await dir.load() : null;
+          const cur = snap?.current || null;
+          if (cur && (cur.provider || cur.providerId) && (cur.model || cur.modelId)) {
+            const effort = cur.reasoningEffort || cur.reasoning?.effort || cur.reasoning?.default || '';
+            return {
+              provider: String(cur.provider || cur.providerId).trim(),
+              model: String(cur.model || cur.modelId).trim(),
+              ...(effort ? { reasoningEffort: String(effort).trim() } : {}),
+            };
+          }
+        } catch {}
+        return null;
+      };
       ctx.slots.inject('shell.overlay', () =>
         ctx.slots.register(
           {
@@ -517,26 +681,7 @@
                 } catch {}
                 return '';
               },
-              readLocalSessionModel: async () => {
-                try {
-                  const sid = readNativeSelectedSessionId(ctx);
-                  if (!sid) return null;
-                  const uiWs = safeCtxService(ctx, 'uiWorkspace');
-                  const dirs = safeCtxService(ctx, 'modelDirectories') || safeProp(uiWs, 'modelDirectories');
-                  const dir = typeof dirs?.directoryFor === 'function' ? dirs.directoryFor(sid) : null;
-                  const snap = typeof dir?.load === 'function' ? await dir.load() : null;
-                  const cur = snap?.current || null;
-                  if (cur && (cur.provider || cur.providerId) && (cur.model || cur.modelId)) {
-                    const effort = cur.reasoningEffort || cur.reasoning?.effort || cur.reasoning?.default || '';
-                    return {
-                      provider: String(cur.provider || cur.providerId).trim(),
-                      model: String(cur.model || cur.modelId).trim(),
-                      ...(effort ? { reasoningEffort: String(effort).trim() } : {}),
-                    };
-                  }
-                } catch {}
-                return null;
-              },
+              readLocalSessionModel,
             }),
           },
           sessionHandoffClient.Overlay
@@ -556,7 +701,7 @@
                 workspace.openSession(sessionId);
                 return true;
               },
-              openBridgedLocalSession: async (sessionId) => {
+              openBridgedLocalSession: async (sessionId, opts = {}) => {
                 const workspace = ctx.get?.('uiWorkspace') || ctx.uiWorkspace;
                 if (typeof workspace?.openSession !== 'function') {
                   throw new Error('uiWorkspace.openSession 未就绪');
@@ -566,13 +711,14 @@
                   ? sessions.list.__dshAuOrigGetSnapshot()
                   : sessions?.list?.getSnapshot?.();
                 const known = Boolean(origSnap?.byId?.[sessionId] || sessions?.list?.getSnapshot?.()?.byId?.[sessionId]);
-                if (!known && typeof sessions?.refresh === 'function') {
+                if ((!known || opts?.forceRefresh) && typeof sessions?.refresh === 'function') {
                   await sessions.refresh();
                 }
                 workspace.openSession(sessionId);
                 return true;
               },
               readLocalSessionId: () => readNativeSelectedSessionId(ctx),
+              readLocalSessionModel,
               // layout 仅公开 toggle 动作；以宿主稳定 data 属性避免将已折叠的栏误打开。
               collapseSidebar: () => {
                 if (!document.querySelector('[data-sidebar-collapsed]')) ctx.layout.toggleSidebar();

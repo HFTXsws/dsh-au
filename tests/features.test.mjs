@@ -118,7 +118,7 @@ test('设置源码提供四个功能开关，目标创建限制与完全权限�
   assert.match(client, /callApi\('saveFeatures', \{ plainReportCard: Boolean\(next\) \}\)/);
   assert.match(client, /callApi\('saveFeatures', \{ sidebarExtensions: \{ \[extId\]: Boolean\(next\) \} \}\)/);
   assert.match(client, /h\(SidebarExtensionsFeatureGroup\)/);
-  assert.match(client, /title: '启用待办面板'/);
+  assert.match(client, /title: '启用侧栏「最近」置顶分组'/);
   assert.match(client, /title: '在侧边栏显示 DSH AU'/);
   assert.match(client, /title: '结构化汇报与步骤卡片（实验）'/);
   assert.match(client, /title: '新开对话默认完全权限'/);

@@ -1591,6 +1591,7 @@
         if (activeAttr !== 'true') return false;
         if (!target.closest('[class*="_sidebarCol"], [class*="_regionArea"], [class*="_settingsArea"], [data-sidebar-header-controls], aside[data-slot="sidebar"]')) return false;
         if (target.closest(`[${MOUNT_ATTR}="1"]`)) return false;
+        if (target.closest('[data-dsh-au-recent-group="1"]')) return false;
         if (target.closest('[data-dsh-au-ext-sidebar="1"]')) return false;
         if (target.closest(`[data-row-key^="workspace:${NATIVE_REMOTE_WS_PREFIX}"]`)) return false;
         if (target.closest(`[data-row-key^="workspace:${NATIVE_EXT_WS_PREFIX}"]`)) return false;
@@ -2682,6 +2683,13 @@
        */
       function scrollSidebarToSession(sessionId, options = {}, doc = typeof document !== 'undefined' ? document : null) {
         if (!sessionId) return;
+        // 若目标对话位于顶部「最近」分组中，优先滚动到顶部「最近」并选中，不再滚到底部或撑开折叠工作区
+        if (options?.preferBottomTree !== true && typeof todoClient !== 'undefined' && typeof todoClient?.helpers?.revealSessionInRecentGroup === 'function') {
+          const targetDeviceId = options?.deviceId || (options?.isLocal ? 'local' : '');
+          if (todoClient.helpers.revealSessionInRecentGroup(sessionId, { deviceId: targetDeviceId, expand: options?.expand !== false, doc })) {
+            return;
+          }
+        }
         // 仅用户主动点击/跳转时默认展开对应分组与工作区；被动轮询/切设备同步传 expand: false，严格尊重用户折叠
         const shouldExpand = options?.expand !== false;
         const ensureExpanded = () => {
@@ -2755,7 +2763,7 @@
        * 更新 store 选中映射、推进 latestNavigationByDevice 导航序号并下发 open-remote-session，
        * 同时不重复发送 HTTP confirmSession（由 Todo 自身负责），避免单测或实机产生双倍确认请求。
        */
-      function syncExternalRemoteSelection(card, doc = typeof document !== 'undefined' ? document : null) {
+      function syncExternalRemoteSelection(card, doc = typeof document !== 'undefined' ? document : null, options = {}) {
         if (!card?.sessionId || !card?.deviceId) return;
         rebuildNativeRemoteRegistry();
         const entry = store.nativeSessionById?.get(card.sessionId);
@@ -2786,6 +2794,9 @@
           doc,
         });
         const commandId = nextRemoteCommandId();
+        const draftExtra = (typeof options?.draftText === 'string' && options.draftText)
+          ? { draftText: options.draftText }
+          : {};
         sendOrQueueRemoteCommand(resolvedDevId, [
           {
             source: 'dsh-au',
@@ -2793,16 +2804,20 @@
             commandId,
             deviceId: resolvedDevId,
             sessionId: card.sessionId,
+            ...draftExtra,
           },
           {
             source: 'dsh-au-todo',
             type: 'dsh-au-todo:select-session',
             deviceId: resolvedDevId,
             sessionId: card.sessionId,
+            ...draftExtra,
           },
         ], doc);
         notifyStoreListeners();
-        scrollSidebarToSession(card.sessionId, { isLocal: false, deviceId: resolvedDevId }, doc);
+        if (!options?.skipScroll) {
+          scrollSidebarToSession(card.sessionId, { isLocal: false, deviceId: resolvedDevId }, doc);
+        }
       }
 
       /** 将远端会话/工作区操作（置顶、归档、重命名等）同步穿透到远端受控 iframe 与服务端 RPC。 */
@@ -3017,6 +3032,116 @@
 
         // 4. 在原生工作区树中按设备（本机 / 各远端电脑）渲染二级分组标题并缩进子工作区
         decorateSidebarDeviceGroups(doc);
+
+        // 5. 为本机与远端原生会话行注入一键「固定到最近」按钮（排除私人扩展会话）
+        decorateSessionRecentPinButtons(doc);
+      }
+
+      /** 为原生本机/远端 DSH 会话行注入紧凑「固定到最近」按钮，支持点击一键固定/取消固定而不误触切换会话。 */
+      function decorateSessionRecentPinButtons(doc = typeof document !== 'undefined' ? document : null) {
+        if (!doc?.querySelectorAll) return;
+        const todoEnabled = typeof featuresStore !== 'undefined' && featuresStore?.snapshot?.loaded && featuresStore?.snapshot?.todo === true;
+        const helpers = typeof todoClient !== 'undefined' ? todoClient?.helpers : null;
+        if (!todoEnabled || typeof helpers?.togglePinSessionToRecent !== 'function') {
+          for (const stale of Array.from(doc.querySelectorAll('.dsh-au-recent-pin-btn') || [])) {
+            stale.remove?.();
+          }
+          return;
+        }
+        const pinSvg = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>';
+        const uiWorkspace = safeReadCtxService(store.hostCtx, 'uiWorkspace');
+        const sessionsSvc = safeReadCtxService(store.hostCtx, 'sessions') || uiWorkspace?.sessions;
+        const workspacesSvc = safeReadCtxService(store.hostCtx, 'workspaces') || uiWorkspace?.workspaces;
+        const rawSessionsById = sessionsSvc?.list?.getSnapshot?.()?.byId || {};
+        const rawWorkspaces = workspacesSvc?.list?.getSnapshot?.()?.items || [];
+        const localWsTitleBySid = new Map();
+        for (const ws of Array.isArray(rawWorkspaces) ? rawWorkspaces : []) {
+          if (!ws || isNativeRemoteWorkspaceId(ws.workspaceId) || isNativeExtWorkspaceId(ws.workspaceId)) continue;
+          const wsTitle = normalizeWorkspaceTitle(ws.title, ws.path || '');
+          for (const sid of Array.isArray(ws.sessionIds) ? ws.sessionIds : []) {
+            if (sid && !localWsTitleBySid.has(sid)) localWsTitleBySid.set(sid, wsTitle);
+          }
+        }
+        const sessRows = doc.querySelectorAll('[data-row-key^="session:"]');
+        for (const rowEl of sessRows) {
+          const rowKey = rowEl?.getAttribute?.('data-row-key') || '';
+          const sid = rowKey.startsWith('session:') ? rowKey.slice('session:'.length) : '';
+          const existing = rowEl.querySelector?.('.dsh-au-recent-pin-btn');
+          // 排除私人扩展会话及桥接虚拟会话
+          if (!sid || isNativeExtSessionId(sid) || store.nativeExtSessionById.has(sid) || /^0000e870-/i.test(sid)) {
+            existing?.remove?.();
+            continue;
+          }
+          const remoteEntry = store.nativeSessionById.get(sid);
+          const isLocal = !remoteEntry;
+          const deviceId = isLocal ? (store.localDeviceId || 'local') : (remoteEntry.ws?.deviceId || '');
+          if (!deviceId) {
+            existing?.remove?.();
+            continue;
+          }
+          const pinned = Boolean(helpers.isSessionPinnedToRecent?.(deviceId, sid));
+          let btn = existing;
+          if (!btn && typeof doc.createElement === 'function') {
+            btn = doc.createElement('button');
+            btn.type = 'button';
+            btn.className = 'dsh-au-recent-pin-btn';
+            btn.innerHTML = pinSvg;
+            const stopOnly = (ev) => { ev.stopPropagation(); };
+            btn.addEventListener('pointerdown', stopOnly);
+            btn.addEventListener('mousedown', stopOnly);
+            btn.addEventListener('click', (ev) => {
+              ev.preventDefault();
+              ev.stopPropagation();
+              const curSid = btn.getAttribute('data-session-id') || '';
+              const curDevId = btn.getAttribute('data-device-id') || 'local';
+              const curIsLocal = btn.getAttribute('data-is-local') === 'true';
+              const rEntry = !curIsLocal ? store.nativeSessionById.get(curSid) : null;
+              const lRow = curIsLocal ? (sessionsSvc?.list?.getSnapshot?.()?.byId?.[curSid] || null) : null;
+              const lVals = lRow?.projections?.values || {};
+              const rowTitleEl = rowEl.querySelector?.('[class*="_sessionTitle"], [class*="_title"]');
+              const metaTitle = rEntry?.session?.title
+                || (typeof lVals.title === 'string' && lVals.title.trim())
+                || (typeof lRow?.title === 'string' && lRow.title.trim())
+                || rowTitleEl?.textContent?.trim()
+                || '未命名对话';
+              const metaWorkspace = rEntry
+                ? (rEntry.session?.workspace || rEntry.ws?.title || '')
+                : (localWsTitleBySid.get(curSid) || workspaceLeafFromPath(lRow?.cwd || lVals.workingDirectory || '') || '默认工作区');
+              const metaDeviceName = rEntry
+                ? (rEntry.ws?.deviceName || curDevId)
+                : (window.__dshAuLastStateSnap?.self?.hostname || '本机');
+              const metaUpdatedAt = Number(rEntry?.session?.updatedAt || lVals.sessionListMetadata?.lastPromptAt || lRow?.updatedAt || Date.now());
+              const metaStatus = rEntry?.session?.status || 'idle';
+              void todoClient?.helpers?.togglePinSessionToRecent?.({
+                deviceId: curDevId,
+                deviceName: metaDeviceName,
+                sessionId: curSid,
+                title: metaTitle,
+                workspace: metaWorkspace,
+                updatedAt: metaUpdatedAt,
+                isLocal: curIsLocal,
+                status: metaStatus,
+              });
+            });
+            const actionsSlot = rowEl.querySelector?.('[class*="_rowActions"]');
+            const openBtn = rowEl.querySelector?.('[class*="_sessionOpen"]') || rowEl;
+            if (actionsSlot && typeof actionsSlot.insertBefore === 'function') {
+              actionsSlot.insertBefore(btn, actionsSlot.firstChild || null);
+            } else if (openBtn && typeof openBtn.appendChild === 'function') {
+              openBtn.appendChild(btn);
+            }
+          }
+          if (btn) {
+            btn.setAttribute('data-session-id', sid);
+            btn.setAttribute('data-device-id', deviceId);
+            btn.setAttribute('data-is-local', String(isLocal));
+            btn.setAttribute('data-pinned', String(pinned));
+            btn.setAttribute('aria-pressed', String(pinned));
+            const label = pinned ? '从「最近」取消固定' : '固定到「最近」';
+            btn.setAttribute('title', label);
+            btn.setAttribute('aria-label', label);
+          }
+        }
       }
 
       /** 识别某个设备分组（'local'、'remote:<deviceId>' 或 'ext:<extId>'）下归属的全部工作区 ID（合并 DOM 与数据快照）。 */
@@ -3909,7 +4034,11 @@
           const hasExtVirtualTarget = Boolean(!isRemoteActive && activeExtVirtualSid && store.nativeExtSessionById.has(activeExtVirtualSid));
           const isExtVirtualActive = Boolean(
             hasExtVirtualTarget
-            && (!rawMainSid || (/^0000e870-/i.test(rawMainSid) && (!activeExtDshSid || rawMainSid === activeExtDshSid)))
+            && (
+              store.activeExtNativeSession?.loading === true
+              || !rawMainSid
+              || (/^0000e870-/i.test(rawMainSid) && (!activeExtDshSid || rawMainSid === activeExtDshSid))
+            )
           );
           const nextById = {};
           for (const [sid, s] of Object.entries(rawById)) {
@@ -5697,7 +5826,11 @@
           window.addEventListener('dsh-au:active-ext-native-session-change', onActiveExtNativeSessionChange);
           window.addEventListener('dsh-au:refresh-state', onRefreshAll);
           window.addEventListener('dsh-au:self-state', onSelfState);
+          const onRecentStateChanged = () => {
+            decorateSessionRecentPinButtons(document);
+          };
           window.addEventListener('dsh-au:todo-state-data', onTodoStateData);
+          window.addEventListener('dsh-au:recent-state-changed', onRecentStateChanged);
           const onMobileNewSession = (event) => {
             const activeDevId = store.activeDeviceId;
             if (!activeDevId || activeDevId === 'local') return;
@@ -5753,6 +5886,7 @@
             window.removeEventListener('dsh-au:refresh-state', onRefreshAll);
             window.removeEventListener('dsh-au:self-state', onSelfState);
             window.removeEventListener('dsh-au:todo-state-data', onTodoStateData);
+            window.removeEventListener('dsh-au:recent-state-changed', onRecentStateChanged);
             window.removeEventListener('dsh-au:mobile-new-session', onMobileNewSession);
             window.removeEventListener('dsh-au:remote-frame-loaded', onRemoteFrameLoaded);
              window.removeEventListener('message', onMessage);

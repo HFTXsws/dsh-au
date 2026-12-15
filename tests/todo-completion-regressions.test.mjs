@@ -19,10 +19,8 @@ const flush = () => new Promise(setImmediate);
 // Only browser/React rendering, timers and HTTP are replaced. All TODO handlers and reducers execute unchanged.
 function panel(fetchImpl, snap = { self: { deviceId: 'self' }, remotes: [] }, options = {}) {
   const slots = [], effects = [], timers = new Set(), listeners = new Map();
-  const domRows = new Map();
-  let cursor = 0, selectedId = options.selectedSessionId || '', focusCount = 0;
-  // Measured browser geometry: 50px rows inside a 100px scroll viewport, independent of page scrolling.
-  const list = { scrollTop: 0, clientTop: 0, clientHeight: 100, getBoundingClientRect: () => ({ top: 0, bottom: 100 }) };
+  let cursor = 0, selectedId = options.selectedSessionId || '';
+  const postedMessages = [];
   const sameDeps = (a, b) => a && b && a.length === b.length && a.every((value, i) => Object.is(value, b[i]));
   const react = {
     createElement: (type, props, ...children) => ({ type, props: { ...props, children } }),
@@ -53,15 +51,24 @@ function panel(fetchImpl, snap = { self: { deviceId: 'self' }, remotes: [] }, op
     removeEventListener(type, fn) { listeners.get(type)?.delete(fn); },
     dispatchEvent(event) { for (const fn of listeners.get(event.type) || []) fn(event); },
     setInterval(fn) { timers.add(fn); return fn; }, clearInterval(fn) { timers.delete(fn); },
+    setTimeout: () => 1, clearTimeout() {},
+    requestAnimationFrame: (fn) => { fn?.(); return 1; }, cancelAnimationFrame() {},
   };
-  const doc = { visibilityState: 'visible', querySelector: () => null };
+  const controlledFrames = options.controlledFrames || [
+    { name: 'dsh-au-controlled:win', contentWindow: { postMessage(msg) { postedMessages.push(msg); } } },
+  ];
+  const doc = {
+    visibilityState: 'visible',
+    querySelector: () => null,
+    querySelectorAll: (selector) => (String(selector).includes('dsh-au-controlled:') ? controlledFrames : []),
+  };
   const storage = { getItem: () => null, setItem() {}, removeItem() {} };
   win.navigator = { userAgent: 'Desktop', platform: 'Win32', maxTouchPoints: 0 };
   win.location = { href: 'http://localhost/' };
   let descriptor;
   win.__ModuleLoader__ = { load(value) { descriptor = value; } };
   // Test-only component export; use the full bundle so even unrelated transport helpers remain real.
-  const patched = build().replace('          cycleWaitingSessionGlobal,', "          TodoDockInner, setTodoPanelOpen, TodoCycleNotice: typeof TodoCycleNotice === 'function' ? TodoCycleNotice : null, cycleWaitingSessionGlobal,")
+  const patched = build().replace('          cycleWaitingSessionGlobal,', "          SidebarRecentSection, setRecentCollapsed, TodoCycleNotice: typeof TodoCycleNotice === 'function' ? TodoCycleNotice : null, cycleWaitingSessionGlobal,")
     .replace("return { name: 'dsh-au', inject, apply, mobile: mobileClient.helpers, shortcuts: shortcutHelpers };", 'return { ...todoClient.helpers, remoteWorkspaces: remoteWorkspacesClient.helpers };');
   new Function('window', 'document', 'navigator', 'localStorage', 'sessionStorage', 'fetch', 'CustomEvent', 'setInterval', 'clearInterval', patched)(
     win, doc, win.navigator, storage, storage, fetchImpl, Event, win.setInterval, win.clearInterval,
@@ -70,49 +77,49 @@ function panel(fetchImpl, snap = { self: { deviceId: 'self' }, remotes: [] }, op
   const HostToast = () => null;
   const helpers = descriptor.factory((id) => id === 'react' ? react
     : id === '@deepseek-ai/dsh-client-ui-primitives' ? { Toast: HostToast } : {});
-  helpers.setTodoPanelOpen(true);
+  helpers.setRecentCollapsed(false);
   const render = () => {
     cursor = 0;
     const tree = options.toastOnly ? helpers.TodoCycleNotice?.() || null
-      : helpers.TodoDockInner({ openSession() {}, useSelectedSession: () => selectedId });
-    let index = 0;
-    for (const node of nodes(tree)) {
-      if (node.props?.className === 'dsh-au-todo-list' && node.props.ref) node.props.ref.current = list;
-      if (node.type === 'article') {
-        let row = domRows.get(node.props.key);
-        if (!row) {
-          row = { focus() { focusCount++; }, getBoundingClientRect() {
-            const top = this.index * 50 - list.scrollTop;
-            return { top, bottom: top + 50, height: 50 };
-          } };
-          domRows.set(node.props.key, row);
-        }
-        row.index = index++;
-        node.props.ref?.(row);
-      }
-    }
+      : helpers.SidebarRecentSection({ openSession() {}, useSelectedSession: () => selectedId });
     for (const effect of effects.splice(0)) effect();
     return tree;
   };
   const nodes = (tree, out = []) => {
-    if (Array.isArray(tree)) for (const child of tree) nodes(child, out);
-    else if (tree && typeof tree === 'object') { out.push(tree); nodes(tree.props?.children, out); }
+    if (Array.isArray(tree)) {
+      for (const child of tree) nodes(child, out);
+    } else if (tree && typeof tree === 'object') {
+      out.push(tree);
+      if (typeof tree.type === 'function' && tree.type !== HostToast) {
+        nodes(tree.type(tree.props), out);
+      }
+      nodes(tree.props?.children, out);
+    }
     return out;
   };
-  const text = (node) => Array.isArray(node) ? node.map(text).join('')
-    : typeof node === 'string' ? node : node && typeof node === 'object' ? text(node.props?.children) : '';
+  const text = (node) => {
+    if (Array.isArray(node)) return node.map(text).join('');
+    if (typeof node === 'string') return node;
+    if (node && typeof node === 'object') {
+      if (typeof node.type === 'function' && node.type !== HostToast) {
+        return text(node.type(node.props));
+      }
+      return text(node.props?.children);
+    }
+    return '';
+  };
   return {
-    helpers, win, render, list,
+    helpers, win, render, postedMessages,
     toastText: () => nodes(render()).find((node) => node.type === HostToast)?.props.text || '',
     select: (sessionId) => { selectedId = sessionId; },
-    selectedText: () => nodes(render()).filter((node) => node.type === 'article' && node.props['aria-current'] === 'page').map(text),
-    focusCount: () => focusCount,
-    cards: () => nodes(render()).filter((node) => node.type === 'article'),
-    cardText: () => nodes(render()).filter((node) => node.type === 'article').map(text),
-    notice: () => nodes(render()).find((node) => node.props?.className === 'dsh-au-todo-notice')?.props.children.join('') || '',
+    selectedCards: () => nodes(render()).filter((node) => node.type === 'div' && node.props?.className === 'dsh-au-recent-item' && node.props['aria-current'] === 'page' && node.props['data-selected'] === 'true'),
+    selectedText: () => nodes(render()).filter((node) => node.type === 'div' && node.props?.className === 'dsh-au-recent-item' && node.props['aria-current'] === 'page' && node.props['data-selected'] === 'true').map(text),
+    cards: () => nodes(render()).filter((node) => node.type === 'div' && node.props?.className === 'dsh-au-recent-item'),
+    cardText: () => nodes(render()).filter((node) => node.type === 'div' && node.props?.className === 'dsh-au-recent-item').map(text),
+    notice: () => nodes(render()).find((node) => node.props?.className === 'dsh-au-recent-notice')?.props.children.join('') || '',
     complete() {
-      const button = nodes(render()).find((node) => node.type === 'button' && node.props.children[0] === '完成');
-      assert.ok(button, 'a visible card must have a completion button');
+      const button = nodes(render()).find((node) => node.type === 'button' && node.props?.['aria-label'] === '从最近移出');
+      assert.ok(button, 'a visible card must have a remove-from-recent button');
       button.props.onClick({ stopPropagation() {} });
     },
     tick() { for (const fn of [...timers]) fn(); },
@@ -123,7 +130,7 @@ function panel(fetchImpl, snap = { self: { deviceId: 'self' }, remotes: [] }, op
 test('cycling an empty confirmed list shows one native toast even with the TODO panel closed', async (t) => {
   const ui = panel(async () => json(response([])), undefined, { toastOnly: true });
   t.after(ui.dispose);
-  ui.helpers.setTodoPanelOpen(false); ui.render();
+  ui.helpers.setRecentCollapsed(true); ui.render();
   assert.equal(await ui.helpers.cycleWaitingSessionGlobal(), false);
   assert.equal(ui.toastText(), '当前没有待确认的对话');
   const oldDone = ui.render().props.onDone;
@@ -162,51 +169,59 @@ const localScrollCards = Array.from({ length: 5 }, (_, index) => card({
   deviceId: 'self', isLocal: true, sessionId: `local-${index}`, title: `local task ${index}`,
 }));
 
-test('selecting a conversation reveals its TODO card without taking focus or overriding later manual scrolling', async (t) => {
+test('selecting a conversation highlights its matching recent item without taking focus or losing selection on poll', async (t) => {
   const ui = panel(async () => json(response(localScrollCards)), undefined, { selectedSessionId: 'local-0' });
   t.after(ui.dispose);
   ui.render(); await flush(); ui.render(); await flush();
+  assert.equal(ui.selectedCards().length, 1);
+  assert.match(ui.selectedText()[0], /local task 0/);
   ui.select('local-4'); ui.render();
-  assert.equal(ui.list.scrollTop, 150);
+  assert.equal(ui.selectedCards().length, 1);
   assert.match(ui.selectedText()[0], /local task 4/);
-  assert.equal(ui.focusCount(), 0);
-  ui.list.scrollTop = 0;
+  assert.equal(ui.selectedCards()[0].props['data-selected'], 'true');
+  assert.equal(ui.selectedCards()[0].props['aria-current'], 'page');
   ui.tick(); await flush(); ui.render();
-  assert.equal(ui.list.scrollTop, 0, 'polling the same selected conversation must preserve manual scrolling');
+  assert.equal(ui.selectedCards().length, 1);
+  assert.match(ui.selectedText()[0], /local task 4/);
   ui.select('local-2'); ui.render();
-  assert.equal(ui.list.scrollTop, 50);
+  assert.equal(ui.selectedCards().length, 1);
+  assert.match(ui.selectedText()[0], /local task 2/);
 });
 
-test('a selected TODO card arriving after initial loading and reopening the panel both reveal the selection', async (t) => {
+test('a selected recent item arriving after initial loading and reopening the recent group both highlight the selection', async (t) => {
   let visibleCards = localScrollCards.slice(0, 1);
   const ui = panel(async () => json(response(visibleCards)), undefined, { selectedSessionId: 'local-4' });
   t.after(ui.dispose);
   ui.render(); await flush(); ui.render(); await flush();
-  assert.equal(ui.list.scrollTop, 0);
+  assert.equal(ui.selectedCards().length, 0);
   visibleCards = localScrollCards;
   ui.tick(); await flush(); ui.render();
-  assert.equal(ui.list.scrollTop, 150);
-  ui.helpers.setTodoPanelOpen(false); ui.render();
-  ui.list.scrollTop = 0;
-  ui.helpers.setTodoPanelOpen(true); ui.render();
-  assert.equal(ui.list.scrollTop, 150);
+  assert.equal(ui.selectedCards().length, 1);
+  assert.match(ui.selectedText()[0], /local task 4/);
+  ui.helpers.setRecentCollapsed(true); ui.render();
+  assert.equal(ui.cards().length, 0);
+  ui.helpers.setRecentCollapsed(false); ui.render();
+  assert.equal(ui.selectedCards().length, 1);
+  assert.match(ui.selectedText()[0], /local task 4/);
 });
 
-test('remote selection reveals and highlights only the active owning device rather than the retained local conversation', async (t) => {
+test('remote selection highlights only the active owning device rather than the retained local conversation', async (t) => {
   const remoteCards = localScrollCards.map((entry, index) => ({ ...entry, deviceId: 'mac', isLocal: false, sessionId: `remote-${index}`, title: `remote task ${index}` }));
-  const ui = panel(async () => json(response(remoteCards)), undefined, { selectedSessionId: 'local-0' });
+  const mixedCards = [localScrollCards[0], ...remoteCards];
+  const ui = panel(async () => json(response(mixedCards)), undefined, { selectedSessionId: 'local-0' });
   t.after(ui.dispose);
   const store = ui.helpers.remoteWorkspaces.store;
   store.devices = [{ id: 'mac', selectedRoute: { id: 'mac-route', online: true } }];
   store.activeDeviceId = 'mac-route';
   store.selectedSessionByDevice.set('mac', 'remote-4');
   ui.render(); await flush(); ui.render(); await flush();
-  assert.equal(ui.list.scrollTop, 150);
+  assert.equal(ui.selectedCards().length, 1);
   assert.match(ui.selectedText()[0], /remote task 4/);
+  assert.doesNotMatch(ui.selectedText()[0], /local task 0/);
   store.selectedSessionByDevice.set('mac', 'remote-2');
   for (const listener of store.listeners) listener();
   ui.render();
-  assert.equal(ui.list.scrollTop, 100, 'scrolling upward only needs to align the card top with the viewport');
+  assert.equal(ui.selectedCards().length, 1);
   assert.match(ui.selectedText()[0], /remote task 2/);
 });
 
@@ -374,9 +389,9 @@ test('global shortcut cycles to newly pending local session from lightweight sel
     return json({ ok: true, confirmed: true });
   }, snap, { toastOnly: true });
   t.after(ui.dispose);
-  ui.helpers.setTodoPanelOpen(false);
+  ui.helpers.setRecentCollapsed(true);
   ui.render();
-  // 面板关闭状态下不触发任何后台 getState 扫盘请求
+  // 分组折叠状态下不触发任何后台 getState 扫盘请求
   assert.equal(todoGetStateCalls, 0);
   const opened = [];
   assert.equal(await ui.helpers.cycleWaitingSessionGlobal((id) => opened.push(id)), true);
@@ -384,7 +399,7 @@ test('global shortcut cycles to newly pending local session from lightweight sel
   assert.equal(todoGetStateCalls, 0, 'shortcut must resolve pending session directly from in-memory self-state snapshot without scanning Todo getState');
 });
 
-test('clicking a remote TODO card syncs sidebar remote selection, advances navigation lock, and scrolls sidebar row into view', async (t) => {
+test('clicking a remote recent item syncs sidebar remote selection, advances navigation lock, dispatches command, and passes skipScroll=true', async (t) => {
   const remoteCards = [
     card({ deviceId: 'win', deviceName: 'win', isLocal: false, sessionId: 'sess-old', title: '旧对话', status: 'idle', updatedAt: recentAt - 5000 }),
     card({ deviceId: 'win', deviceName: 'win', isLocal: false, sessionId: 'sess-sword', title: '目标：在《示例文章》第二', status: 'idle', updatedAt: recentAt }),
@@ -394,20 +409,35 @@ test('clicking a remote TODO card syncs sidebar remote selection, advances navig
   const store = ui.helpers.remoteWorkspaces.store;
   store.devices = [{ id: 'win', deviceId: 'win', name: 'win', selectedRoute: { id: 'win-route', online: true } }];
   store.activeDeviceId = 'win';
+  store.createSessionSeq = 1;
   store.selectedSessionByDevice.set('win', 'sess-old');
   store.latestNavigationByDevice.set('win', { commandId: 'old-cmd', selectionSeq: 1, pending: false });
+
+  const syncCalls = [];
+  const origSync = ui.helpers.remoteWorkspaces.syncExternalRemoteSelection;
+  ui.helpers.remoteWorkspaces.syncExternalRemoteSelection = (targetCard, docArg, opts) => {
+    syncCalls.push({ sessionId: targetCard?.sessionId, deviceId: targetCard?.deviceId, opts });
+    return origSync(targetCard, docArg, opts);
+  };
 
   ui.render(); await flush(); ui.render(); await flush();
   assert.match(ui.selectedText()[0], /旧对话/);
 
-  // 点击第二张远程卡片（示例文章）
+  // 点击第二张远程条目（示例文章）
   const swordArticle = ui.cards().find((node) => JSON.stringify(node).includes('示例文章'));
   assert.ok(swordArticle, 'target card must exist');
   swordArticle.props.onClick();
   await flush(); ui.render();
 
+  assert.equal(store.activeDeviceId, 'win', 'sidebar store must keep or switch activeDeviceId to owning remote device');
   assert.equal(store.selectedSessionByDevice.get('win'), 'sess-sword', 'sidebar store must immediately select the clicked remote session');
-  assert.match(ui.selectedText()[0], /示例文章/, 'TODO panel highlight must immediately switch to the clicked remote card');
+  assert.equal(syncCalls.length, 1);
+  assert.equal(syncCalls[0].sessionId, 'sess-sword');
+  assert.equal(syncCalls[0].opts?.skipScroll, true, 'clicking top recent item must pass skipScroll: true to prevent sidebar jump');
+  const nav = store.latestNavigationByDevice.get('win');
+  assert.ok(nav && nav.commandId !== 'old-cmd' && nav.pending === true && nav.selectionSeq >= 2, 'must advance navigation lock');
+  assert.ok(ui.postedMessages.some((msg) => msg?.type === 'dsh-au:open-remote-session' && msg?.sessionId === 'sess-sword' && msg?.deviceId === 'win'), 'must dispatch open-remote-session command');
+  assert.match(ui.selectedText()[0], /示例文章/, 'recent item highlight must immediately switch to the clicked remote card');
 });
 
 test('a previously busy session that finishes in sidebar controlledSnapshot or auSnap transitions to done and is recognized by global shortcut', async (t) => {
@@ -419,7 +449,7 @@ test('a previously busy session that finishes in sidebar controlledSnapshot or a
   };
   const ui = panel(async () => json(response([busyCard])), snap, { toastOnly: true });
   t.after(ui.dispose);
-  ui.helpers.setTodoPanelOpen(false);
+  ui.helpers.setRecentCollapsed(true);
   ui.render();
   await ui.helpers.syncGlobalCards();
   // 初始为 busy 时，快捷键无待确认会话

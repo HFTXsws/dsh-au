@@ -718,6 +718,57 @@ test('discovered LAN peers stay in memory without dirtying cloud manifest and re
     assert.equal(runtimeWinRemote?.url, 'http://192.0.2.19:31990/');
     assert.equal(runtimeWinRemote?.password, 'lan-only-secret');
     assert.equal(runtimeWinRemote?.autoDiscovered, true);
+
+    // 回归：当公共清单已移除静态 LAN 路由，但本机 remotes 仍残留同地址旧 LAN 路由（如 lan_mac6）时，
+    // 运行态必须产出与 mergeRuntimeLanIntoDevices 对齐的 lan_auto_<id>，并继承旧路由的密码与已知身份，避免前端选路错配成 offline。
+    const legacyRemotes = [
+      { id: 'tunnel_win', deviceId: 'win', transport: 'tunnel', url: 'https://win.example/', password: 'tunnel-secret' },
+      {
+        id: 'lan_legacy_win',
+        deviceId: 'win',
+        transport: 'lan',
+        url: 'http://192.0.2.19:31990/',
+        username: '',
+        password: 'legacy-lan-password',
+        knownIdentity: { instanceId: 'inst-win-legacy', hostname: 'WIN.local', ips: ['192.0.2.19'] },
+      },
+    ];
+    const alignedRemotes = mergeRuntimeLanIntoRemotes(
+      legacyRemotes,
+      getSharedDevices(),
+      [
+        { deviceId: 'win', url: 'http://192.0.2.19:31990/' },
+        // 多网卡发来第二条发现地址时，也应与 mergeRuntimeLanIntoDevices 一样只采纳首条
+        { deviceId: 'win', url: 'http://192.0.2.99:31990/' },
+      ],
+      { localDeviceId: 'mac', remotes: legacyRemotes },
+    );
+    const alignedWinLan = alignedRemotes.filter((r) => r.deviceId === 'win' && r.transport === 'lan');
+    assert.equal(alignedWinLan.length, 1);
+    assert.equal(alignedWinLan[0].id, buildRuntimeLanRouteId('win'));
+    assert.equal(alignedWinLan[0].url, 'http://192.0.2.19:31990/');
+    assert.equal(alignedWinLan[0].password, 'legacy-lan-password');
+    assert.deepEqual(alignedWinLan[0].knownIdentity, { instanceId: 'inst-win-legacy', hostname: 'WIN.local', ips: ['192.0.2.19'] });
+    assert.equal(alignedWinLan[0].autoDiscovered, true);
+
+    // 公共清单本身已包含同 URL 的静态 LAN 路由时，保留静态 ID，不重复追加 lan_auto_<id>
+    const devicesWithStaticLan = [
+      { id: 'mac', name: 'mac', routes: [] },
+      { id: 'win', name: 'win', routes: [{ id: 'lan_static_win', type: 'lan', url: 'http://192.0.2.19:31990/' }] },
+    ];
+    const staticBaseRemotes = [
+      { id: 'lan_static_win', deviceId: 'win', transport: 'lan', url: 'http://192.0.2.19:31990/', password: 'static-password' },
+    ];
+    const staticMergedDevices = mergeRuntimeLanIntoDevices(devicesWithStaticLan, peers, { localDeviceId: 'mac' });
+    const staticMergedRemotes = mergeRuntimeLanIntoRemotes(staticBaseRemotes, devicesWithStaticLan, peers, { localDeviceId: 'mac', remotes: staticBaseRemotes });
+    assert.deepEqual(
+      staticMergedDevices.find((d) => d.id === 'win').routes.map((r) => r.id),
+      ['lan_static_win'],
+    );
+    assert.deepEqual(
+      staticMergedRemotes.filter((r) => r.deviceId === 'win').map((r) => r.id),
+      ['lan_static_win'],
+    );
   } finally {
     delete process.env.DSH_AU_CLOUD_MANIFEST_PATH;
     rmSync(dir, { recursive: true, force: true });

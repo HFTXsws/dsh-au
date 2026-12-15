@@ -91,8 +91,9 @@ test('local cards carry isLocal=true and client click navigation invokes openNat
 
     const clientSrc = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8');
     assert.match(clientSrc, /function isLocalCard\(card, localDeviceId\)/);
-    assert.match(clientSrc, /if \(!isLocalCard\(card, localDeviceId\)\)/);
-    assert.match(clientSrc, /const result = openNativeSession\(card\.sessionId, openSession\)/);
+    assert.match(clientSrc, /const isLocal = isLocalCard\(card, effectiveLocalId\);/);
+    assert.match(clientSrc, /if \(!isLocal\)/);
+    assert.match(clientSrc, /openNativeSession\(card\.sessionId, openSession\)/);
   } finally {
     delete process.env.DSH_AU_TODO_PATH;
     rmSync(dir, { recursive: true, force: true });
@@ -146,32 +147,22 @@ test('complete only hides a card from the Todo list and preserves its native con
   }
 });
 
-test('Todo client opens a shared phone-and-desktop panel from the official header action and supports compact expansion', () => {
+test('Todo client mounts sidebar recent group above native workspace tree and removes legacy floating header toggle', () => {
   const clientSrc = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8');
-  assert.match(clientSrc, /function TodoHeaderActionInner\(\)/);
-  assert.match(clientSrc, /features\.loaded && features\.todo \? h\(TodoHeaderActionInner, props\) : null/);
-  assert.match(clientSrc, /features\.loaded && features\.todo \? h\(TodoDockInner, props\) : null/);
-  assert.match(clientSrc, /onPointerDown: \(event\) => \{/);
-  assert.match(clientSrc, /onTouchStart: \(\) => \{/);
-  assert.match(clientSrc, /pointerToggled\.current = true/);
-  assert.match(clientSrc, /conversation\.session\.header\.utilities/);
-  assert.match(clientSrc, /order:\s*-20/);
-  assert.doesNotMatch(clientSrc, /conversation\.session\.header\.actions/);
-  assert.doesNotMatch(clientSrc, /conversation\.session\.header\.corner/);
-  assert.match(clientSrc, /id: 'dsh-au-todo-toggle'/);
-  assert.match(clientSrc, /function setTodoPanelAnchor\(next\)/);
-  assert.match(clientSrc, /button\?\.closest\?\.\('header'\)/);
-  // [data-slot="conversation.header"] 为 display:contents（宽高等为 0），禁止用它测锚点或给按钮加 fixed。
-  assert.doesNotMatch(clientSrc, /closest\?\.\('\[data-slot="conversation\.header"\]'\)/);
-  assert.doesNotMatch(clientSrc, /position:\s*'fixed'/);
-  assert.doesNotMatch(clientSrc, /right: `\$\{right \+ 42\}px`/);
-  assert.match(clientSrc, /new ResizeObserver\(updateAnchor\)/);
-  assert.match(clientSrc, /style: panelAnchor/);
-  assert.match(clientSrc, /if \(!panelOpen\) return null/);
-  assert.doesNotMatch(clientSrc, /dsh-au-mobile="true"\] \.dsh-au-todo-dock/);
-  assert.match(clientSrc, /\.dsh-au-todo-summary \{[^}]*white-space:nowrap/s);
-  assert.match(clientSrc, /\.dsh-au-todo-card\[data-expanded="true"\] \.dsh-au-todo-summary \{[^}]*max-height:14\.5em/s);
-  assert.match(clientSrc, /data-expanded/);
+  assert.doesNotMatch(clientSrc, /conversation\.session\.header\.utilities/);
+  assert.doesNotMatch(clientSrc, /dsh-au-todo-toggle/);
+  assert.doesNotMatch(clientSrc, /className:\s*'dsh-au-todo-dock'/);
+  assert.doesNotMatch(clientSrc, /TodoDockInner/);
+  assert.match(clientSrc, /function SidebarRecentPortal\(props\)/);
+  assert.match(clientSrc, /function SidebarRecentSection\(/);
+  assert.match(clientSrc, /function ensureSidebarRecentMountNode\(/);
+  assert.match(clientSrc, /data-dsh-au-recent-group/);
+  assert.match(clientSrc, /className:\s*'dsh-au-recent-item'/);
+  assert.match(clientSrc, /className:\s*'dsh-au-recent-prio'/);
+  assert.match(clientSrc, /className:\s*'dsh-au-recent-divider'/);
+  assert.match(clientSrc, /dsh-au-recent-pin-btn/);
+  assert.match(clientSrc, /function toggleRecentGroupCollapsedAndFocus\(\)/);
+  assert.match(clientSrc, /features\.loaded && features\.todo \? h\(SidebarRecentPortal, props\) : null/);
   assert.match(clientSrc, /function selectedSessionSource\(sessions\)/);
   assert.match(clientSrc, /retainedBy\?\.mainView/);
   assert.match(clientSrc, /hooks: \{ selectedSession: currentSession \}/);
@@ -184,28 +175,11 @@ test('Todo client opens a shared phone-and-desktop panel from the official heade
   assert.match(clientSrc, /isLocalCard\(item, localDeviceId\) && item\.sessionId === sessionId/);
   assert.match(clientSrc, /card\.status !== 'done' && card\.status !== 'error'/);
   assert.match(clientSrc, /callApi\('confirmSession', \{ deviceId: card\.deviceId, sessionId \}\)/);
-  assert.match(clientSrc, /collapseCard\(card\)/);
-  assert.match(clientSrc, /\.dsh-au-todo-priority-row \{ display:flex/);
-  assert.match(clientSrc, /\.dsh-au-todo-priority-pill/);
-  assert.match(clientSrc, /\.dsh-au-todo-card-actions \{ display:flex/);
-  assert.match(clientSrc, /dsh-au-todo-workspace-tag/);
-  assert.match(clientSrc, /dsh-au-todo-device-badge/);
-  assert.match(clientSrc, /className: 'dsh-au-todo-jump'/);
-  assert.match(clientSrc, /\.dsh-au-todo-name \{[^}]*font-size:14px/s);
-  assert.match(clientSrc, /\.dsh-au-todo-name \{ font-size:15px; \}/);
-  assert.match(clientSrc, /function isMobileOrTouchViewport\(\)/);
-  assert.match(clientSrc, /draggable: !touchMode/);
-  assert.match(clientSrc, /if \(isMobileOrTouchViewport\(\)\) \{\s*setPanelOpen\(false\);/s);
-  assert.match(clientSrc, /className: 'dsh-au-todo-time'/);
-  assert.match(clientSrc, /data-pinned/);
-  assert.match(clientSrc, /'置顶'/);
   assert.match(clientSrc, /callApi\('setPinned'/);
-  assert.match(clientSrc, /取消置顶/);
-  assert.match(clientSrc, /\.dsh-au-todo-card\[data-pinned="true"\]/);
   assert.match(clientSrc, /function reconcileCardsWithAuSnap\(rawCards, snap, localDeviceId\)/);
   assert.match(clientSrc, /window\.addEventListener\(TODO_CYCLE_EVENT, onCycleEvent\)/);
   assert.match(clientSrc, /callApi\('hideSession'/);
-  assert.match(clientSrc, /Todo 列表加载失败：/);
+  assert.match(clientSrc, /navigateToCardGlobal\(card, \{ confirm: true, localDeviceId, openSession, scrollSidebar: false \}\)/);
 });
 
 test('fetchRemoteNativeSessions falls back to native /api/session/list when remote dsh-au-todo is not installed', async () => {
@@ -322,8 +296,7 @@ test('blank untitled conversations are filtered but keep cards with summary, tod
   assert.equal(isBlankTodoCard({ title: '未命名对话', status: 'busy' }), false);
   assert.equal(isBlankTodoCard({ title: '修复按钮', summary: '' }), false);
   const clientSrc = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8');
-  assert.match(clientSrc, /className: 'dsh-au-todo-loading'/);
-  assert.match(clientSrc, /@keyframes dsh-au-todo-spin/);
+  assert.match(clientSrc, /className: 'dsh-au-recent-loading'/);
   assert.match(clientSrc, /finally \{\s*setLoading\(false\);/);
 });
 
@@ -689,12 +662,14 @@ test('registerTodoRoutes supports local/remote interruptSession with 404 native 
   }
 });
 
-test('client bundle supports snap.current + get() in selectedSessionSource and renders interruptSession stop button for busy/waiting cards', () => {
+test('client bundle supports snap.current + get() in selectedSessionSource and replaces stop button with export-and-continue action', () => {
   const clientCode = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8');
   assert.match(clientCode, /snap\.current/);
   assert.match(clientCode, /get:\s*getSnapshot/);
-  assert.match(clientCode, /callApi\('interruptSession'/);
-  assert.match(clientCode, /dsh-au-todo-btn interrupt/);
+  assert.doesNotMatch(clientCode, /dsh-au-recent-action-btn is-interrupt/);
+  assert.match(clientCode, /callApi\('exportAndContinueSession'/);
+  assert.match(clientCode, /dsh-au-recent-action-btn is-export/);
+  assert.match(clientCode, /writeConversationDraftToLocalStorage/);
 });
 
 test('savePriority and sortTodoCards support priorities from P0 through P8', async () => {

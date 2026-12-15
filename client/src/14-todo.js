@@ -6,29 +6,43 @@
       const h = React.createElement;
       const { useCallback, useEffect, useRef, useState } = React;
       let NativeToast = null;
-      try { NativeToast = require('@deepseek-ai/dsh-client-ui-primitives').Toast; } catch {}
+      let NativeStateDot = null;
+      try {
+        const uiPrimitives = require('@deepseek-ai/dsh-client-ui-primitives');
+        NativeToast = uiPrimitives?.Toast || null;
+        NativeStateDot = uiPrimitives?.StateDot || null;
+      } catch {}
 
-      const STYLE_ID = 'dsh-au-todo-style';
       const SELECT_SESSION_MESSAGE = 'dsh-au-todo:select-session';
       const REMOTE_SESSIONS_META_MESSAGE = 'dsh-au-todo:remote-sessions-meta';
       const DEVICE_SELECT_EVENT = 'dsh-au:select-device';
+      const RECENT_STATE_CHANGED_EVENT = 'dsh-au:recent-state-changed';
       const CONTROLLED_FRAME_PREFIX = 'dsh-au-controlled:';
       const CLIENT_LOCK = '__dshAuTodoClientApplyActive';
-      const DOCK_POSITION_KEY = 'dsh-au-todo.dock-position';
-      const DEFAULT_DOCK_POSITION = { top: 74, left: 0 };
+      const RECENT_COLLAPSED_KEY = 'dsh-au.recent-group-collapsed-v1';
+      const RECENT_ROOT_ATTR = 'data-dsh-au-recent-group';
+      const RECENT_SELECTED_ATTR = 'data-dsh-au-recent-selected';
+      // 动态活跃区默认展示条数与「展开其余」步长，与 DSH 原生侧栏 5 条/组保持一致。
+      const RECENT_DYNAMIC_LIMIT = 5;
+      const RECENT_DYNAMIC_STEP = 5;
+      const RECENT_POLL_INTERVAL_MS = 6000;
       const remoteSessionMetaCache = new Map();
       const locallyConfirmedRemoteSessions = new Map();
-      // 完成状态由面板和全局快捷键共享；旧列表与旧探针不能把刚完成的卡片补回来。
+      // 完成状态由最近分组和全局快捷键共享；旧列表与旧探针不能把刚移出的会话补回来。
       const completedTodoSessions = new Map();
       let todoCompletionRevision = 0;
       let authoritativeTodoDeviceIds = new Set();
       const todoCompletionKey = (card) => `${card.deviceId}:${card.sessionId}`;
       const pendingRemoteSelections = new Map();
       let openWorkspaceSession = null;
-      let todoPanelOpen = false;
-      const todoPanelListeners = new Set();
-      let todoPanelAnchor = { top: 64, right: 12 };
-      const todoPanelAnchorListeners = new Set();
+      let suppressAutoScrollUntil = 0;
+      let recentCollapsed = (() => {
+        try { return localStorage.getItem(RECENT_COLLAPSED_KEY) === '1'; } catch { return false; }
+      })();
+      const recentCollapsedListeners = new Set();
+      let recentFocusSeq = 0;
+      const recentFocusListeners = new Set();
+      const recentRevealListeners = new Set();
       let todoCycleNotice = null;
       let todoCycleNoticeSeq = 0;
       const todoCycleNoticeListeners = new Set();
@@ -59,49 +73,283 @@
         });
       }
 
-      /** 顶部动作与浮动面板共享一个最小状态源，避免 DOM 模拟和跨组件状态漂移。 */
-      function setTodoPanelOpen(next) {
-        const open = Boolean(next);
-        if (todoPanelOpen === open) return;
-        todoPanelOpen = open;
-        for (const listener of [...todoPanelListeners]) listener(open);
+      /** 持久化侧栏「最近」分组折叠状态，并通知订阅组件同步展开/收起。 */
+      function setRecentCollapsed(next) {
+        const collapsed = Boolean(next);
+        if (recentCollapsed === collapsed) return;
+        recentCollapsed = collapsed;
+        try { localStorage.setItem(RECENT_COLLAPSED_KEY, collapsed ? '1' : '0'); } catch {}
+        for (const listener of [...recentCollapsedListeners]) listener(collapsed);
       }
 
-      function useTodoPanelOpen() {
-        const [open, setOpen] = useState(todoPanelOpen);
+      function useRecentCollapsed() {
+        const [collapsed, setCollapsed] = useState(recentCollapsed);
         useEffect(() => {
-          todoPanelListeners.add(setOpen);
-          return () => todoPanelListeners.delete(setOpen);
+          recentCollapsedListeners.add(setCollapsed);
+          return () => recentCollapsedListeners.delete(setCollapsed);
         }, []);
-        return [open, setTodoPanelOpen];
+        return [collapsed, setRecentCollapsed];
       }
 
-      /** 面板只跟随自己顶部图标与真实 header 的几何位置，并限制在视口内防止越界。 */
-      function setTodoPanelAnchor(next) {
-        const vw = typeof window !== 'undefined' ? Number(window.innerWidth) || 0 : 0;
-        const maxRight = vw > 0 ? Math.max(8, vw - Math.min(400, Math.max(200, vw - 16))) : 12;
-        const anchor = {
-          top: Math.max(8, Math.round(Number(next?.top) || 64)),
-          right: Math.min(maxRight, Math.max(8, Math.round(Number(next?.right) || 12))),
-        };
-        if (anchor.top === todoPanelAnchor.top && anchor.right === todoPanelAnchor.right) return;
-        todoPanelAnchor = anchor;
-        for (const listener of [...todoPanelAnchorListeners]) listener(anchor);
+      /** 切换「最近」分组折叠/展开，并触发滚到侧栏顶部与视觉聚焦。 */
+      function toggleRecentGroupCollapsedAndFocus() {
+        setRecentCollapsed(!recentCollapsed);
+        recentFocusSeq += 1;
+        for (const listener of [...recentFocusListeners]) listener(recentFocusSeq);
       }
 
-      function useTodoPanelAnchor() {
-        const [anchor, setAnchor] = useState(todoPanelAnchor);
-        useEffect(() => {
-          todoPanelAnchorListeners.add(setAnchor);
-          return () => todoPanelAnchorListeners.delete(setAnchor);
-        }, []);
-        return anchor;
+      function RecentClockIcon() {
+        return h('svg', { width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, [
+          h('circle', { key: 'c', cx: 12, cy: 12, r: 9 }),
+          h('path', { key: 'h', d: 'M12 7v5l3 2' }),
+        ]);
       }
 
-      function TodoPanelIcon({ open = false }) {
-        return h('svg', { width: 17, height: 17, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.9, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, open
-          ? [h('path', { key: 'a', d: 'M7 7l10 10M17 7L7 17' })]
-          : [h('rect', { key: 'a', x: 4, y: 3, width: 16, height: 18, rx: 3 }), h('path', { key: 'b', d: 'M8 8h8M8 12h8M8 16h5' }), h('path', { key: 'c', d: 'M6.5 8.2l.8.8 1.5-1.8' })]);
+      function RecentChevronIcon() {
+        return h('svg', { width: 10, height: 10, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2.4, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, [
+          h('polyline', { key: 'p', points: '9 18 15 12 9 6' }),
+        ]);
+      }
+
+      function RecentPinIcon({ size = 11 } = {}) {
+        return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2.1, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, [
+          h('path', { key: 'a', d: 'M12 17v5' }),
+          h('path', { key: 'b', d: 'M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z' }),
+        ]);
+      }
+
+      function RecentFlagIcon() {
+        return h('svg', { width: 11, height: 11, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2.1, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, [
+          h('path', { key: 'a', d: 'M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z' }),
+          h('line', { key: 'b', x1: 4, y1: 22, x2: 4, y2: 15 }),
+        ]);
+      }
+
+      function RecentExportIcon({ size = 12 } = {}) {
+        return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, [
+          h('path', { key: 'tray', d: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4' }),
+          h('polyline', { key: 'arrow', points: '7 10 12 15 17 10' }),
+          h('line', { key: 'stem', x1: 12, y1: 15, x2: 12, y2: 3 }),
+        ]);
+      }
+
+      function RecentCheckIcon() {
+        return h('svg', { width: 12, height: 12, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2.3, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, [
+          h('polyline', { key: 'c', points: '20 6 9 17 4 12' }),
+        ]);
+      }
+
+      function RecentPlusIcon() {
+        return h('svg', { width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, [
+          h('path', { key: 'a', d: 'M12 5v14M5 12h14' }),
+        ]);
+      }
+
+      function RecentEditIcon() {
+        return h('svg', { width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, [
+          h('path', { key: 'a', d: 'M12 20h9' }),
+          h('path', { key: 'b', d: 'M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z' }),
+        ]);
+      }
+
+      let recentHostCtx = null;
+
+      function normalizeRecentDirKey(rawPath) {
+        return String(rawPath || '').trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+      }
+
+      function isRealWorkspaceIdValue(workspaceId) {
+        if (typeof workspaceId !== 'string') return false;
+        const trimmed = workspaceId.trim();
+        if (!trimmed) return false;
+        return trimmed !== 'default' && trimmed !== 'default-workspace' && !trimmed.startsWith('cwd:') && !trimmed.startsWith('ws:');
+      }
+
+      /** 按「最近」条目对应的设备与工作区/目录新开空白对话（支持本机与远端设备）。 */
+      async function startNewSessionForRecentCard(card, { isLocal, ctx = recentHostCtx } = {}) {
+        if (!card) return { ok: false, error: '缺少对话信息' };
+        const rwHelpers = typeof remoteWorkspacesClient !== 'undefined' ? remoteWorkspacesClient.helpers : null;
+        const cardLocal = typeof isLocal === 'boolean' ? isLocal : isLocalCard(card, globalLocalDeviceId);
+        const cardCwd = typeof card.cwd === 'string' ? card.cwd.trim() : '';
+        const cardWsId = typeof card.workspaceId === 'string' ? card.workspaceId.trim() : '';
+
+        if (!cardLocal) {
+          const rwStore = rwHelpers?.store;
+          const nativeEntry = card.sessionId ? rwStore?.nativeSessionById?.get?.(card.sessionId) : null;
+          let targetWs = nativeEntry?.ws || null;
+          if (!targetWs && typeof rwHelpers?.rebuildNativeRemoteRegistry === 'function') {
+            const visible = rwHelpers.rebuildNativeRemoteRegistry()?.visible || [];
+            const normCwd = normalizeRecentDirKey(cardCwd);
+            targetWs = visible.find((w) => w?.deviceId === card.deviceId && (
+              (isRealWorkspaceIdValue(cardWsId) && w.workspaceId === cardWsId)
+              || (normCwd && normalizeRecentDirKey(w.path) === normCwd)
+            )) || visible.find((w) => w?.deviceId === card.deviceId && card.workspace && w.title === card.workspace) || null;
+          }
+          if (!targetWs) {
+            targetWs = {
+              deviceId: card.deviceId,
+              deviceName: card.deviceName || card.deviceId || '远程设备',
+              workspaceId: isRealWorkspaceIdValue(cardWsId) ? cardWsId : 'default',
+              path: cardCwd,
+              title: card.workspace || workspaceNameFromCwd(cardCwd) || '默认工作区',
+              sessions: [],
+            };
+          }
+          if (typeof rwHelpers?.activateRemoteWorkspace === 'function') {
+            rwHelpers.activateRemoteWorkspace(targetWs, { createNew: true });
+            return { ok: true, isLocal: false, workspace: targetWs };
+          }
+          return { ok: false, error: '远端工作区控制器未就绪' };
+        }
+
+        // 本机对话：优先匹配真实 workspaceId / 会话归属工作区 / 同目录工作区，再调用原生 uiWorkspace.startSession
+        const hostCtx = ctx || rwHelpers?.store?.hostCtx || null;
+        const uiWorkspace = hostCtx?.get?.('uiWorkspace') || hostCtx?.uiWorkspace || null;
+        const workspacesSvc = hostCtx?.get?.('workspaces') || hostCtx?.workspaces || uiWorkspace?.workspaces || null;
+        const sessionsSvc = hostCtx?.get?.('sessions') || hostCtx?.sessions || uiWorkspace?.sessions || null;
+        const wsList = workspacesSvc?.list || workspacesSvc || null;
+        const rawWsSnap = (typeof wsList?.__dshAuOrigGetSnapshot === 'function'
+          ? wsList.__dshAuOrigGetSnapshot()
+          : wsList?.getSnapshot?.()) || {};
+        const localWsItems = (Array.isArray(rawWsSnap?.items) ? rawWsSnap.items : []).filter(
+          (w) => w && !w.__dshAuRemote && !w.__dshAuExtWorkspace && !String(w.workspaceId || '').startsWith('dsh-au-')
+        );
+        const sessSnap = (typeof sessionsSvc?.list?.__dshAuOrigGetSnapshot === 'function'
+          ? sessionsSvc.list.__dshAuOrigGetSnapshot()
+          : sessionsSvc?.list?.getSnapshot?.()) || {};
+        const sessRow = card.sessionId ? sessSnap?.byId?.[card.sessionId] : null;
+        const effectiveCwd = cardCwd || String(sessRow?.cwd || sessRow?.projections?.values?.workingDirectory || '').trim();
+        const normCwd = normalizeRecentDirKey(effectiveCwd);
+
+        let targetWsId = '';
+        const wsIdOf = (w) => String(w?.workspaceId || w?.id || '').trim();
+        const matchedWs = (isRealWorkspaceIdValue(cardWsId) && localWsItems.find((w) => wsIdOf(w) === cardWsId))
+          || (card.sessionId && localWsItems.find((w) => Array.isArray(w.sessionIds) && w.sessionIds.includes(card.sessionId)))
+          || (normCwd && localWsItems.find((w) => normalizeRecentDirKey(w.path || w.cwd) === normCwd))
+          || null;
+        if (matchedWs) {
+          targetWsId = wsIdOf(matchedWs);
+        } else if (isRealWorkspaceIdValue(cardWsId)) {
+          targetWsId = cardWsId;
+        } else if (effectiveCwd && typeof workspacesSvc?.create === 'function') {
+          try {
+            const createdWs = await workspacesSvc.create({ path: effectiveCwd });
+            const resolved = String(createdWs?.workspaceId || createdWs?.id || createdWs?.workspace?.workspaceId || createdWs?.workspace?.id || '').trim();
+            if (isRealWorkspaceIdValue(resolved)) targetWsId = resolved;
+          } catch {}
+        }
+
+        window.dispatchEvent?.(new CustomEvent(DEVICE_SELECT_EVENT, { detail: { deviceId: 'local', reason: 'recent-new-session' } }));
+        if (targetWsId && typeof uiWorkspace?.startSession === 'function') {
+          uiWorkspace.startSession(targetWsId);
+          return { ok: true, isLocal: true, workspaceId: targetWsId, cwd: effectiveCwd };
+        }
+        if (effectiveCwd && typeof sessionsSvc?.create === 'function') {
+          try {
+            const created = await sessionsSvc.create({ cwd: effectiveCwd });
+            const newSid = created?.sessionId || created?.id || created?.value?.sessionId || '';
+            if (newSid) {
+              openNativeSession(newSid);
+              return { ok: true, isLocal: true, sessionId: newSid, cwd: effectiveCwd };
+            }
+          } catch {}
+        }
+        if (typeof uiWorkspace?.startSession === 'function') {
+          uiWorkspace.startSession();
+          return { ok: true, isLocal: true, cwd: effectiveCwd };
+        }
+        return { ok: false, error: '当前页面未就绪新建对话服务' };
+      }
+
+      /** 对齐 DSH 原生会话重命名链路：本机走 sessions.using(...).rename，远端同步受控端与服务端 RPC。 */
+      async function renameRecentSession(card, nextTitle, { isLocal, ctx = recentHostCtx } = {}) {
+        if (!card?.sessionId) return { ok: false, error: '缺少对话 ID' };
+        const cleanTitle = String(nextTitle || '').trim();
+        if (!cleanTitle) return { ok: false, error: '对话名称不能为空' };
+        const prevTitle = String(card.title || '').trim();
+        if (cleanTitle === prevTitle) return { ok: true, unchanged: true, title: cleanTitle };
+
+        const rwHelpers = typeof remoteWorkspacesClient !== 'undefined' ? remoteWorkspacesClient.helpers : null;
+        const cardLocal = typeof isLocal === 'boolean' ? isLocal : isLocalCard(card, globalLocalDeviceId);
+
+        if (!cardLocal) {
+          const rwStore = rwHelpers?.store;
+          const nativeEntry = rwStore?.nativeSessionById?.get?.(card.sessionId);
+          const targetWs = nativeEntry?.ws || {
+            deviceId: card.deviceId,
+            deviceName: card.deviceName || card.deviceId || '远程设备',
+            workspaceId: card.workspaceId || 'default',
+            path: card.cwd || '',
+            title: card.workspace || '默认工作区',
+          };
+          rwStore?.sessionTitleOverrides?.set?.(card.sessionId, cleanTitle);
+          rwHelpers?.notifyStoreListeners?.();
+          const prevMeta = remoteSessionMetaCache.get(card.sessionId);
+          remoteSessionMetaCache.set(card.sessionId, {
+            sessionId: card.sessionId,
+            title: cleanTitle,
+            summary: prevMeta?.summary || card.summary || '',
+            workspace: prevMeta?.workspace || card.workspace || '',
+            updatedAt: Number(card.updatedAt) || Date.now(),
+          });
+          try {
+            if (typeof rwHelpers?.executeRemoteEntityActionOnPeer === 'function') {
+              rwHelpers.executeRemoteEntityActionOnPeer(targetWs, {
+                entityAction: 'renameSession',
+                sessionId: card.sessionId,
+                title: cleanTitle,
+              });
+            } else {
+              const res = await callApi('remoteEntityAction', {
+                deviceId: card.deviceId,
+                entityAction: 'renameSession',
+                sessionId: card.sessionId,
+                title: cleanTitle,
+              });
+              if (res?.ok === false) throw new Error(res.error || '远端重命名失败');
+            }
+            return { ok: true, isLocal: false, title: cleanTitle };
+          } catch (error) {
+            if (prevTitle) rwStore?.sessionTitleOverrides?.set?.(card.sessionId, prevTitle);
+            else rwStore?.sessionTitleOverrides?.delete?.(card.sessionId);
+            rwHelpers?.notifyStoreListeners?.();
+            return { ok: false, error: error?.message || '远端重命名失败' };
+          }
+        }
+
+        // 本机会话：对齐 DSH 原生 WorkspaceBrowser 的 sessions.using(id, { source: 'workspaceOperation' }, ...)
+        const hostCtx = ctx || rwHelpers?.store?.hostCtx || null;
+        const uiWorkspace = hostCtx?.get?.('uiWorkspace') || hostCtx?.uiWorkspace || null;
+        const sessionsSvc = hostCtx?.get?.('sessions') || hostCtx?.sessions || uiWorkspace?.sessions || null;
+        try {
+          if (typeof sessionsSvc?.using === 'function') {
+            const res = await sessionsSvc.using(
+              card.sessionId,
+              { source: 'workspaceOperation' },
+              (reference) => reference?.binding?.session?.rename?.(cleanTitle),
+            );
+            if (res && res.ok === false) {
+              throw new Error(res?.error?.message || res?.error || '重命名失败');
+            }
+            return { ok: true, isLocal: true, title: cleanTitle };
+          }
+          if (typeof sessionsSvc?.binding === 'function') {
+            const liveSess = sessionsSvc.binding(card.sessionId)?.session;
+            if (typeof liveSess?.rename === 'function') {
+              const res = await liveSess.rename(cleanTitle);
+              if (res && res.ok === false) throw new Error(res?.error?.message || res?.error || '重命名失败');
+              return { ok: true, isLocal: true, title: cleanTitle };
+            }
+          }
+          if (typeof sessionsSvc?.rename === 'function') {
+            const res = await sessionsSvc.rename(card.sessionId, cleanTitle);
+            if (res && res.ok === false) throw new Error(res?.error?.message || res?.error || '重命名失败');
+            return { ok: true, isLocal: true, title: cleanTitle };
+          }
+          return { ok: false, error: '当前页面未就绪会话重命名服务' };
+        } catch (error) {
+          return { ok: false, error: error?.message || '重命名失败' };
+        }
       }
 
       // 几何居中的 24x24 刷新图标，圆心定位于 (12, 12)，半径 8，避免图标偏向按钮右下角
@@ -135,69 +383,6 @@
         };
       }
 
-      function TodoHeaderActionInner() {
-        const [open, setOpen] = useTodoPanelOpen();
-        const buttonRef = useRef(null);
-        const pointerToggled = useRef(false);
-        const updateAnchor = useCallback(() => {
-          const button = buttonRef.current;
-          // DSH 的 [data-slot] 节点固定为 display:contents（宽高与坐标全为 0），必须测量真实 <header> 与按钮自身。
-          const header = button?.closest?.('header');
-          const headerRect = header?.getBoundingClientRect?.();
-          const buttonRect = button?.getBoundingClientRect?.();
-          const validHeaderRect = headerRect && headerRect.width > 0 && headerRect.height > 0 ? headerRect : null;
-          const validButtonRect = buttonRect && buttonRect.width > 0 && buttonRect.height > 0 ? buttonRect : null;
-          const rect = validHeaderRect || validButtonRect;
-          if (!rect) return;
-          const right = Math.max(8, window.innerWidth - rect.right + 12);
-          const top = (validButtonRect ? validButtonRect.bottom : rect.bottom) + 8;
-          setTodoPanelAnchor({ top, right });
-        }, []);
-        useEffect(() => {
-          updateAnchor();
-          const button = buttonRef.current;
-          const header = button?.closest?.('header') || button;
-          const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(updateAnchor) : null;
-          if (header) observer?.observe(header);
-          window.addEventListener('resize', updateAnchor);
-          return () => {
-            observer?.disconnect();
-            window.removeEventListener('resize', updateAnchor);
-          };
-        }, [updateAnchor]);
-        const toggle = () => {
-          updateAnchor();
-          setOpen(!open);
-        };
-        return h('button', {
-          type: 'button',
-          ref: buttonRef,
-          className: 'dsh-au-todo-toggle',
-          // 部分移动宿主会把 header 内的 click 交给手势层；优先在 PointerDown 切换，click 仅补键盘操作。
-          onPointerDown: (event) => {
-            if (event.button !== 0) return;
-            pointerToggled.current = true;
-            toggle();
-          },
-          // Pointer Events 不可用的旧移动 WebView 由 touchstart 覆盖；支持 Pointer 的浏览器不会重复切换。
-          onTouchStart: () => {
-            if (pointerToggled.current) return;
-            pointerToggled.current = true;
-            toggle();
-          },
-          onClick: () => {
-            if (pointerToggled.current) {
-              pointerToggled.current = false;
-              return;
-            }
-            toggle();
-          },
-          title: open ? '收起跨设备 Todo' : '打开跨设备 Todo',
-          'aria-label': open ? '收起跨设备 Todo' : '打开跨设备 Todo',
-          'aria-expanded': open,
-        }, h(TodoPanelIcon, { open }));
-      }
-
       function isControlledFrame() {
         try {
           if (window.top && window.top !== window) return true;
@@ -207,104 +392,8 @@
         return typeof window.name === 'string' && window.name.startsWith(CONTROLLED_FRAME_PREFIX);
       }
 
-      /** 识别移动端/触屏环境：禁用 HTML5 拖拽抢占触摸点击，并在跳转对话后自动收起全屏面板。 */
-      function isMobileOrTouchViewport() {
-        if (typeof window === 'undefined') return false;
-        if (Number(window.innerWidth) > 0 && Number(window.innerWidth) <= 768) return true;
-        const coarse = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
-        return Boolean(coarse);
-      }
-
       function ensureStyles() {
-        let style = document.getElementById(STYLE_ID);
-        if (!style) {
-          style = document.createElement('style');
-          style.id = STYLE_ID;
-          document.head.appendChild(style);
-        }
-        style.textContent = `
-          .dsh-au-todo-dock { position:fixed; z-index:40; top:64px; right:12px; width:min(400px,calc(100vw - 24px)); color:#e5e7eb; font:12px/1.4 ui-sans-serif,system-ui,sans-serif; -webkit-app-region:no-drag; }
-          .dsh-au-todo-panel { overflow:hidden; border:1px solid #34415c; border-radius:10px; background:#121722f5; box-shadow:0 16px 46px #0009; }
-          .dsh-au-todo-head { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:9px 10px; border-bottom:1px solid #2a3449; user-select:none; -webkit-user-select:none; }
-          .dsh-au-todo-title { display:flex; align-items:center; gap:7px; font-weight:700; color:#f8fafc; }
-          .dsh-au-todo-actions { display:flex; gap:5px; }
-          /* 独立悬浮入口也复用宿主颜色，不能在浅色页面上留下深色按钮块。 */
-          .dsh-au-todo-icon, .dsh-au-todo-toggle { display:inline-flex; align-items:center; justify-content:center; min-width:28px; height:28px; padding:0 6px; border:1px solid var(--dsw-alias-border-l2,#334155); border-radius:6px; background:var(--dsw-alias-bg-layer-1,#1a2130); color:var(--dsw-alias-label-secondary,#b8c5d8); cursor:pointer; -webkit-app-region:no-drag; }
-          .dsh-au-todo-icon { width:28px; padding:0; line-height:0; }
-          .dsh-au-todo-icon svg, .dsh-au-todo-toggle svg { display:block; margin:auto; flex:none; }
-          .dsh-au-todo-toggle:hover, .dsh-au-todo-icon:hover { border-color:var(--dsw-alias-state-business-primary,#3b82f6); background:var(--dsw-alias-interactive-bg-hover-solid,#172947); color:var(--dsw-alias-label-primary,#dbeafe); }
-          .dsh-au-todo-toggle[aria-expanded="true"] { border-color:var(--dsw-alias-state-business-primary,#3b82f6); background:var(--dsw-alias-state-business-tertiary,#172947); color:var(--dsw-alias-label-primary,#dbeafe); }
-          .dsh-au-todo-toggle:focus-visible, .dsh-au-todo-icon:focus-visible, .dsh-au-todo-summary:focus-visible, .dsh-au-todo-jump:focus-visible { outline:2px solid var(--dsw-alias-state-business-primary,#3b82f6); outline-offset:2px; }
-          /* 单卡约 100px：列表最多露出 6 条，更多记录只在内部滚动。 */
-          .dsh-au-todo-list { max-height:min(666px,calc(100dvh - 132px)); overflow-y:auto; padding:8px; display:flex; flex-direction:column; gap:8px; }
-          .dsh-au-todo-card { border:1px solid rgba(255,255,255,0.08); border-radius:9px; background:#141923; padding:10px 12px; cursor:pointer; touch-action:manipulation; transition:border-color .15s ease, background-color .15s ease, box-shadow .15s ease; }
-          .dsh-au-todo-card:hover, .dsh-au-todo-card[data-drop-target="true"] { border-color:rgba(96,165,250,0.4); background:#171e2c; }
-          /* 当前选中的会话：清晰的高级蓝线边框 */
-          .dsh-au-todo-card[data-selected="true"] { border-color:#3b82f6; background:#162032; box-shadow:0 0 0 1px #3b82f6, 0 4px 16px rgba(0,0,0,0.3); }
-          .dsh-au-todo-card[data-selected="true"] .dsh-au-todo-name { color:#ffffff; }
-          /* 置顶卡片：克制柔和的香槟金微描边，告别大面积土黄底 */
-          .dsh-au-todo-card[data-pinned="true"] { border-color:rgba(245,158,11,0.35); background:#181c24; box-shadow:inset 0 1px 0 rgba(245,158,11,0.15); }
-          .dsh-au-todo-card[data-pinned="true"]:hover { border-color:rgba(245,158,11,0.55); background:#1c202a; }
-          .dsh-au-todo-card[data-pinned="true"][data-selected="true"] { border-color:#3b82f6; box-shadow:0 0 0 1px #3b82f6, inset 0 1px 0 rgba(245,158,11,0.2); }
-          .dsh-au-todo-card-top { display:flex; align-items:center; gap:8px; min-width:0; }
-          .dsh-au-todo-name { min-width:0; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:14px; line-height:1.4; font-weight:600; color:#f1f5f9; letter-spacing:-0.01em; }
-          .dsh-au-todo-jump { flex:none; display:inline-flex; align-items:center; justify-content:center; height:22px; padding:0 8px; border:1px solid rgba(59,130,246,0.4); border-radius:4px; background:#2563eb; color:#ffffff; font-size:11px; font-weight:600; line-height:1; cursor:pointer; white-space:nowrap; touch-action:manipulation; -webkit-tap-highlight-color:transparent; transition:background-color .15s ease; }
-          .dsh-au-todo-jump:hover { background:#1d4ed8; border-color:#60a5fa; }
-          /* 正文内容的显示先隐藏 */
-          .dsh-au-todo-summary { display:none !important; width:100%; max-width:100%; overflow:hidden; margin:3px 0 0; padding:0; border:0; background:none; color:#98a7bc; font:inherit; line-height:1.45; text-align:left; text-overflow:ellipsis; white-space:nowrap; cursor:zoom-in; }
-          .dsh-au-todo-card[data-expanded="true"] .dsh-au-todo-summary { max-height:14.5em; overflow-y:auto; white-space:pre-wrap; overflow-wrap:anywhere; cursor:zoom-out; scrollbar-color:#64748b transparent; }
-          .dsh-au-todo-meta { display:flex; align-items:center; gap:6px; margin-top:8px; color:#8592a6; font-size:11px; overflow:hidden; flex-wrap:nowrap; }
-          .dsh-au-todo-meta span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-          .dsh-au-todo-meta .dsh-au-todo-dot { width:6px; height:6px; margin-right:1px; flex:none; }
-          .dsh-au-todo-workspace-tag { display:inline-flex; align-items:center; max-width:130px; height:18px; padding:0 6px; border-radius:4px; background:rgba(255,255,255,0.05); border:1px solid rgba(255,255,255,0.08); color:#cbd5e1; font-size:10.5px; font-weight:500; flex:0 1 auto; }
-          .dsh-au-todo-device-badge { flex:0 0 auto; max-width:130px; }
-          .dsh-au-todo-time { margin-left:auto; flex:none; color:#64748b; font-size:11px; }
-          .dsh-au-todo-priority-row { display:flex; align-items:center; gap:4px; margin-top:8px; width:100%; box-sizing:border-box; }
-          .dsh-au-todo-priority-pill { flex:1 1 0; min-width:0; height:22px; padding:0; border:1px solid rgba(255,255,255,0.06); border-radius:4px; background:rgba(255,255,255,0.03); color:#64748b; font-size:11px; font-weight:500; cursor:pointer; display:inline-flex; align-items:center; justify-content:center; transition:all .12s ease; user-select:none; }
-          .dsh-au-todo-priority-pill:hover { border-color:rgba(255,255,255,0.15); background:rgba(255,255,255,0.06); color:#cbd5e1; }
-          /* 选中态：极度清晰醒目的纯色高光药丸，一眼即知 */
-          .dsh-au-todo-priority-pill.selected { border-color:#3b82f6 !important; background:#2563eb !important; color:#ffffff !important; font-weight:700 !important; box-shadow:0 1px 6px rgba(37,99,235,0.4); }
-          .dsh-au-todo-priority-pill.selected[data-priority="P0"] { border-color:#ef4444 !important; background:#dc2626 !important; color:#ffffff !important; box-shadow:0 1px 6px rgba(220,38,38,0.45); }
-          .dsh-au-todo-priority-pill.selected[data-priority="P1"] { border-color:#f97316 !important; background:#ea580c !important; color:#ffffff !important; box-shadow:0 1px 6px rgba(234,88,12,0.45); }
-          .dsh-au-todo-priority-pill.selected[data-priority="P2"] { border-color:#3b82f6 !important; background:#2563eb !important; color:#ffffff !important; box-shadow:0 1px 6px rgba(37,99,235,0.4); }
-          .dsh-au-todo-pinned-label { flex:none; padding:1px 6px; border:1px solid rgba(245,158,11,0.4); border-radius:999px; background:rgba(245,158,11,0.12); color:#fbbf24; font-size:10px; font-weight:600; line-height:1.3; }
-          .dsh-au-todo-dot { width:6px; height:6px; border-radius:50%; background:#10b981; flex:none; }
-          .dsh-au-todo-dot.done { background:#38bdf8; box-shadow:0 0 6px rgba(56,189,248,.6); } .dsh-au-todo-dot.busy { background:#f59e0b; box-shadow:0 0 6px rgba(245,158,11,.6); } .dsh-au-todo-dot.error { background:#ef4444; box-shadow:0 0 6px rgba(239,68,68,.6); } .dsh-au-todo-dot.waiting { background:#a855f7; box-shadow:0 0 6px rgba(168,85,247,.6); }
-          .dsh-au-todo-queue { display:flex; flex-direction:column; gap:3px; margin-top:6px; padding:5px 7px; border-left:2px solid #3b82f6; border-radius:3px; background:rgba(0,0,0,0.25); color:#cbd5e1; }
-          .dsh-au-todo-queue-label { color:#93c5fd; font-size:10px; font-weight:600; }
-          .dsh-au-todo-queue-item { display:-webkit-box; overflow:hidden; white-space:pre-wrap; overflow-wrap:anywhere; -webkit-box-orient:vertical; -webkit-line-clamp:2; font-size:11.5px; }
-          .dsh-au-todo-queue-more { color:#64748b; font-size:10px; }
-          .dsh-au-todo-card-actions { display:flex; gap:6px; min-width:0; margin-top:8px; }
-          .dsh-au-todo-btn { min-width:0; flex:1 1 0; height:26px; padding:0 8px; border:1px solid rgba(255,255,255,0.08); border-radius:5px; background:rgba(255,255,255,0.04); color:#cbd5e1; font:inherit; font-size:11.5px; font-weight:500; cursor:pointer; white-space:nowrap; touch-action:manipulation; display:inline-flex; align-items:center; justify-content:center; transition:all .15s ease; }
-          .dsh-au-todo-btn:hover { background:rgba(255,255,255,0.08); border-color:rgba(255,255,255,0.16); color:#f8fafc; }
-          .dsh-au-todo-btn.stash { border-color:rgba(245,158,11,0.25); background:rgba(245,158,11,0.08); color:#fde68a; }
-          .dsh-au-todo-btn.stash:hover { border-color:rgba(245,158,11,0.45); background:rgba(245,158,11,0.16); color:#ffffff; }
-          .dsh-au-todo-btn.complete { border-color:rgba(16,185,129,0.25); background:rgba(16,185,129,0.08); color:#6ee7b7; }
-          .dsh-au-todo-btn.complete:hover { border-color:rgba(16,185,129,0.45); background:rgba(16,185,129,0.16); color:#ffffff; }
-          .dsh-au-todo-btn.interrupt { border-color:rgba(239,68,68,0.3); background:rgba(239,68,68,0.1); color:#fca5a5; }
-          .dsh-au-todo-btn.interrupt:hover { border-color:rgba(239,68,68,0.5); background:rgba(239,68,68,0.2); color:#ffffff; }
-          .dsh-au-todo-notice { margin:6px 7px 0; padding:6px 8px; border:1px solid #f59e0b66; border-radius:6px; background:#451a03aa; color:#fde68a; font-size:11px; }
-          .dsh-au-todo-empty { padding:22px 12px; color:#94a3b8; text-align:center; }
-          /* 首次加载占位：转圈 + 文字，避免空列表被误认为“没有数据”。 */
-          .dsh-au-todo-loading { display:flex; align-items:center; justify-content:center; gap:8px; padding:22px 12px; color:#94a3b8; }
-          .dsh-au-todo-spinner { width:16px; height:16px; border:2px solid #334155; border-top-color:#60a5fa; border-radius:50%; animation:dsh-au-todo-spin 0.8s linear infinite; }
-          @keyframes dsh-au-todo-spin { to { transform:rotate(360deg); } }
-          /* 手机上仍由顶部图标打开同一浮动面板，而非切换到全屏或常驻遮挡。 */
-          @media (max-width:768px) {
-            .dsh-au-todo-dock { top:54px; right:8px; width:calc(100vw - 16px); max-width:400px; font-size:13px; }
-            .dsh-au-todo-panel { max-height:calc(100dvh - 70px); }
-            .dsh-au-todo-head { min-height:40px; box-sizing:border-box; padding:8px 10px; }
-            .dsh-au-todo-list { max-height:calc(100dvh - 122px); padding:6px; gap:7px; }
-            .dsh-au-todo-card { padding:9px; }
-            .dsh-au-todo-name { font-size:15px; }
-            .dsh-au-todo-jump { min-height:28px; padding:3px 10px; font-size:12px; }
-            .dsh-au-todo-meta { gap:5px; }
-            .dsh-au-todo-workspace { max-width:26%; }
-            .dsh-au-todo-input, .dsh-au-todo-btn { min-height:36px; font-size:13px; }
-            .dsh-au-todo-card-actions { gap:5px; }
-          }
-          @media (prefers-reduced-motion: reduce) { .dsh-au-todo-card { transition:none; } .dsh-au-todo-spinner { animation-duration:2.4s; } }
-        `;
+        // 侧栏「最近」分组样式已统一收敛到 02-styles.js，避免重复注入硬编码深色浮动面板样式。
       }
 
       /** 同源 API 失败必须显式抛出，避免公网入口路由异常被误呈现为“空列表”。 */
@@ -345,15 +434,59 @@
         return requestPromise;
       }
 
-      function relativeTime(timestamp) {
+      function formatCompactRecentTime(timestamp) {
         const seconds = Math.max(0, Math.floor((Date.now() - Number(timestamp || Date.now())) / 1000));
         if (seconds < 60) return '刚刚';
-        if (seconds < 3600) return `${Math.floor(seconds / 60)} 分钟前`;
-        if (seconds < 86400) return `${Math.floor(seconds / 3600)} 小时前`;
-        return `${Math.floor(seconds / 86400)} 天前`;
+        if (seconds < 3600) return `${Math.floor(seconds / 60)}m`;
+        if (seconds < 86400) return `${Math.floor(seconds / 3600)}h`;
+        return `${Math.floor(seconds / 86400)}d`;
       }
 
       const TODO_RECENT_WINDOW_MS = 48 * 60 * 60 * 1000;
+      const RECENT_HIGH_PRIORITIES = new Set(['P0', 'P1', 'P2']);
+
+      function normalizeRecentPriority(priority) {
+        return RECENT_HIGH_PRIORITIES.has(priority) ? priority : '';
+      }
+
+      function isPinnedOrHighPriority(card) {
+        return Boolean(card && (card.pinned === true || normalizeRecentPriority(card.priority)));
+      }
+
+      function isActiveCardStatus(status) {
+        return status === 'busy' || status === 'running' || status === 'waiting' || status === 'error' || status === 'done';
+      }
+
+      /** 将「最近分组」卡片状态映射为 DSH 原生 StateDot 的 state 与中文提示；空闲态返回 null 不显示灯。 */
+      function resolveRecentNativeStatusDot(status) {
+        if (status === 'busy' || status === 'running') return { state: 'ongoing', label: '运行中' };
+        if (status === 'done') return { state: 'done', label: '已完成未读' };
+        if (status === 'waiting') return { state: 'warning', label: '等待处理' };
+        if (status === 'error') return { state: 'error', label: '执行报错' };
+        return null;
+      }
+
+      /** 计算点击「展开其余」后的下一批动态可见条数（每次按步长递增，直到覆盖全部）。 */
+      function getNextRecentDynamicLimit(currentLimit, totalCount, step = RECENT_DYNAMIC_STEP, baseLimit = RECENT_DYNAMIC_LIMIT) {
+        const safeBase = Math.max(1, Number(baseLimit) || RECENT_DYNAMIC_LIMIT);
+        const safeStep = Math.max(1, Number(step) || RECENT_DYNAMIC_STEP);
+        const safeCurrent = Math.max(safeBase, Number(currentLimit) || safeBase);
+        const safeTotal = Math.max(0, Number(totalCount) || 0);
+        if (safeCurrent >= safeTotal) return safeCurrent;
+        return Math.min(safeTotal, safeCurrent + safeStep);
+      }
+
+      /** 外部定位某条动态对话时，仅将可见条数按步长向上抬升到刚好覆盖该条，不一次性全铺开。 */
+      function getRevealRecentDynamicLimit(currentLimit, targetIndex, step = RECENT_DYNAMIC_STEP, baseLimit = RECENT_DYNAMIC_LIMIT) {
+        const safeBase = Math.max(1, Number(baseLimit) || RECENT_DYNAMIC_LIMIT);
+        const safeStep = Math.max(1, Number(step) || RECENT_DYNAMIC_STEP);
+        const safeCurrent = Math.max(safeBase, Number(currentLimit) || safeBase);
+        if (!Number.isInteger(targetIndex) || targetIndex < 0) return safeCurrent;
+        const required = targetIndex + 1;
+        if (required <= safeCurrent) return safeCurrent;
+        const batches = Math.ceil((required - safeBase) / safeStep);
+        return safeBase + batches * safeStep;
+      }
 
       function todoTimestamp(value) {
         if (typeof value === 'number' && Number.isFinite(value)) return value;
@@ -371,59 +504,57 @@
         return Number.isFinite(updatedAt) && updatedAt >= now - TODO_RECENT_WINDOW_MS && updatedAt <= now;
       }
 
+      /** 固定、P0–P2 高优或运行/待确认/未读/报错状态免疫 48h 退场，仅普通空闲对话在超 48h 后自动移出。 */
+      function isEligibleRecentCard(card, now = Date.now()) {
+        if (!card) return false;
+        if (isPinnedOrHighPriority(card) || isActiveCardStatus(card.status)) return true;
+        return isRecentTodoCard(card, now);
+      }
+
       function todoStatusRank(card) {
         const status = card?.status || 'idle';
         if (status === 'error') return 0;
         if (status === 'waiting') return 1;
         if (status === 'done') return 2;
         if (status === 'busy' || status === 'running') return 3;
-        if (Array.isArray(card?.todos) && card.todos.some((todo) => typeof todo?.text === 'string' && todo.text.trim())) {
-          return 4;
-        }
-        return 5;
+        return 4;
       }
 
-      /** 客户端对实时补齐的卡片再次限时，并立即剔除已隐藏空闲卡或已完成卡，防止变回绿灯后残留在面板上。 */
+      /** 客户端对实时补齐的卡片再次限时，并立即剔除已隐藏空闲卡或已完成卡，防止变回绿灯后残留在列表上。 */
       function isHiddenIdleCard(card) {
         return card?.hidden === true && (!card.status || card.status === 'idle');
       }
 
+      /** 隐式双层分组：上半段放固定或 P0–P2 高优对话，下半段放动态活跃对话。 */
+      function partitionRecentCards(cards, now = Date.now()) {
+        const prioRank = { P0: 0, P1: 1, P2: 2 };
+        const valid = (Array.isArray(cards) ? cards : []).filter(
+          (card) => card && !isHiddenIdleCard(card) && !completedTodoSessions.has(todoCompletionKey(card)) && isEligibleRecentCard(card, now)
+        );
+        const pinnedCards = [];
+        const dynamicCards = [];
+        for (const card of valid) {
+          if (isPinnedOrHighPriority(card)) pinnedCards.push(card);
+          else dynamicCards.push(card);
+        }
+        pinnedCards.sort((left, right) => {
+          const lp = prioRank[normalizeRecentPriority(left.priority)] ?? 3;
+          const rp = prioRank[normalizeRecentPriority(right.priority)] ?? 3;
+          return (lp - rp)
+            || (Number(right.pinned === true) - Number(left.pinned === true))
+            || (todoStatusRank(left) - todoStatusRank(right))
+            || (Number(right.updatedAt || 0) - Number(left.updatedAt || 0));
+        });
+        dynamicCards.sort((left, right) =>
+          (todoStatusRank(left) - todoStatusRank(right))
+          || (Number(right.updatedAt || 0) - Number(left.updatedAt || 0))
+        );
+        return { pinnedCards, dynamicCards };
+      }
+
       function sortCardsForDisplay(cards) {
-        const rank = { P0: 0, P1: 1, P2: 2, P3: 3, P4: 4, P5: 5, P6: 6, P7: 7, P8: 8 };
-        const now = Date.now();
-        return [...cards]
-          .filter((card) => card && !isHiddenIdleCard(card) && !completedTodoSessions.has(todoCompletionKey(card)) && isRecentTodoCard(card, now))
-          .sort((left, right) =>
-            (rank[left.priority] ?? 4) - (rank[right.priority] ?? 4)
-            || Number(right.pinned === true) - Number(left.pinned === true)
-            || todoStatusRank(left) - todoStatusRank(right)
-            || Number(left.sortOrder) - Number(right.sortOrder)
-            || Number(right.updatedAt) - Number(left.updatedAt));
-      }
-
-      /** 卡片正文只展示实际待发 Todo，不再只显示数量。 */
-      function visibleTodos(todos) {
-        return Array.isArray(todos) ? todos.filter((todo) => typeof todo?.text === 'string' && todo.text.trim()).slice(0, 2) : [];
-      }
-
-      /** 多行 Todo 输入随内容增长；清空后由调用方复位为单行。 */
-      function resizeTodoInput(element) {
-        if (!(element instanceof HTMLTextAreaElement)) return;
-        element.style.height = 'auto';
-        element.style.height = `${Math.min(element.scrollHeight, 128)}px`;
-      }
-
-      /** 以实际响应式面板宽度约束拖动坐标，移动端不会被拖到屏幕外。 */
-      function clampDockPosition(position) {
-        const width = Math.min(380, Math.max(180, window.innerWidth - 16));
-        return {
-          top: Math.min(Math.max(8, Number(position?.top) || DEFAULT_DOCK_POSITION.top), Math.max(8, window.innerHeight - 80)),
-          left: Math.min(Math.max(8, Number(position?.left) || window.innerWidth - width - 8), Math.max(8, window.innerWidth - width - 8)),
-        };
-      }
-
-      function readDockPosition() {
-        try { return clampDockPosition(JSON.parse(localStorage.getItem(DOCK_POSITION_KEY) || 'null')); } catch { return clampDockPosition(null); }
+        const { pinnedCards, dynamicCards } = partitionRecentCards(cards);
+        return [...pinnedCards, ...dynamicCards];
       }
 
       /** 优先调用 DSH 官方 uiWorkspace.openSession；返回可观察结果以避免导航静默失败。 */
@@ -443,6 +574,60 @@
         }
         console.warn('[dsh-au-todo] uiWorkspace.openSession is unavailable for session:', sessionId);
         return { ok: false, error: '当前页面未就绪 uiWorkspace.openSession 导航服务，请刷新或重启 DSH' };
+      }
+
+      /** 将草稿文本写入 DSH 原生会话草稿存储键，保留已有其他字段，打开会话时自动预填进输入框且不发送。 */
+      function writeConversationDraftToLocalStorage(sessionId, draftText, storage = typeof localStorage !== 'undefined' ? localStorage : null) {
+        const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
+        if (!sid || typeof draftText !== 'string' || !storage || typeof storage.setItem !== 'function') return false;
+        const storageKey = `dsh.conversation.${sid}`;
+        let nextPayload = { draft: draftText };
+        try {
+          const raw = typeof storage.getItem === 'function' ? storage.getItem(storageKey) : null;
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              nextPayload = { ...parsed, draft: draftText };
+            }
+          }
+        } catch {}
+        try {
+          storage.setItem(storageKey, JSON.stringify(nextPayload));
+          return true;
+        } catch {
+          return false;
+        }
+      }
+
+      /** 复制导出日志路径到剪贴板，优先 Clipboard API 并优雅回退，绝不抛错阻断主流程。 */
+      async function copyExportPathToClipboard(filePath) {
+        const text = typeof filePath === 'string' ? filePath : '';
+        if (!text) return false;
+        try {
+          if (typeof navigator !== 'undefined' && typeof navigator.clipboard?.writeText === 'function') {
+            await navigator.clipboard.writeText(text);
+            return true;
+          }
+        } catch {}
+        try {
+          if (typeof fallbackCopyText === 'function' && fallbackCopyText(text)) return true;
+        } catch {}
+        try {
+          if (typeof document !== 'undefined' && document.body && typeof document.createElement === 'function') {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            ta.setAttribute('readonly', '');
+            ta.style.position = 'fixed';
+            ta.style.opacity = '0';
+            ta.style.pointerEvents = 'none';
+            document.body.appendChild(ta);
+            ta.select();
+            const ok = typeof document.execCommand === 'function' ? document.execCommand('copy') : false;
+            ta.remove();
+            return Boolean(ok);
+          }
+        } catch {}
+        return false;
       }
 
       /** 判断卡片是否属于当前宿主本机，防止本机 instanceId 被误走远程 iframe 分支。 */
@@ -829,6 +1014,9 @@
             && window.name !== `${CONTROLLED_FRAME_PREFIX}${event.data.deviceId}`) {
             return;
           }
+          if (typeof event.data.draftText === 'string' && event.data.draftText && event.data.sessionId) {
+            writeConversationDraftToLocalStorage(event.data.sessionId, event.data.draftText);
+          }
           openNativeSession(event.data.sessionId);
           confirmLocalSessionNow(event.data.sessionId, { force: true });
         };
@@ -872,8 +1060,9 @@
             // A background/preheated mainView retention is not a user opening the completed conversation.
             if (nextSessionId && isLocalViewVisible()) {
               confirmInteraction(nextSessionId, true);
-              if (!isControlledFrame()) {
-                remoteWorkspacesClient?.helpers?.scrollSidebarToSession?.(nextSessionId, { isLocal: true });
+              if (!isControlledFrame() && Date.now() > suppressAutoScrollUntil) {
+                // 命中「最近」分组时滚动到顶部最近条目；不在「最近」里则保持原位与底部默认选中，不再强行拉滚底部树。
+                revealSessionInRecentGroup(nextSessionId, { deviceId: globalLocalDeviceId || 'local', expand: true });
               }
             }
           }
@@ -948,25 +1137,36 @@
       let globalCycleCursor = -1;
       let globalCardsFetchedOnce = false;
 
-      /** 同步 Todo 面板卡片选中状态至远程工作区 store 与左侧原生侧边栏，打通双向高亮与会话导航。 */
-      function syncSidebarSelectionFromTodo(card, isLocal) {
+      /** 同步卡片选中状态至远程工作区 store 与左侧栏：优先滚到顶部「最近」分组条目并选中，未命中时才回退旧底部滚动。 */
+      function syncSidebarSelectionFromTodo(card, isLocal, { scrollSidebar = true } = {}) {
         if (!card?.sessionId) return;
         const rwHelpers = typeof remoteWorkspacesClient !== 'undefined' ? remoteWorkspacesClient.helpers : null;
         const store = rwHelpers?.store;
+        // 只要目标在「最近」分组中（含 Ctrl+Delete 快捷键切换），统一滚向顶部「最近」并禁用底部工作区滚动
+        const revealedInRecent = revealSessionInRecentGroup(card.sessionId, {
+          deviceId: isLocal ? (globalLocalDeviceId || 'local') : (card.deviceId || ''),
+          expand: true,
+        });
+        const shouldSkipBottomScroll = !scrollSidebar || revealedInRecent;
+        if (shouldSkipBottomScroll) {
+          suppressAutoScrollUntil = Date.now() + 900;
+        }
         if (isLocal) {
           if (store && store.activeDeviceId) {
             store.activeDeviceId = null;
             rwHelpers.notifyStoreListeners?.();
           }
-          rwHelpers?.scrollSidebarToSession?.(card.sessionId, { isLocal: true, workspaceId: card.workspaceId || '' });
+          if (!shouldSkipBottomScroll) {
+            rwHelpers?.scrollSidebarToSession?.(card.sessionId, { isLocal: true, workspaceId: card.workspaceId || '' });
+          }
           return;
         }
         if (typeof rwHelpers?.syncExternalRemoteSelection === 'function') {
-          rwHelpers.syncExternalRemoteSelection(card);
+          rwHelpers.syncExternalRemoteSelection(card, document, { skipScroll: shouldSkipBottomScroll });
         }
       }
 
-      function dispatchDeviceAndSessionGlobal(card, { localDeviceId = globalLocalDeviceId, openSession = openWorkspaceSession } = {}) {
+      function dispatchDeviceAndSessionGlobal(card, { localDeviceId = globalLocalDeviceId, openSession = openWorkspaceSession, scrollSidebar = true } = {}) {
         const markVisited = (devId) => {
           if (typeof window === 'undefined') return;
           const set = window[INITIAL_FOCUS_VISITS_KEY] instanceof Set
@@ -977,7 +1177,7 @@
         const effectiveLocalId = localDeviceId || globalLocalDeviceId;
         const isLocal = isLocalCard(card, effectiveLocalId);
         // 同步侧边栏与远端 store 状态
-        syncSidebarSelectionFromTodo(card, isLocal);
+        syncSidebarSelectionFromTodo(card, isLocal, { scrollSidebar });
         if (!isLocal) {
           markVisited(card.deviceId);
           window.dispatchEvent(new CustomEvent(DEVICE_SELECT_EVENT, { detail: { deviceId: card.deviceId } }));
@@ -1021,15 +1221,12 @@
         openNativeSession(card.sessionId, openSession);
       }
 
-      async function navigateToCardGlobal(card, { confirm = true, localDeviceId = globalLocalDeviceId, openSession = openWorkspaceSession } = {}) {
+      async function navigateToCardGlobal(card, { confirm = true, localDeviceId = globalLocalDeviceId, openSession = openWorkspaceSession, scrollSidebar = true } = {}) {
         if (!card?.sessionId) return;
-        if (isMobileOrTouchViewport()) {
-          setTodoPanelOpen(false);
-        }
         if (typeof window?.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
           window.dispatchEvent(new CustomEvent('dsh-au:todo-card-navigated', { detail: { card } }));
         }
-        dispatchDeviceAndSessionGlobal(card, { localDeviceId, openSession });
+        dispatchDeviceAndSessionGlobal(card, { localDeviceId, openSession, scrollSidebar });
         if (confirm && (card.status === 'done' || card.status === 'error')) {
           const effectiveLocalId = localDeviceId || globalLocalDeviceId;
           if (!isLocalCard(card, effectiveLocalId)) {
@@ -1132,9 +1329,9 @@
           void cycleWaitingSessionGlobal();
         };
 
-        // 仅在面板已打开或此前已拉取过时才触发网络刷新，彻底解耦全局快捷键与后台静默扫盘
+        // 仅在最近分组展开或此前已拉取过时才触发网络刷新，避免后台静默扫盘
         const onRefreshState = () => {
-          if (todoPanelOpen || globalCardsFetchedOnce) {
+          if (!recentCollapsed || globalCardsFetchedOnce) {
             void syncGlobalCards();
           }
         };
@@ -1158,6 +1355,7 @@
             const auSnap = typeof window !== 'undefined' ? window.__dshAuLastStateSnap : null;
             globalCachedCards = sortCardsForDisplay(reconcileCardsWithAuSnap(applyTodoCompletionState(data), auSnap, globalLocalDeviceId));
             globalCardsFetchedOnce = true;
+            notifyRecentStateChanged();
           }
         };
 
@@ -1205,72 +1403,410 @@
         return { deviceId, sessionId };
       }
 
-      /** 只滚动 TODO 的内部列表，并仅移动让卡片进入可见区所需的距离，不改变页面或输入焦点。 */
-      function revealTodoCard(list, card) {
-        if (!list || !card || list.clientHeight <= 0) return false;
-        const top = list.getBoundingClientRect().top + list.clientTop;
-        const bottom = top + list.clientHeight;
-        const bounds = card.getBoundingClientRect();
-        if (bounds.top < top || bounds.height > list.clientHeight) list.scrollTop += bounds.top - top;
-        else if (bounds.bottom > bottom) list.scrollTop += bounds.bottom - bottom;
+      const recentStateListeners = new Set();
+
+      /** 广播「最近」状态变更，同步左侧顶部列表与底部会话行的一键固定按钮高亮。 */
+      function notifyRecentStateChanged() {
+        for (const listener of [...recentStateListeners]) {
+          try { listener(globalCachedCards); } catch {}
+        }
+        if (typeof window?.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+          window.dispatchEvent(new CustomEvent(RECENT_STATE_CHANGED_EVENT, { detail: { cards: globalCachedCards } }));
+        }
+      }
+
+      /** 判断某设备会话当前是否已「固定到最近」。 */
+      function isSessionPinnedToRecent(deviceId, sessionId) {
+        if (!sessionId) return false;
+        const targetLocal = !deviceId || deviceId === 'local' || (globalLocalDeviceId && deviceId === globalLocalDeviceId);
+        return globalCachedCards.some((card) =>
+          card?.sessionId === sessionId
+          && card.pinned === true
+          && (targetLocal ? isLocalCard(card, globalLocalDeviceId) : card.deviceId === deviceId)
+        );
+      }
+
+      /** 从底部原生会话行或顶部条目一键切换「固定到最近」，乐观生效并同步后端。 */
+      async function togglePinSessionToRecent(meta) {
+        if (!meta?.sessionId) return { ok: false, error: '缺少 sessionId' };
+        const effectiveLocalId = globalLocalDeviceId || window.__dshAuLastStateSnap?.self?.deviceId || 'local';
+        const isLocal = meta.isLocal === true || !meta.deviceId || meta.deviceId === 'local' || meta.deviceId === effectiveLocalId;
+        const targetDeviceId = isLocal ? effectiveLocalId : meta.deviceId;
+        const nextPinned = !isSessionPinnedToRecent(targetDeviceId, meta.sessionId);
+        const key = `${targetDeviceId}:${meta.sessionId}`;
+        if (nextPinned) {
+          completedTodoSessions.delete(key);
+          completedTodoSessions.delete(`local:${meta.sessionId}`);
+          todoCompletionRevision += 1;
+        }
+        let found = false;
+        const nextList = globalCachedCards.map((item) => {
+          const same = item.sessionId === meta.sessionId && (isLocal ? isLocalCard(item, effectiveLocalId) : item.deviceId === targetDeviceId);
+          if (!same) return item;
+          found = true;
+          return { ...item, pinned: nextPinned, hidden: false };
+        });
+        if (!found && nextPinned) {
+          nextList.push({
+            deviceId: targetDeviceId,
+            deviceName: meta.deviceName || (isLocal ? '本机' : targetDeviceId),
+            sessionId: meta.sessionId,
+            title: meta.title || '未命名对话',
+            summary: '',
+            workspace: meta.workspace || '默认工作区',
+            updatedAt: Number(meta.updatedAt) || Date.now(),
+            priority: 'P4',
+            sortOrder: -(Number(meta.updatedAt) || Date.now()),
+            todos: [],
+            pinned: true,
+            hidden: false,
+            status: meta.status || 'idle',
+            isLocal,
+          });
+        }
+        globalCachedCards = sortCardsForDisplay(nextList);
+        notifyRecentStateChanged();
+        try {
+          const res = await callApi('setPinned', { deviceId: isLocal ? 'local' : targetDeviceId, sessionId: meta.sessionId, pinned: nextPinned });
+          void syncGlobalCards().then(() => notifyRecentStateChanged());
+          return res;
+        } catch (error) {
+          void syncGlobalCards().then(() => notifyRecentStateChanged());
+          return { ok: false, error: error?.message || '固定状态保存失败' };
+        }
+      }
+
+      /** 同步根元素标记：当顶部「最近」分组已高亮当前对话时，仅从视觉层压制底部原生工作区树的重复选中底色。 */
+      function syncDocumentRecentSelectedAttr(active, doc = typeof document !== 'undefined' ? document : null) {
+        const root = doc?.documentElement;
+        if (!root) return;
+        if (active) root.setAttribute?.(RECENT_SELECTED_ATTR, 'true');
+        else root.removeAttribute?.(RECENT_SELECTED_ATTR);
+      }
+
+      /** 判断指定会话当前是否位于侧栏「最近」分组中（开关关闭或已被移出时返回 false）。 */
+      function findSessionInRecentGroup(sessionId, deviceId = '', cardsSource = globalCachedCards) {
+        if (!sessionId) return null;
+        const todoEnabled = typeof featuresStore === 'undefined'
+          || !featuresStore?.snapshot?.loaded
+          || featuresStore.snapshot.todo === true;
+        if (!todoEnabled) return null;
+        const { pinnedCards, dynamicCards } = partitionRecentCards(cardsSource);
+        const matchesDevice = (card) => {
+          if (!deviceId) return true;
+          const targetLocal = deviceId === 'local' || (globalLocalDeviceId && deviceId === globalLocalDeviceId);
+          return targetLocal ? isLocalCard(card, globalLocalDeviceId) : card.deviceId === deviceId;
+        };
+        const pinnedIdx = pinnedCards.findIndex((card) => card.sessionId === sessionId && matchesDevice(card));
+        if (pinnedIdx >= 0) return { card: pinnedCards[pinnedIdx], inDynamicOverflow: false, dynamicIndex: -1 };
+        const dynIdx = dynamicCards.findIndex((card) => card.sessionId === sessionId && matchesDevice(card));
+        if (dynIdx >= 0) return { card: dynamicCards[dynIdx], inDynamicOverflow: dynIdx >= RECENT_DYNAMIC_LIMIT, dynamicIndex: dynIdx };
+        return null;
+      }
+
+      function isSessionInRecentGroup(sessionId, deviceId = '', cardsSource = globalCachedCards) {
+        return Boolean(findSessionInRecentGroup(sessionId, deviceId, cardsSource));
+      }
+
+      /** 若目标会话位于「最近」分组中，则自动展开并平滑滚动到顶部对应条目，返回 true；否则返回 false。 */
+      function revealSessionInRecentGroup(sessionId, { deviceId = '', expand = true, doc = typeof document !== 'undefined' ? document : null } = {}) {
+        const matched = findSessionInRecentGroup(sessionId, deviceId);
+        if (!matched) return false;
+        if (expand && recentCollapsed) {
+          setRecentCollapsed(false);
+        }
+        const payload = {
+          sessionId: matched.card.sessionId,
+          deviceId: matched.card.deviceId || '',
+          expandOverflow: Boolean(expand && matched.inDynamicOverflow),
+          dynamicIndex: expand ? matched.dynamicIndex : -1,
+        };
+        for (const listener of [...recentRevealListeners]) {
+          try { listener(payload); } catch {}
+        }
+        const scrollToRecentRow = () => {
+          if (!doc?.querySelector) return false;
+          const recentRoot = doc.querySelector(`div.dsh-au-recent-root[${RECENT_ROOT_ATTR}="1"]`);
+          if (!recentRoot || recentRoot.hasAttribute?.('hidden')) return false;
+          const rows = Array.from(recentRoot.querySelectorAll?.('.dsh-au-recent-item') || []);
+          const targetRow = rows.find((el) => el.getAttribute?.('data-recent-session-id') === matched.card.sessionId) || null;
+          if (targetRow && typeof targetRow.scrollIntoView === 'function') {
+            try { targetRow.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch { try { targetRow.scrollIntoView(); } catch {} }
+            return true;
+          }
+          const scroller = recentRoot.closest?.('[class*="_treeBody"]') || recentRoot.parentElement;
+          if (scroller && typeof scroller.scrollTo === 'function') {
+            scroller.scrollTo({ top: 0, behavior: 'smooth' });
+            return true;
+          }
+          if (scroller) {
+            scroller.scrollTop = 0;
+            return true;
+          }
+          return false;
+        };
+        if (typeof window?.requestAnimationFrame === 'function') {
+          window.requestAnimationFrame(() => {
+            if (!scrollToRecentRow() && typeof window?.setTimeout === 'function') {
+              window.setTimeout(scrollToRecentRow, 80);
+            }
+          });
+        } else {
+          scrollToRecentRow();
+        }
         return true;
       }
 
-      function TodoDockInner({ openSession, useSelectedSession = () => '' }) {
-        const [panelOpen, setPanelOpen] = useTodoPanelOpen();
-        const panelAnchor = useTodoPanelAnchor();
+      /** 查找或创建位于原生工作区树正上方的独立挂载节点，绝不侵入 div[role="tree"] 或使用 data-row-key。 */
+      function ensureSidebarRecentMountNode(doc = typeof document !== 'undefined' ? document : null) {
+        if (!doc?.querySelector) return null;
+        const treeContainer = remoteWorkspacesClient?.helpers?.findNativeWorkspaceTreeContainer?.(doc)
+          || doc.querySelector('[class*="_treeBody"] div[role="tree"][class*="_list"]:not([class*="_searchTree"])')
+          || doc.querySelector('aside[data-slot="sidebar"] [data-slot="sidebar.workspaces"] div[role="tree"]:not([class*="_searchTree"])');
+        const parent = treeContainer?.parentElement;
+        if (!treeContainer || !parent) return null;
+        let mountNode = parent.querySelector(`:scope > div.dsh-au-recent-root[${RECENT_ROOT_ATTR}="1"]`)
+          || doc.querySelector(`div.dsh-au-recent-root[${RECENT_ROOT_ATTR}="1"]`);
+        if (!mountNode && typeof doc.createElement === 'function') {
+          mountNode = doc.createElement('div');
+          mountNode.className = 'dsh-au-recent-root';
+          mountNode.setAttribute(RECENT_ROOT_ATTR, '1');
+        }
+        if (mountNode && (mountNode.parentElement !== parent || mountNode.nextElementSibling !== treeContainer)) {
+          parent.insertBefore(mountNode, treeContainer);
+        }
+        const searchTree = parent.querySelector('[class*="_searchTree"]');
+        const searchActive = Boolean(searchTree && searchTree.offsetParent !== null);
+        if (mountNode) {
+          if (searchActive) mountNode.setAttribute('hidden', '');
+          else mountNode.removeAttribute('hidden');
+        }
+        return mountNode;
+      }
+
+      /** 侧栏「最近」分组内的紧凑双行对话条目，支持双击标题重命名、悬停快捷操作与右键菜单。 */
+      function SidebarRecentItem({
+        card, selected, isLocal, prioOpen, exporting, editing, editingDraft, renaming,
+        onTogglePrioOpen, onOpen, onContextMenu, onStartRename, onChangeRenameDraft, onCommitRename, onCancelRename,
+        onSetPriority, onTogglePinned, onExportContinue, onComplete,
+      }) {
+        const prio = normalizeRecentPriority(card.priority);
+        const status = card.status || 'idle';
+        const statusDot = resolveRecentNativeStatusDot(status);
+        const transport = isLocal ? '' : resolveDeviceConnectionTransport(card.deviceId);
+        const deviceLabel = isLocal ? '本机' : (card.deviceName || card.deviceId || '远端');
+        const deviceTitle = transport ? `${deviceLabel}（${transport}）` : deviceLabel;
+        const workspaceLabel = card.workspace || '默认工作区';
+        return h('div', {
+          className: 'dsh-au-recent-item',
+          role: 'button',
+          tabIndex: editing ? -1 : 0,
+          'data-recent-session-id': card.sessionId || '',
+          'data-recent-device-id': card.deviceId || '',
+          'data-selected': String(selected),
+          'data-status': status,
+          'data-pinned': String(card.pinned === true),
+          'data-prio-open': String(prioOpen),
+          'data-editing': String(Boolean(editing)),
+          'aria-current': selected ? 'page' : undefined,
+          title: editing ? undefined : `${card.title || '未命名对话'}\n${workspaceLabel} · ${deviceTitle}`,
+          onClick: () => { if (!editing) onOpen(card); },
+          onContextMenu: (ev) => {
+            if (editing) return;
+            ev.preventDefault();
+            ev.stopPropagation();
+            onContextMenu?.(card, isLocal, ev);
+          },
+          onKeyDown: (ev) => {
+            if (editing) return;
+            if (ev.key === 'Enter' || ev.key === ' ') {
+              ev.preventDefault();
+              onOpen(card);
+            }
+          },
+        }, [
+          h('div', { key: 'top', className: 'dsh-au-recent-top' }, [
+            // 复用 DSH 原生 StateDot（加载转圈 / 未读绿灯 / 待处理黄灯 / 报错红灯），未导出时自动走同色兜底圆点
+            statusDot ? h('span', {
+              key: 'dot',
+              className: 'dsh-au-recent-status',
+              'data-status-state': statusDot.state,
+              title: statusDot.label,
+              'aria-label': statusDot.label,
+            }, NativeStateDot
+              ? h(NativeStateDot, { state: statusDot.state })
+              : h('span', { className: 'dsh-au-recent-dot-fallback', 'data-state': statusDot.state, 'aria-hidden': true })) : null,
+            prio ? h('button', {
+              key: 'prio', type: 'button', className: 'dsh-au-recent-prio', 'data-priority': prio,
+              title: `当前优先级 ${prio}，点击调整`,
+              onClick: (ev) => { ev.stopPropagation(); onTogglePrioOpen(); },
+            }, prio) : null,
+            card.pinned === true ? h('span', { key: 'pin-mark', className: 'dsh-au-recent-pin-mark', title: '已固定到最近' }, h(RecentPinIcon, { size: 10 })) : null,
+            editing
+              ? h('input', {
+                  key: 'rename-input',
+                  type: 'text',
+                  className: 'dsh-au-recent-rename-input',
+                  value: editingDraft ?? '',
+                  disabled: Boolean(renaming),
+                  'aria-label': '重命名对话',
+                  ref: (node) => {
+                    if (node && node.dataset?.dshAuFocused !== '1') {
+                      if (node.dataset) node.dataset.dshAuFocused = '1';
+                      node.focus?.();
+                      node.select?.();
+                    }
+                  },
+                  onClick: (ev) => ev.stopPropagation(),
+                  onDoubleClick: (ev) => ev.stopPropagation(),
+                  onPointerDown: (ev) => ev.stopPropagation(),
+                  onChange: (ev) => onChangeRenameDraft?.(ev.target.value),
+                  onBlur: () => { if (!renaming) onCommitRename?.(card, isLocal); },
+                  onKeyDown: (ev) => {
+                    ev.stopPropagation();
+                    if (ev.nativeEvent?.isComposing || ev.isComposing || ev.keyCode === 229) return;
+                    if (ev.key === 'Enter') {
+                      ev.preventDefault();
+                      onCommitRename?.(card, isLocal);
+                    } else if (ev.key === 'Escape') {
+                      ev.preventDefault();
+                      onCancelRename?.();
+                    }
+                  },
+                })
+              : h('span', {
+                  key: 'title',
+                  className: 'dsh-au-recent-title',
+                  title: `${card.title || '未命名对话'}（双击重命名）`,
+                  onDoubleClick: (ev) => {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    onStartRename?.(card);
+                  },
+                }, card.title || '未命名对话'),
+            !editing ? h('span', { key: 'time', className: 'dsh-au-recent-time' }, formatCompactRecentTime(card.updatedAt)) : null,
+          ]),
+          h('div', { key: 'sub', className: 'dsh-au-recent-sub' }, [
+            h('span', { key: 'ws', className: 'dsh-au-recent-workspace', title: workspaceLabel }, workspaceLabel),
+            h('span', { key: 'sep', className: 'dsh-au-recent-sep', 'aria-hidden': true }, '·'),
+            h('span', { key: 'dev', className: 'dsh-au-recent-device', 'data-remote': String(!isLocal), title: deviceTitle },
+              !isLocal
+                ? [h(RemoteMonitorIcon, { key: 'ico' }), h('span', { key: 'txt' }, deviceLabel)]
+                : deviceLabel),
+            h('span', { key: 'actions', className: 'dsh-au-recent-actions', onClick: (ev) => ev.stopPropagation() }, [
+              h('button', {
+                key: 'act-prio', type: 'button', className: 'dsh-au-recent-action-btn',
+                'data-active': String(Boolean(prio) || prioOpen),
+                title: '设置优先级（P0/P1/P2）', 'aria-label': '设置优先级',
+                onClick: (ev) => { ev.stopPropagation(); onTogglePrioOpen(); },
+              }, h(RecentFlagIcon)),
+              h('button', {
+                key: 'act-pin', type: 'button', className: 'dsh-au-recent-action-btn',
+                'data-active': String(card.pinned === true),
+                title: card.pinned ? '取消固定' : '固定到最近', 'aria-label': card.pinned ? '取消固定' : '固定到最近',
+                onClick: (ev) => onTogglePinned(card, ev),
+              }, h(RecentPinIcon, { size: 11 })),
+              h('button', {
+                key: 'act-export', type: 'button', className: 'dsh-au-recent-action-btn is-export',
+                disabled: exporting,
+                title: exporting ? '正在导出日志并创建新对话…' : '导出日志并新开对话续接',
+                'aria-label': '导出日志并新开对话续接',
+                onClick: (ev) => onExportContinue(card, isLocal, ev),
+              }, h(RecentExportIcon)),
+              h('button', {
+                key: 'act-done', type: 'button', className: 'dsh-au-recent-action-btn is-remove',
+                title: '从最近移出（下次发新消息自动恢复）', 'aria-label': '从最近移出',
+                onClick: (ev) => onComplete(card, ev),
+              }, h(RecentCheckIcon)),
+            ]),
+          ]),
+          prioOpen ? h('div', { key: 'prio-pop', className: 'dsh-au-recent-prio-popover', onClick: (ev) => ev.stopPropagation() },
+            [
+              { val: 'P0', label: 'P0' },
+              { val: 'P1', label: 'P1' },
+              { val: 'P2', label: 'P2' },
+              { val: '', label: '清除' },
+            ].map((opt) => h('button', {
+              key: opt.val || 'none', type: 'button', className: 'dsh-au-recent-prio-opt',
+              'data-priority': opt.val, 'data-active': String(prio === opt.val),
+              onClick: (ev) => { ev.stopPropagation(); onSetPriority(card, opt.val || 'P4'); },
+            }, opt.label))
+          ) : null,
+        ]);
+      }
+
+      /** 侧边工作区顶部常驻「最近」置顶分组：双层排序、悬停快捷操作、原地切换不滚跳。 */
+      function SidebarRecentSection({ openSession, useSelectedSession = () => '' }) {
+        const [collapsed, setCollapsed] = useRecentCollapsed();
+        const [dynamicVisibleLimit, setDynamicVisibleLimit] = useState(RECENT_DYNAMIC_LIMIT);
+        const [focusFlash, setFocusFlash] = useState(false);
+        const [openPrioKey, setOpenPrioKey] = useState('');
+        const [exportingKey, setExportingKey] = useState('');
+        const [editingKey, setEditingKey] = useState('');
+        const [editingDraft, setEditingDraft] = useState('');
+        const [renamingKey, setRenamingKey] = useState('');
+        const [contextMenu, setContextMenu] = useState(null);
+        const renameSettledRef = useRef(false);
         const selectedSessionId = useSelectedSession((sessionId) => sessionId) || '';
         const [remoteSelection, setRemoteSelection] = useState(readTodoRemoteSelection);
+        const [cards, setCards] = useState(() => globalCachedCards);
+        const [localDeviceId, setLocalDeviceId] = useState(() => globalLocalDeviceId);
+        const [notice, setNotice] = useState('');
+        const [loading, setLoading] = useState(() => !globalCardsFetchedOnce);
+        const toggleBtnRef = useRef(null);
+        const sectionRef = useRef(null);
+        const refreshInFlightRef = useRef(false);
+        const previousNativeSelectionId = useRef(null);
+        const pendingNativeSelectionId = useRef('');
+        const lastSelfDigestRef = useRef('');
+        const cardKey = (card) => `${card.deviceId}:${card.sessionId}`;
+
         useEffect(() => {
-          const store = remoteWorkspacesClient.helpers.store;
+          const store = remoteWorkspacesClient?.helpers?.store;
+          if (!store?.listeners) return undefined;
           const syncSelection = () => {
             const next = readTodoRemoteSelection();
-            setRemoteSelection((current) => current.deviceId === next.deviceId && current.sessionId === next.sessionId ? current : next);
+            setRemoteSelection((cur) => (cur.deviceId === next.deviceId && cur.sessionId === next.sessionId ? cur : next));
           };
           store.listeners.add(syncSelection);
           syncSelection();
           return () => store.listeners.delete(syncSelection);
         }, []);
-        const [cards, setCards] = useState([]);
-        const [localDeviceId, setLocalDeviceId] = useState('');
-        const [notice, setNotice] = useState('');
-        // 首次拉取完成前为 true；列表为空时据此显示 loading 而不是“没有数据”。
-        const [loading, setLoading] = useState(true);
-        const [drafts, setDrafts] = useState({});
-        const [expandedCards, setExpandedCards] = useState(() => new Set());
-        const [dragging, setDragging] = useState('');
-        const [dropTarget, setDropTarget] = useState('');
-        const f11Cursor = useRef(-1);
-        // 首次挂载只记录宿主已有选中项；之后的原生切换才等同于用户已查看该会话。
-        const previousNativeSelectionId = useRef(null);
-        const pendingNativeSelectionId = useRef('');
-        const refreshInFlightRef = useRef(false);
-        const hasPreloadedRef = useRef(false);
-        const lastSelfDigestRef = useRef('');
-        const inputRefs = useRef(new Map());
-        const listRef = useRef(null);
-        const cardRefs = useRef(new Map());
-        const lastRevealedCardKey = useRef('');
-        const cardKey = (card) => `${card.deviceId}:${card.sessionId}`;
-        // 兼容 card.deviceId 可能是设备 ID 或路由 ID 的差异：当 sessionId 匹配且属于当前活动远端设备（非本机）时判定为选中
-        const rwStore = remoteWorkspacesClient.helpers.store;
-        const selectedCard = cards.find((card) => remoteSelection.deviceId
-          ? card.sessionId === remoteSelection.sessionId && (card.deviceId === remoteSelection.deviceId || card.deviceId === rwStore?.activeDeviceId || !isLocalCard(card, localDeviceId))
-          : isLocalCard(card, localDeviceId) && card.sessionId === selectedSessionId);
-        const selectedCardKey = selectedCard ? cardKey(selectedCard) : '';
+
         useEffect(() => {
-          if (!panelOpen || !selectedCardKey) { lastRevealedCardKey.current = ''; return; }
-          // 同一选中项的轮询重绘不反复拉回滚动位置；晚到的卡片和重新打开面板仍会定位。
-          if (lastRevealedCardKey.current === selectedCardKey) return;
-          if (revealTodoCard(listRef.current, cardRefs.current.get(selectedCardKey))) lastRevealedCardKey.current = selectedCardKey;
-        }, [cards, panelOpen, selectedCardKey]);
-        const collapseCard = (card) => setExpandedCards((current) => {
-          const key = cardKey(card);
-          if (!current.has(key)) return current;
-          const next = new Set(current);
-          next.delete(key);
-          return next;
-        });
+          const onRecentState = (nextCards) => {
+            if (Array.isArray(nextCards)) setCards(nextCards);
+            if (globalLocalDeviceId) setLocalDeviceId(globalLocalDeviceId);
+            if (globalCardsFetchedOnce) setLoading(false);
+          };
+          recentStateListeners.add(onRecentState);
+          return () => recentStateListeners.delete(onRecentState);
+        }, []);
+
+        // 响应 Shift+\ 快捷键：滚到侧栏顶部、聚焦分组头并闪烁一次视觉高亮
+        useEffect(() => {
+          let flashTimer = null;
+          const onFocusTrigger = () => {
+            window.requestAnimationFrame(() => {
+              const sec = sectionRef.current;
+              const scroller = sec?.closest?.('[class*="_treeBody"]') || sec?.parentElement?.parentElement;
+              if (scroller && typeof scroller.scrollTo === 'function') {
+                scroller.scrollTo({ top: 0, behavior: 'smooth' });
+              } else if (scroller) {
+                scroller.scrollTop = 0;
+              }
+              toggleBtnRef.current?.focus?.({ preventScroll: false });
+              setFocusFlash(true);
+              if (flashTimer) window.clearTimeout(flashTimer);
+              flashTimer = window.setTimeout(() => setFocusFlash(false), 900);
+            });
+          };
+          recentFocusListeners.add(onFocusTrigger);
+          return () => {
+            recentFocusListeners.delete(onFocusTrigger);
+            if (flashTimer) window.clearTimeout(flashTimer);
+          };
+        }, []);
 
         const refresh = useCallback(async () => {
           if (refreshInFlightRef.current) return;
@@ -1282,13 +1818,10 @@
               callApi('getState'),
               !auSnap
                 ? fetch('/dsh-au/api', {
-                    method: 'POST',
-                    headers: { 'content-type': 'application/json' },
-                    body: JSON.stringify({ action: 'getState' }),
+                    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'getState' }),
                   }).then((r) => r.json()).catch(() => null)
                 : Promise.resolve(null),
             ]);
-            // 请求发出后若有完成操作，整份旧响应作废，下一轮再取完成后的权威状态。
             if (completionRevision !== todoCompletionRevision) return;
             if (fetchedSnap?.ok && typeof window !== 'undefined') {
               window.__dshAuLastStateSnap = fetchedSnap;
@@ -1296,47 +1829,48 @@
             }
             if (Array.isArray(data.cards)) {
               const effectiveLocalId = (typeof data.localDeviceId === 'string' && data.localDeviceId) || localDeviceId;
-              if (typeof data.localDeviceId === 'string' && data.localDeviceId) {
-                setLocalDeviceId(data.localDeviceId);
+              if (effectiveLocalId) {
+                globalLocalDeviceId = effectiveLocalId;
+                setLocalDeviceId(effectiveLocalId);
               }
-              setCards(sortCardsForDisplay(reconcileCardsWithAuSnap(applyTodoCompletionState(data), auSnap, effectiveLocalId)));
-              hasPreloadedRef.current = true;
-              // 刷新成功只清除加载错误，不能把刚显示的操作失败原因立即擦掉。
-              setNotice((current) => current.startsWith('Todo 列表加载失败：') ? '' : current);
+              const nextCards = sortCardsForDisplay(reconcileCardsWithAuSnap(applyTodoCompletionState(data), auSnap, effectiveLocalId));
+              globalCachedCards = nextCards;
+              globalCardsFetchedOnce = true;
+              setCards(nextCards);
+              notifyRecentStateChanged();
+              setNotice((cur) => (cur.startsWith('最近对话加载失败：') ? '' : cur));
             }
           } catch (error) {
-            console.warn('[dsh-au-todo] getState failed:', error);
-            setNotice(`Todo 列表加载失败：${error?.message || '未知错误'}`);
+            console.warn('[dsh-au-recent] getState failed:', error);
+            setNotice(`最近对话加载失败：${error?.message || '未知错误'}`);
           } finally {
             setLoading(false);
             refreshInFlightRef.current = false;
           }
         }, [localDeviceId]);
+
+        // 展开时首次拉取 + 低频 6s 兜底轮询；折叠时停止定时扫盘，仅保留纯内存状态对账
         useEffect(() => {
           let timer = null;
-          if (panelOpen) {
-            // 面板展开时：首次展开且无预热缓存显示 Loading，立即拉取权威待办列表并启动 1 秒高频轮询
-            if (!hasPreloadedRef.current && cards.length === 0) {
-              setLoading(true);
-            }
+          if (!collapsed) {
             void refresh();
             timer = setInterval(() => {
-              void refresh();
-            }, 1000);
+              if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
+                void refresh();
+              }
+            }, RECENT_POLL_INTERVAL_MS);
           }
           const onSelfStateChange = (event) => {
             const detail = event?.detail || {};
             const auSnap = detail._auSnap || (typeof window !== 'undefined' ? window.__dshAuLastStateSnap : null);
-            if (!panelOpen) {
-              // 面板收起时：仅纯内存对账更新卡片灯色，不触发网络拉取或后台磁盘扫描
+            if (collapsed) {
               if (auSnap) {
-                setCards((current) => (current.length ? sortCardsForDisplay(reconcileCardsWithAuSnap(current, auSnap, localDeviceId)) : current));
+                setCards((cur) => (cur.length ? sortCardsForDisplay(reconcileCardsWithAuSnap(cur, auSnap, localDeviceId)) : cur));
               }
               return;
             }
-            const sessionsList = detail.sessions;
-            const selfPart = Array.isArray(sessionsList)
-              ? sessionsList.map((s) => `${s?.id}:${s?.statusV2 || s?.status}`).join('|')
+            const selfPart = Array.isArray(detail.sessions)
+              ? detail.sessions.map((s) => `${s?.id}:${s?.statusV2 || s?.status}`).join('|')
               : String(detail.statusV2 || '');
             const remotePart = Array.isArray(auSnap?.remotes)
               ? auSnap.remotes.map((r) => `${r?.id}:${r?.statusV2 || r?.status}:${JSON.stringify(r?.sessionStatesV2 || {})}`).join('|')
@@ -1345,7 +1879,7 @@
             if (digest && digest !== lastSelfDigestRef.current) {
               lastSelfDigestRef.current = digest;
               if (auSnap) {
-                setCards((current) => sortCardsForDisplay(reconcileCardsWithAuSnap(current, auSnap, localDeviceId)));
+                setCards((cur) => sortCardsForDisplay(reconcileCardsWithAuSnap(cur, auSnap, localDeviceId)));
               }
               void refresh();
             }
@@ -1354,10 +1888,7 @@
             if (event.data?.source === 'dsh-au' && event.data?.type === 'frame-ready') {
               const now = Date.now();
               for (const [devId, pending] of pendingRemoteSelections.entries()) {
-                if (now > pending.expiresAt) {
-                  pendingRemoteSelections.delete(devId);
-                  continue;
-                }
+                if (now > pending.expiresAt) { pendingRemoteSelections.delete(devId); continue; }
                 const targetFrame = document.querySelector(`iframe[name="${CONTROLLED_FRAME_PREFIX}${devId}"]`);
                 if (targetFrame?.contentWindow === event.source) {
                   try { event.source.postMessage(pending.message, '*'); } catch {}
@@ -1378,22 +1909,32 @@
             }
             if (updatedMeta) {
               const auSnap = typeof window !== 'undefined' ? window.__dshAuLastStateSnap : null;
-              setCards((current) => sortCardsForDisplay(reconcileCardsWithAuSnap(current, auSnap, localDeviceId)));
+              setCards((cur) => sortCardsForDisplay(reconcileCardsWithAuSnap(cur, auSnap, localDeviceId)));
+            }
+          };
+          const onTodoCardNavigated = (event) => {
+            const navCard = event?.detail?.card;
+            if (!navCard?.sessionId) return;
+            if (navCard.status === 'done' || navCard.status === 'error') {
+              setCards((cur) => sortCardsForDisplay(cur.map((item) =>
+                item.deviceId === navCard.deviceId && item.sessionId === navCard.sessionId ? { ...item, status: 'idle' } : item)));
             }
           };
           window.addEventListener('dsh-au:self-state', onSelfStateChange);
           window.addEventListener('message', onRemoteMetaMessage);
+          window.addEventListener('dsh-au:todo-card-navigated', onTodoCardNavigated);
           return () => {
             if (timer) clearInterval(timer);
             window.removeEventListener('dsh-au:self-state', onSelfStateChange);
             window.removeEventListener('message', onRemoteMetaMessage);
+            window.removeEventListener('dsh-au:todo-card-navigated', onTodoCardNavigated);
           };
-        }, [localDeviceId, panelOpen, refresh]);
+        }, [collapsed, localDeviceId, refresh]);
 
+        // 原生侧栏切换本机会话时同步确认消除未读灯色
         useEffect(() => {
           const previous = previousNativeSelectionId.current;
           previousNativeSelectionId.current = selectedSessionId;
-          // 初始快照不是一次用户查看；数据稍后到达时保留本次切换，避免漏确认。
           if (previous === null) return;
           if (previous !== selectedSessionId) pendingNativeSelectionId.current = selectedSessionId;
           const sessionId = pendingNativeSelectionId.current;
@@ -1402,207 +1943,133 @@
           if (!card) return;
           pendingNativeSelectionId.current = '';
           if (card.hidden === true || completedTodoSessions.has(todoCompletionKey(card))) {
-            setCards((current) => sortCardsForDisplay(current.filter((item) => item.sessionId !== sessionId)));
+            setCards((cur) => sortCardsForDisplay(cur.filter((item) => item.sessionId !== sessionId)));
             if (card.status === 'done' || card.status === 'error') {
               void callApi('confirmSession', { deviceId: card.deviceId, sessionId }).catch(() => {});
             }
             return;
           }
           if (card.status !== 'done' && card.status !== 'error') return;
-          setCards((current) => sortCardsForDisplay(current.map((item) =>
-            isLocalCard(item, localDeviceId) && item.sessionId === sessionId
-              ? { ...item, status: 'idle' }
-              : item)));
-          // 原生 DSH 侧栏切换同样视作已查看，复用 Todo 卡片跳转的确认协议。
-          void callApi('confirmSession', { deviceId: card.deviceId, sessionId }).then(() => {
-            void refresh();
-          }).catch(() => {});
+          setCards((cur) => sortCardsForDisplay(cur.map((item) =>
+            isLocalCard(item, localDeviceId) && item.sessionId === sessionId ? { ...item, status: 'idle' } : item)));
+          void callApi('confirmSession', { deviceId: card.deviceId, sessionId }).then(() => { void refresh(); }).catch(() => {});
         }, [cards, localDeviceId, refresh, selectedSessionId]);
 
-        const dispatchDeviceAndSession = useCallback((card) => {
-          const markVisited = (devId) => {
-            if (typeof window === 'undefined') return;
-            const set = window[INITIAL_FOCUS_VISITS_KEY] instanceof Set
-              ? window[INITIAL_FOCUS_VISITS_KEY]
-              : (window[INITIAL_FOCUS_VISITS_KEY] = new Set());
-            set.add(devId);
-          };
-          const isLocal = isLocalCard(card, localDeviceId);
-          // 同步侧边栏与远端 store 状态
-          syncSidebarSelectionFromTodo(card, isLocal);
-          if (!isLocal) {
-            markVisited(card.deviceId);
-            window.dispatchEvent(new CustomEvent(DEVICE_SELECT_EVENT, { detail: { deviceId: card.deviceId } }));
-            if (typeof remoteWorkspacesClient?.helpers?.syncExternalRemoteSelection === 'function') {
-              setNotice('');
-              return;
-            }
-            // 仅在侧边栏远端控制器不可用时降级使用局部 postMessage 重试。
-            const message = { source: 'dsh-au-todo', type: SELECT_SESSION_MESSAGE, sessionId: card.sessionId, deviceId: card.deviceId };
-            pendingRemoteSelections.set(card.deviceId, { message, expiresAt: Date.now() + 15000 });
-            const getTargetFrames = () => {
-              if (typeof document?.querySelectorAll !== 'function') return [];
-              const exact = document.querySelectorAll(`iframe[name="${CONTROLLED_FRAME_PREFIX}${card.deviceId}"]`);
-              if (exact.length) return exact;
-              return document.querySelectorAll('iframe[name^="dsh-au-controlled:"], .dsh-au-stage iframe');
-            };
-            const notifyFrame = () => {
-              for (const frame of getTargetFrames()) {
-                frame.contentWindow?.postMessage(message, '*');
-              }
-            };
-            notifyFrame();
-            window.setTimeout?.(() => {
-              notifyFrame();
-              for (const frame of getTargetFrames()) {
-                frame.addEventListener?.('load', () => {
-                  frame.contentWindow?.postMessage(message, '*');
-                  window.setTimeout?.(() => frame.contentWindow?.postMessage(message, '*'), 250);
-                  window.setTimeout?.(() => frame.contentWindow?.postMessage(message, '*'), 900);
-                  window.setTimeout?.(() => frame.contentWindow?.postMessage(message, '*'), 2200);
-                }, { once: true });
-              }
-            }, 80);
-            for (const delay of [350, 1100, 2200, 4000, 6500]) {
-              window.setTimeout?.(notifyFrame, delay);
-            }
-            setNotice('');
-            return;
-          }
-          markVisited('local');
-          // 若用户当前停留在远程设备标签页，先切回本机再调用原生 uiWorkspace.openSession。
-          window.dispatchEvent(new CustomEvent(DEVICE_SELECT_EVENT, { detail: { deviceId: 'local', reason: 'todo-open-local' } }));
-          const result = openNativeSession(card.sessionId, openSession);
-          setNotice(result.ok ? '' : (result.error || '切换会话失败'));
-        }, [localDeviceId, openSession]);
-
-        const openCard = useCallback(async (card, confirm = true) => {
-          collapseCard(card);
-          // 移动端面板近乎全屏，点击跳转时立即收起面板并同步发起导航，防止异步 confirm 阻塞手势或面板遮挡新会话。
-          if (isMobileOrTouchViewport()) {
-            setPanelOpen(false);
-          }
-          dispatchDeviceAndSession(card);
-          if (confirm && (card.status === 'done' || card.status === 'error')) {
-            if (!isLocalCard(card, localDeviceId)) {
-              locallyConfirmedRemoteSessions.set(`${card.deviceId}:${card.sessionId}`, Date.now());
-            }
-            setCards((current) => sortCardsForDisplay(current.map((item) =>
-              item.deviceId === card.deviceId && item.sessionId === card.sessionId
-                ? { ...item, status: 'idle' }
-                : item)));
-            try {
-              await callApi('confirmSession', { deviceId: card.deviceId, sessionId: card.sessionId });
-              if (!isLocalCard(card, localDeviceId) && card.deviceId) {
-                await fetch('/dsh-au/api', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ action: 'probeRemote', deviceId: card.deviceId }),
-                }).catch(() => {});
-              }
-              if (typeof window?.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
-                window.dispatchEvent(new CustomEvent('dsh-au:refresh-state'));
-              }
-            } catch {}
-          }
+        // 在「最近」区点击对话：原地切换本机或远端会话，禁止触发左侧栏向底部工作区滚跳
+        const openCard = useCallback(async (card) => {
+          setOpenPrioKey('');
+          await navigateToCardGlobal(card, { confirm: true, localDeviceId, openSession, scrollSidebar: false });
           void refresh();
-        }, [dispatchDeviceAndSession, localDeviceId, refresh, setPanelOpen]);
-
-        useEffect(() => {
-          // 统一交由 installGlobalWaitingSessionCycleService 处理快捷键与 TODO_CYCLE_EVENT，
-          // 避免受控 iframe 转发 TODO_CYCLE_EVENT 时触发双监听器连跳两次。
-          const onTodoCardNavigated = (event) => {
-            const navCard = event?.detail?.card;
-            if (!navCard?.sessionId) return;
-            collapseCard(navCard);
-            if (navCard.status === 'done' || navCard.status === 'error') {
-              setCards((current) => sortCardsForDisplay(current.map((item) =>
-                item.deviceId === navCard.deviceId && item.sessionId === navCard.sessionId
-                  ? { ...item, status: 'idle' }
-                  : item)));
-            }
-          };
-          window.addEventListener('dsh-au:todo-card-navigated', onTodoCardNavigated);
-          return () => {
-            window.removeEventListener('dsh-au:todo-card-navigated', onTodoCardNavigated);
-          };
-        }, []);
+        }, [localDeviceId, openSession, refresh]);
 
         const updatePriority = async (card, priority) => {
-          // 先本地重排，网络回写完成后再用权威状态对账，避免用户误以为优先级要等轮询才生效。
-          setCards((current) => sortCardsForDisplay(current.map((item) => item.sessionId === card.sessionId ? { ...item, priority } : item)));
-          const result = await callApi('setPriority', { deviceId: card.deviceId, sessionId: card.sessionId, priority });
-          if (!result?.ok) await refresh();
-        };
-        const addTodo = async (card) => {
-          const text = drafts[card.sessionId] || '';
-          if (!text.trim()) return;
-          const result = await callApi('appendTodo', { deviceId: card.deviceId, sessionId: card.sessionId, text });
-          if (result?.ok) {
-            completedTodoSessions.delete(todoCompletionKey(card));
+          setOpenPrioKey('');
+          const key = todoCompletionKey(card);
+          if (normalizeRecentPriority(priority)) {
+            completedTodoSessions.delete(key);
             todoCompletionRevision += 1;
-            setDrafts((old) => ({ ...old, [card.sessionId]: '' }));
-            window.requestAnimationFrame(() => {
-              const input = inputRefs.current.get(cardKey(card));
-              if (input instanceof HTMLTextAreaElement) input.style.height = '';
-            });
-            collapseCard(card);
           }
-          void refresh();
+          const nextList = sortCardsForDisplay(cards.map((item) =>
+            item.deviceId === card.deviceId && item.sessionId === card.sessionId ? { ...item, priority, hidden: false } : item));
+          globalCachedCards = nextList;
+          setCards(nextList);
+          notifyRecentStateChanged();
+          try {
+            const result = await callApi('setPriority', { deviceId: card.deviceId, sessionId: card.sessionId, priority });
+            if (!result?.ok) await refresh();
+          } catch (error) {
+            setNotice(error?.message || '优先级保存失败');
+            await refresh();
+          }
         };
+
         const togglePinned = async (card, event) => {
           event.stopPropagation();
           const pinned = card.pinned !== true;
-          // 暂存必须即时上浮；失败时由服务端权威状态恢复。
-          setCards((current) => sortCardsForDisplay(current.map((item) =>
-            item.deviceId === card.deviceId && item.sessionId === card.sessionId ? { ...item, pinned } : item)));
+          const key = todoCompletionKey(card);
+          if (pinned) {
+            completedTodoSessions.delete(key);
+            todoCompletionRevision += 1;
+          }
+          const nextList = sortCardsForDisplay(cards.map((item) =>
+            item.deviceId === card.deviceId && item.sessionId === card.sessionId ? { ...item, pinned, hidden: false } : item));
+          globalCachedCards = nextList;
+          setCards(nextList);
+          notifyRecentStateChanged();
           try {
             await callApi('setPinned', { deviceId: card.deviceId, sessionId: card.sessionId, pinned });
             setNotice('');
           } catch (error) {
-            setNotice(error?.message || '暂存状态保存失败');
+            setNotice(error?.message || '固定状态保存失败');
             await refresh();
           }
         };
-        const continueTodo = async (card, event) => {
-          event.stopPropagation();
-          const result = await callApi('sendNextTodo', { deviceId: card.deviceId, sessionId: card.sessionId });
-          if (result?.ok) {
-            collapseCard(card);
-            dispatchDeviceAndSession(card);
-          }
-          void refresh();
-        };
-        const interruptCard = async (card, event) => {
-          event.stopPropagation();
-          const result = await callApi('interruptSession', { deviceId: card.deviceId, sessionId: card.sessionId });
-          if (result?.ok) {
-            if (typeof window?.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
-              window.dispatchEvent(new CustomEvent('dsh-au:refresh-state'));
+
+        const exportAndContinueCard = async (card, isLocal, event) => {
+          event?.stopPropagation?.();
+          if (!card?.sessionId) return;
+          const key = cardKey(card);
+          if (exportingKey === key) return;
+          const cardLocal = typeof isLocal === 'boolean' ? isLocal : isLocalCard(card, localDeviceId);
+          setExportingKey(key);
+          setOpenPrioKey('');
+          setNotice('');
+          showTodoCycleNotice('正在导出日志并准备新对话…');
+          try {
+            const result = await callApi('exportAndContinueSession', {
+              deviceId: cardLocal ? 'local' : card.deviceId,
+              sessionId: card.sessionId,
+              workspaceId: card.workspaceId || '',
+              cwd: card.cwd || '',
+            });
+            const { exportPath, newSessionId, draftText, modelWarning } = result || {};
+            await copyExportPathToClipboard(exportPath || '');
+            if (!newSessionId) throw new Error(result?.error || '未返回新对话 ID');
+            const finalDraft = draftText || `请先读取以下历史会话日志压缩包，基于其中的完整上下文继续后续工作：\n${exportPath || ''}\n先告诉我目标，和预期执行的步骤，以及下一步是什么`;
+            if (cardLocal) {
+              writeConversationDraftToLocalStorage(newSessionId, finalDraft);
+              window.dispatchEvent?.(new CustomEvent(DEVICE_SELECT_EVENT, { detail: { deviceId: 'local', reason: 'recent-export-continue' } }));
+              const hostCtx = recentHostCtx || remoteWorkspacesClient?.helpers?.store?.hostCtx || null;
+              const sessionsSvc = hostCtx?.get?.('sessions') || hostCtx?.sessions || null;
+              if (typeof sessionsSvc?.refresh === 'function') {
+                try { await sessionsSvc.refresh(); } catch {}
+              }
+              openNativeSession(newSessionId, openSession);
+              window.dispatchEvent?.(new CustomEvent('dsh-au:refresh-state'));
+              void refresh();
+            } else {
+              remoteWorkspacesClient?.helpers?.syncExternalRemoteSelection?.(
+                { deviceId: card.deviceId, sessionId: newSessionId },
+                document,
+                { skipScroll: true, draftText: finalDraft },
+              );
+              window.dispatchEvent?.(new CustomEvent(DEVICE_SELECT_EVENT, { detail: { deviceId: card.deviceId } }));
             }
-            setNotice('');
-          } else {
-            setNotice(result?.error || '停止会话失败');
+            showTodoCycleNotice(modelWarning ? `已导出并复制路径，新对话已填入提示词（${modelWarning}）` : '已导出日志并复制路径，新对话已就绪');
+          } catch (error) {
+            setNotice(error?.message || '导出日志失败');
+            showTodoCycleNotice(`导出日志失败：${error?.message || '未知错误'}`);
+          } finally {
+            setExportingKey((cur) => (cur === key ? '' : cur));
           }
-          await refresh();
         };
+
         const completeCard = async (card, event) => {
           event.stopPropagation();
+          setOpenPrioKey('');
           const key = todoCompletionKey(card);
           const baselineAt = Math.max(Number(card.lastUserMessageAt) || 0, Number(card.updatedAt) || 0);
           const completed = {
-            deviceId: card.deviceId,
-            stateSeq: card.stateSeq,
-            updatedAt: card.updatedAt,
+            deviceId: card.deviceId, stateSeq: card.stateSeq, updatedAt: card.updatedAt,
             lastUserMessageAt: Number(card.lastUserMessageAt) || 0,
-            hiddenAt: baselineAt > 0 ? baselineAt : Date.now(),
-            pending: true,
+            hiddenAt: baselineAt > 0 ? baselineAt : Date.now(), pending: true,
           };
           completedTodoSessions.set(key, completed);
           todoCompletionRevision += 1;
-          // 乐观隐藏同步到全局快捷键；失败立即恢复，不依赖下一秒的轮询。
-          setCards((current) => current.filter((item) => todoCompletionKey(item) !== key));
+          const filtered = cards.filter((item) => todoCompletionKey(item) !== key);
+          setCards(filtered);
           globalCachedCards = globalCachedCards.filter((item) => todoCompletionKey(item) !== key);
+          notifyRecentStateChanged();
           setNotice('');
           try {
             const result = await callApi('hideSession', {
@@ -1611,148 +2078,371 @@
               ...(Number.isFinite(card.lastUserMessageAt) ? { lastUserMessageAt: card.lastUserMessageAt } : {}),
               ...(Number.isFinite(card.updatedAt) ? { updatedAt: card.updatedAt } : {}),
             });
-            if (!result?.ok) throw new Error(result?.error || '完成状态保存失败');
+            if (!result?.ok) throw new Error(result?.error || '移出状态保存失败');
             completed.pending = false;
-            // 迟到的完成可能遇到新一轮活动；不能把新 busy/waiting 的序号当作已经完成。
-            if (result.confirmed === true && result.state?.status === 'idle'
-              && Number.isSafeInteger(result.state.endSeq) && result.state.endSeq >= 0) {
+            if (result.confirmed === true && result.state?.status === 'idle' && Number.isSafeInteger(result.state.endSeq) && result.state.endSeq >= 0) {
               completed.stateSeq = Math.max(Number.isSafeInteger(completed.stateSeq) ? completed.stateSeq : -1, result.state.endSeq);
             }
             todoCompletionRevision += 1;
-            if (typeof window?.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
-              window.dispatchEvent(new CustomEvent('dsh-au:refresh-state'));
-            }
+            window.dispatchEvent?.(new CustomEvent('dsh-au:refresh-state'));
           } catch (error) {
             if (completedTodoSessions.get(key) !== completed) return;
             completedTodoSessions.delete(key);
             todoCompletionRevision += 1;
-            const restore = (current) => sortCardsForDisplay(current.some((item) => todoCompletionKey(item) === key) ? current : [...current, card]);
+            const restore = (cur) => sortCardsForDisplay(cur.some((item) => todoCompletionKey(item) === key) ? cur : [...cur, card]);
             setCards(restore);
             globalCachedCards = restore(globalCachedCards);
-            setNotice(error?.message || '完成状态保存失败，卡片仍在列表中');
+            notifyRecentStateChanged();
+            setNotice(error?.message || '移出失败，会话仍在列表中');
             await refresh();
           }
         };
-        const dropCard = async (target, event) => {
-          event.preventDefault();
-          const moving = cards.find((card) => card.sessionId === dragging);
-          if (!moving || moving.sessionId === target.sessionId) return;
-          const samePriority = cards.filter((card) => card.sessionId !== moving.sessionId && card.priority === target.priority);
-          const targetIndex = samePriority.findIndex((card) => card.sessionId === target.sessionId);
-          const targetRect = event.currentTarget.getBoundingClientRect();
-          const insertAfter = event.clientY > targetRect.top + targetRect.height / 2;
-          const before = samePriority[insertAfter ? targetIndex : targetIndex - 1];
-          const after = samePriority[insertAfter ? targetIndex + 1 : targetIndex];
-          const sortOrder = before && after ? (Number(before.sortOrder) + Number(after.sortOrder)) / 2
-            : before ? Number(before.sortOrder) + 1 : after ? Number(after.sortOrder) - 1 : -Date.now();
-          await callApi('setSortOrder', { deviceId: moving.deviceId, sessionId: moving.sessionId, priority: target.priority, sortOrder });
-          setDragging(''); setDropTarget(''); void refresh();
+
+        const rwStore = remoteWorkspacesClient?.helpers?.store;
+        const { pinnedCards, dynamicCards } = partitionRecentCards(cards);
+        const recentVisiblePool = [...pinnedCards, ...dynamicCards];
+        const selectedCard = recentVisiblePool.find((card) => (remoteSelection.deviceId
+          ? card.sessionId === remoteSelection.sessionId && (card.deviceId === remoteSelection.deviceId || card.deviceId === rwStore?.activeDeviceId || !isLocalCard(card, localDeviceId))
+          : isLocalCard(card, localDeviceId) && card.sessionId === selectedSessionId));
+        const selectedCardKey = selectedCard ? cardKey(selectedCard) : '';
+        const prevSelectedKeyRef = useRef(null);
+
+        // 响应外部滚动聚焦指令（如底部点击、快捷键切换）：目标在折叠区时按 5 条步长展开到刚好覆盖该条
+        useEffect(() => {
+          const onReveal = (payload) => {
+            if (Number.isInteger(payload?.dynamicIndex) && payload.dynamicIndex >= 0) {
+              setDynamicVisibleLimit((cur) => getRevealRecentDynamicLimit(cur, payload.dynamicIndex));
+            } else if (payload?.expandOverflow) {
+              setDynamicVisibleLimit((cur) => getNextRecentDynamicLimit(cur, cur + RECENT_DYNAMIC_STEP));
+            }
+          };
+          recentRevealListeners.add(onReveal);
+          return () => recentRevealListeners.delete(onReveal);
+        }, []);
+
+        // 顶部「最近」处于展开态且命中当前对话时，压制底部工作区树的重复选中底色；未命中/折叠/卸载时自动还原
+        useEffect(() => {
+          const active = !collapsed && Boolean(selectedCardKey);
+          syncDocumentRecentSelectedAttr(active);
+          return () => syncDocumentRecentSelectedAttr(false);
+        }, [collapsed, selectedCardKey]);
+
+        // 选中对话发生切换且命中「最近」分组时，自动展开并平滑滚动到顶部对应条目
+        useEffect(() => {
+          const prevKey = prevSelectedKeyRef.current;
+          prevSelectedKeyRef.current = selectedCardKey;
+          if (prevKey === null || !selectedCardKey || prevKey === selectedCardKey || !selectedCard) return;
+          revealSessionInRecentGroup(selectedCard.sessionId, { deviceId: selectedCard.deviceId, expand: true });
+        }, [selectedCardKey]);
+
+        const totalCount = pinnedCards.length + dynamicCards.length;
+        const effectiveDynamicLimit = Math.max(RECENT_DYNAMIC_LIMIT, dynamicVisibleLimit);
+        const visibleDynamic = dynamicCards.slice(0, effectiveDynamicLimit);
+        const hiddenDynamicCount = Math.max(0, dynamicCards.length - visibleDynamic.length);
+        // 只要动态区已展开超过默认 5 条，无论是否全部展开，都允许一键收回到默认 5 条。
+        const canCollapseDynamic = effectiveDynamicLimit > RECENT_DYNAMIC_LIMIT && dynamicCards.length > RECENT_DYNAMIC_LIMIT;
+
+        // 菜单打开时：点击外部、按 Esc、滚动或改变窗口大小时自动关闭
+        useEffect(() => {
+          if (!contextMenu) return undefined;
+          const onPointerDown = (ev) => {
+            if (ev?.target?.closest?.('.dsh-au-recent-ctx-menu')) return;
+            setContextMenu(null);
+          };
+          const onKeyDown = (ev) => {
+            if (ev?.key === 'Escape') setContextMenu(null);
+          };
+          const close = () => setContextMenu(null);
+          window.addEventListener('pointerdown', onPointerDown, true);
+          window.addEventListener('keydown', onKeyDown, true);
+          window.addEventListener('resize', close);
+          window.addEventListener('blur', close);
+          window.addEventListener('scroll', close, true);
+          return () => {
+            window.removeEventListener('pointerdown', onPointerDown, true);
+            window.removeEventListener('keydown', onKeyDown, true);
+            window.removeEventListener('resize', close);
+            window.removeEventListener('blur', close);
+            window.removeEventListener('scroll', close, true);
+          };
+        }, [contextMenu]);
+
+        const startRenameCard = (card) => {
+          if (!card?.sessionId) return;
+          renameSettledRef.current = false;
+          setContextMenu(null);
+          setOpenPrioKey('');
+          setEditingKey(cardKey(card));
+          setEditingDraft(String(card.title || '').trim());
         };
 
-        if (!panelOpen) return null;
-        return h('aside', { className: 'dsh-au-todo-dock', style: panelAnchor, 'aria-label': '跨设备 Todo 列表' },
-          h('section', { className: 'dsh-au-todo-panel' }, [
-            h('header', { key: 'head', className: 'dsh-au-todo-head' }, [
-              h('span', { key: 'title', className: 'dsh-au-todo-title' }, `跨设备 Todo · ${cards.length}`),
-              h('span', { key: 'actions', className: 'dsh-au-todo-actions' }, [
-                h('button', { key: 'refresh', type: 'button', className: 'dsh-au-todo-icon', onClick: () => void refresh(), title: '刷新列表', 'aria-label': '刷新 Todo 列表' }, h(TodoRefreshIcon)),
-                h('button', { key: 'close', type: 'button', className: 'dsh-au-todo-icon', onClick: () => setPanelOpen(false), title: '收起跨设备 Todo', 'aria-label': '收起跨设备 Todo' }, h(TodoPanelIcon, { open: true })),
+        const cancelRenameCard = () => {
+          renameSettledRef.current = true;
+          setEditingKey('');
+          setEditingDraft('');
+        };
+
+        const commitRenameCard = async (card, isLocal) => {
+          if (renameSettledRef.current) return;
+          renameSettledRef.current = true;
+          const key = cardKey(card);
+          const cleanTitle = String(editingDraft || '').trim();
+          const prevTitle = String(card.title || '').trim();
+          setEditingKey('');
+          setEditingDraft('');
+          if (!cleanTitle || cleanTitle === prevTitle) return;
+
+          // 乐观更新顶部「最近」展示，失败时自动回滚
+          const applyLocalTitle = (titleVal) => {
+            const patch = (list) => list.map((item) => (cardKey(item) === key ? { ...item, title: titleVal } : item));
+            globalCachedCards = patch(globalCachedCards);
+            setCards((cur) => patch(cur));
+            notifyRecentStateChanged();
+          };
+          setRenamingKey(key);
+          applyLocalTitle(cleanTitle);
+          try {
+            const result = await renameRecentSession(card, cleanTitle, { isLocal });
+            if (!result?.ok) throw new Error(result?.error || '重命名失败');
+            setNotice('');
+            window.dispatchEvent?.(new CustomEvent('dsh-au:refresh-state'));
+          } catch (error) {
+            applyLocalTitle(prevTitle || '未命名对话');
+            setNotice(error?.message || '重命名失败');
+            showTodoCycleNotice(`重命名失败：${error?.message || '未知错误'}`);
+          } finally {
+            setRenamingKey((cur) => (cur === key ? '' : cur));
+          }
+        };
+
+        const openContextMenu = (card, isLocal, ev) => {
+          setOpenPrioKey('');
+          setContextMenu({
+            card,
+            isLocal,
+            x: Math.round(Number(ev?.clientX) || 120),
+            y: Math.round(Number(ev?.clientY) || 120),
+          });
+        };
+
+        const startNewInCardDir = async (card, isLocal) => {
+          setContextMenu(null);
+          const result = await startNewSessionForRecentCard(card, { isLocal });
+          if (!result?.ok) {
+            setNotice(result?.error || '新建对话失败');
+          } else {
+            setNotice('');
+          }
+        };
+
+        const renderContextMenu = () => {
+          if (!contextMenu || typeof document === 'undefined' || typeof ReactDOM?.createPortal !== 'function') return null;
+          const { card, isLocal, x, y } = contextMenu;
+          const liveCard = recentVisiblePool.find((c) => cardKey(c) === cardKey(card)) || card;
+          const prio = normalizeRecentPriority(liveCard.priority);
+          const dirLabel = liveCard.workspace || workspaceNameFromCwd(liveCard.cwd || '') || '默认工作区';
+          const dirTitle = liveCard.cwd ? `${dirLabel}（${liveCard.cwd}）` : dirLabel;
+          const estHeight = 270;
+          const vw = Number(window.innerWidth) || 1200;
+          const vh = Number(window.innerHeight) || 800;
+          const below = y + estHeight <= vh - 8;
+          const style = {
+            '--dsh-au-row-menu-top': below ? `${Math.max(8, y)}px` : 'auto',
+            '--dsh-au-row-menu-bottom': below ? 'auto' : `${Math.max(8, vh - y)}px`,
+            '--dsh-au-row-menu-left': `${Math.max(8, Math.min(x, vw - 228))}px`,
+          };
+          return ReactDOM.createPortal(
+            h('div', {
+              className: 'dsh-au-ext-row-menu dsh-au-recent-ctx-menu',
+              role: 'menu',
+              'aria-label': '最近对话操作菜单',
+              style,
+              onContextMenu: (ev) => ev.preventDefault(),
+            }, [
+              h('button', {
+                key: 'new-session', type: 'button', role: 'menuitem',
+                className: 'dsh-au-ext-row-menu-item',
+                title: `在目录 ${dirTitle} 新开对话`,
+                onClick: (ev) => { ev.stopPropagation(); void startNewInCardDir(liveCard, isLocal); },
+              }, [
+                h('span', { key: 'i', className: 'dsh-au-ext-row-menu-icon' }, h(RecentPlusIcon)),
+                h('span', { key: 'l', className: 'dsh-au-ext-row-menu-label dsh-au-recent-ctx-new-label' }, [
+                  h('span', { key: 't' }, '开新对话'),
+                  h('span', { key: 'd', className: 'dsh-au-recent-ctx-dir' }, dirLabel),
+                ]),
+              ]),
+              h('button', {
+                key: 'export-continue', type: 'button', role: 'menuitem',
+                className: 'dsh-au-ext-row-menu-item',
+                disabled: exportingKey === cardKey(liveCard),
+                title: '导出日志压缩包、复制路径并新开对话填入续接提示词',
+                onClick: (ev) => { ev.stopPropagation(); setContextMenu(null); void exportAndContinueCard(liveCard, isLocal, ev); },
+              }, [
+                h('span', { key: 'i', className: 'dsh-au-ext-row-menu-icon' }, h(RecentExportIcon, { size: 14 })),
+                h('span', { key: 'l', className: 'dsh-au-ext-row-menu-label dsh-au-recent-ctx-new-label' }, [
+                  h('span', { key: 't' }, '导出日志并续接'),
+                  h('span', { key: 'd', className: 'dsh-au-recent-ctx-dir' }, '复制路径'),
+                ]),
+              ]),
+              h('div', { key: 'sep1', className: 'dsh-au-ext-row-menu-sep', role: 'separator' }),
+              h('button', {
+                key: 'rename', type: 'button', role: 'menuitem',
+                className: 'dsh-au-ext-row-menu-item',
+                onClick: (ev) => { ev.stopPropagation(); startRenameCard(liveCard); },
+              }, [
+                h('span', { key: 'i', className: 'dsh-au-ext-row-menu-icon' }, h(RecentEditIcon)),
+                h('span', { key: 'l', className: 'dsh-au-ext-row-menu-label' }, '重命名'),
+              ]),
+              h('button', {
+                key: 'pin', type: 'button', role: 'menuitem',
+                className: 'dsh-au-ext-row-menu-item',
+                onClick: (ev) => { setContextMenu(null); void togglePinned(liveCard, ev); },
+              }, [
+                h('span', { key: 'i', className: 'dsh-au-ext-row-menu-icon' }, h(RecentPinIcon, { size: 14 })),
+                h('span', { key: 'l', className: 'dsh-au-ext-row-menu-label' }, liveCard.pinned ? '取消固定' : '固定到最近'),
+              ]),
+              h('div', { key: 'prio-row', className: 'dsh-au-recent-ctx-prio-row', role: 'group', 'aria-label': '设置优先级' }, [
+                h('span', { key: 'lbl', className: 'dsh-au-recent-ctx-prio-label' }, '优先级'),
+                ...[
+                  { val: 'P0', label: 'P0' },
+                  { val: 'P1', label: 'P1' },
+                  { val: 'P2', label: 'P2' },
+                  { val: '', label: '清除' },
+                ].map((opt) => h('button', {
+                  key: opt.val || 'none', type: 'button', className: 'dsh-au-recent-prio-opt',
+                  'data-priority': opt.val, 'data-active': String(prio === opt.val),
+                  onClick: (ev) => { ev.stopPropagation(); setContextMenu(null); void updatePriority(liveCard, opt.val || 'P4'); },
+                }, opt.label)),
+              ]),
+              h('div', { key: 'sep2', className: 'dsh-au-ext-row-menu-sep', role: 'separator' }),
+              h('button', {
+                key: 'remove', type: 'button', role: 'menuitem',
+                className: 'dsh-au-ext-row-menu-item',
+                onClick: (ev) => { setContextMenu(null); void completeCard(liveCard, ev); },
+              }, [
+                h('span', { key: 'i', className: 'dsh-au-ext-row-menu-icon' }, h(RecentCheckIcon)),
+                h('span', { key: 'l', className: 'dsh-au-ext-row-menu-label' }, '从「最近」移出'),
               ]),
             ]),
-            notice ? h('div', { key: 'notice', className: 'dsh-au-todo-notice', role: 'status' }, notice) : null,
-            h('div', { key: 'list', ref: listRef, className: 'dsh-au-todo-list' }, cards.length ? cards.map((card) => {
-              const key = cardKey(card);
-              const expanded = expandedCards.has(key);
-              const selected = key === selectedCardKey;
-              const touchMode = isMobileOrTouchViewport();
-              const transport = isLocalCard(card, localDeviceId) ? '' : resolveDeviceConnectionTransport(card.deviceId);
-              return h('article', {
-                key, ref: (node) => { if (node) cardRefs.current.set(key, node); else cardRefs.current.delete(key); },
-                className: 'dsh-au-todo-card', draggable: !touchMode, 'data-status': card.status,
-                'data-pinned': String(card.pinned === true),
-                'data-selected': String(selected),
-                'aria-current': selected ? 'page' : undefined,
-                'data-expanded': String(expanded),
-                'data-drop-target': String(dropTarget === card.sessionId),
-                onDragStart: () => { if (!touchMode) setDragging(card.sessionId); }, onDragEnd: () => { setDragging(''); setDropTarget(''); },
-                onDragOver: (event) => { event.preventDefault(); setDropTarget(card.sessionId); }, onDrop: (event) => void dropCard(card, event),
-                onClick: () => void openCard(card), title: '点击切换到此对话；蓝灯会确认消除',
-              }, [
-                h('div', { key: 'top', className: 'dsh-au-todo-card-top' }, [
-                  h('div', { key: 'name', className: 'dsh-au-todo-name' }, card.title),
-                  card.pinned === true ? h('span', { key: 'pinned', className: 'dsh-au-todo-pinned-label' }, '置顶') : null,
-                  h('button', {
-                    key: 'jump',
-                    type: 'button',
-                    className: 'dsh-au-todo-jump',
-                    onClick: (event) => {
-                      event.stopPropagation();
-                      void openCard(card);
-                    },
-                    title: '跳转到此对话',
-                    'aria-label': `跳转到对话 ${card.title || ''}`.trim(),
-                  }, '跳转'),
-                ]),
-                h('button', {
-                  key: 'summary', type: 'button', className: 'dsh-au-todo-summary', 'aria-expanded': expanded,
-                  onClick: (event) => {
-                    event.stopPropagation();
-                    setExpandedCards((current) => {
-                      const next = new Set(current);
-                      if (next.has(key)) next.delete(key); else next.add(key);
-                      return next;
-                    });
-                  },
-                  title: expanded ? '收起对话内容' : '展开对话内容',
-                }, card.summary || '暂无可用摘要'),
-                h('div', { key: 'meta', className: 'dsh-au-todo-meta' }, [
-                  h('span', { key: 'dot', className: `dsh-au-todo-dot ${card.status || 'idle'}`, title: card.status || 'idle' }),
-                  card.workspace ? h('span', { key: 'workspace', className: 'dsh-au-todo-workspace-tag', title: card.workspace }, card.workspace) : null,
-                  h('span', {
-                    key: 'device-badge',
-                    className: 'dsh-au-remote-ws-badge dsh-au-todo-device-badge',
-                    title: transport ? `设备：${card.deviceName}（连接方式：${transport}）` : `设备：${card.deviceName}`,
-                  }, [
-                    h(RemoteMonitorIcon, { key: 'icon' }),
-                    h('span', { key: 'name', className: 'dsh-au-remote-ws-badge-name' }, card.deviceName),
-                    transport ? h('span', { key: 'sep', className: 'dsh-au-remote-ws-badge-sep' }, '·') : null,
-                    transport ? h('span', { key: 'transport', className: 'dsh-au-remote-ws-badge-transport' }, transport) : null,
-                  ]),
-                  h('span', { key: 'time', className: 'dsh-au-todo-time' }, relativeTime(card.updatedAt)),
-                ]),
-                h('div', { key: 'priority-row', className: 'dsh-au-todo-priority-row', onClick: (event) => event.stopPropagation() },
-                  ['P0', 'P1', 'P2', 'P3', 'P4', 'P5', 'P6', 'P7', 'P8'].map((p) => h('button', {
-                    key: p,
-                    type: 'button',
-                    className: `dsh-au-todo-priority-pill${(card.priority || 'P4') === p ? ' selected' : ''}`,
-                    'data-priority': p,
-                    onClick: (event) => {
-                      event.stopPropagation();
-                      if (card.priority !== p) void updatePriority(card, p);
-                    },
-                    title: `切换为 ${p} 优先级`,
-                    'aria-label': `${p} 优先级`,
-                  }, p))
-                ),
-                visibleTodos(card.todos).length ? h('div', { key: 'queue', className: 'dsh-au-todo-queue', onClick: (event) => event.stopPropagation() }, [
-                  h('span', { key: 'label', className: 'dsh-au-todo-queue-label' }, `待办内容${card.todos.length > 1 ? ` · ${card.todos.length} 项` : ''}`),
-                  ...visibleTodos(card.todos).map((todo) => h('span', { key: todo.id, className: 'dsh-au-todo-queue-item', title: todo.text }, todo.text)),
-                  card.todos.length > 2 ? h('span', { key: 'more', className: 'dsh-au-todo-queue-more' }, `另有 ${card.todos.length - 2} 项待办`) : null,
-                ]) : null,
-                h('div', { key: 'actions', className: 'dsh-au-todo-card-actions', onClick: (event) => event.stopPropagation() }, [
-                  h('button', { key: 'stash', type: 'button', className: 'dsh-au-todo-btn stash', onClick: (event) => void togglePinned(card, event), title: card.pinned ? '取消置顶，回到常规排序' : '置顶到 Todo 列表最上方' }, card.pinned ? '取消置顶' : '置顶'),
-                  (card.status === 'busy' || card.status === 'waiting') ? h('button', { key: 'interrupt', type: 'button', className: 'dsh-au-todo-btn interrupt', onClick: (event) => void interruptCard(card, event), title: '停止此对话当前正在执行的回合' }, '停止') : null,
-                  card.status === 'done' && card.todos?.length ? h('button', { key: 'send', type: 'button', className: 'dsh-au-todo-btn', onClick: (event) => void continueTodo(card, event) }, '续跑') : null,
-                  h('button', { key: 'complete', type: 'button', className: 'dsh-au-todo-btn complete', onClick: (event) => void completeCard(card, event), title: '仅从 Todo 列表隐藏，不删除对话或待办内容' }, '完成'),
-                ]),
-              ]);
-            }) : loading
-              ? h('div', { className: 'dsh-au-todo-loading', role: 'status', 'aria-live': 'polite' }, [
-                h('span', { key: 'spinner', className: 'dsh-au-todo-spinner', 'aria-hidden': true }),
-                h('span', { key: 'text' }, '正在加载 Todo…'),
-              ])
-              : h('div', { className: 'dsh-au-todo-empty' }, '没有可展示的顶层对话'))])
-        );
+            document.body,
+          );
+        };
+
+        const renderRow = (card) => {
+          const key = cardKey(card);
+          return h(SidebarRecentItem, {
+            key, card, selected: key === selectedCardKey, isLocal: isLocalCard(card, localDeviceId),
+            prioOpen: openPrioKey === key,
+            exporting: exportingKey === key,
+            editing: editingKey === key,
+            editingDraft: editingKey === key ? editingDraft : '',
+            renaming: renamingKey === key,
+            onTogglePrioOpen: () => setOpenPrioKey((cur) => (cur === key ? '' : key)),
+            onOpen: (c) => { setContextMenu(null); void openCard(c); },
+            onContextMenu: openContextMenu,
+            onStartRename: startRenameCard,
+            onChangeRenameDraft: setEditingDraft,
+            onCommitRename: (c, localFlag) => { void commitRenameCard(c, localFlag); },
+            onCancelRename: cancelRenameCard,
+            onSetPriority: (c, p) => { void updatePriority(c, p); },
+            onTogglePinned: (c, ev) => { void togglePinned(c, ev); },
+            onExportContinue: (c, localFlag, ev) => { void exportAndContinueCard(c, localFlag, ev); },
+            onComplete: (c, ev) => { void completeCard(c, ev); },
+          });
+        };
+
+        return h('section', {
+          ref: sectionRef, className: 'dsh-au-recent-section',
+          'data-focus-flash': String(focusFlash), 'aria-label': '最近对话分组',
+        }, [
+          h('div', { key: 'head', className: 'dsh-au-recent-header' }, [
+            h('button', {
+              key: 'toggle', ref: toggleBtnRef, type: 'button', className: 'dsh-au-recent-toggle',
+              'aria-expanded': String(!collapsed),
+              onClick: () => setCollapsed(!collapsed),
+              title: collapsed ? '展开「最近」分组（Shift+\\）' : '折叠「最近」分组（Shift+\\）',
+            }, [
+              h('span', { key: 'chev', className: 'dsh-au-recent-chevron' }, h(RecentChevronIcon)),
+              h('span', { key: 'icon', className: 'dsh-au-recent-icon' }, h(RecentClockIcon)),
+              h('span', { key: 'lbl', className: 'dsh-au-recent-heading' }, '最近'),
+              totalCount > 0 ? h('span', { key: 'cnt', className: 'dsh-au-recent-count' }, String(totalCount)) : null,
+            ]),
+            h('button', {
+              key: 'refresh', type: 'button', className: 'dsh-au-recent-refresh',
+              title: '刷新最近对话', 'aria-label': '刷新最近对话',
+              onClick: (ev) => { ev.stopPropagation(); void refresh(); },
+            }, h(TodoRefreshIcon)),
+          ]),
+          !collapsed && notice ? h('div', { key: 'notice', className: 'dsh-au-recent-notice', role: 'status' }, notice) : null,
+          !collapsed ? h('div', { key: 'list', className: 'dsh-au-recent-list' },
+            totalCount > 0 ? [
+              ...pinnedCards.map(renderRow),
+              pinnedCards.length > 0 && visibleDynamic.length > 0
+                ? h('div', { key: 'divider', className: 'dsh-au-recent-divider', role: 'separator' })
+                : null,
+              ...visibleDynamic.map(renderRow),
+              (hiddenDynamicCount > 0 || canCollapseDynamic)
+                ? h('div', { key: 'more-row', className: 'dsh-au-recent-more-row' }, [
+                    hiddenDynamicCount > 0
+                      ? h('button', {
+                          key: 'more',
+                          type: 'button',
+                          className: 'dsh-au-recent-more-btn',
+                          onClick: () => setDynamicVisibleLimit((cur) => getNextRecentDynamicLimit(cur, dynamicCards.length)),
+                        }, `展开其余 ${hiddenDynamicCount} 条`)
+                      : null,
+                    canCollapseDynamic
+                      ? h('button', {
+                          key: 'less',
+                          type: 'button',
+                          className: `dsh-au-recent-more-btn${hiddenDynamicCount > 0 ? ' is-collapse-inline' : ''}`,
+                          title: `收起多余对话，只保留前 ${RECENT_DYNAMIC_LIMIT} 条`,
+                          onClick: () => setDynamicVisibleLimit(RECENT_DYNAMIC_LIMIT),
+                        }, hiddenDynamicCount > 0 ? '收起' : '收起多余对话')
+                      : null,
+                  ])
+                : null,
+            ] : (loading
+              ? h('div', { className: 'dsh-au-recent-loading', role: 'status' }, '正在加载最近对话…')
+              : h('div', { className: 'dsh-au-recent-empty' }, '暂无近期活跃或固定对话'))
+          ) : null,
+          renderContextMenu(),
+        ]);
+      }
+
+      /** 通过 Portal 将「最近」置顶分组挂载到左侧原生工作区树正上方，并监听 DOM 变化自动自愈。 */
+      function SidebarRecentPortal(props) {
+        const [mountNode, setMountNode] = useState(() => ensureSidebarRecentMountNode());
+        useEffect(() => {
+          let rafId = 0;
+          const syncMount = () => {
+            rafId = 0;
+            const node = ensureSidebarRecentMountNode();
+            setMountNode((prev) => (prev === node ? prev : node));
+          };
+          const scheduleSync = () => {
+            if (!rafId) rafId = window.requestAnimationFrame(syncMount);
+          };
+          syncMount();
+          notifyRecentStateChanged();
+          const observer = typeof MutationObserver === 'function' ? new MutationObserver(scheduleSync) : null;
+          const observeRoot = document.querySelector('aside[data-slot="sidebar"], [class*="_sidebarCol"]') || document.body;
+          if (observer && observeRoot) {
+            observer.observe(observeRoot, { childList: true, subtree: true });
+          }
+          const rwStore = remoteWorkspacesClient?.helpers?.store;
+          rwStore?.listeners?.add?.(scheduleSync);
+          return () => {
+            if (rafId) window.cancelAnimationFrame(rafId);
+            observer?.disconnect();
+            rwStore?.listeners?.delete?.(scheduleSync);
+            const stale = document.querySelector(`div.dsh-au-recent-root[${RECENT_ROOT_ATTR}="1"]`);
+            stale?.remove?.();
+            notifyRecentStateChanged();
+          };
+        }, []);
+        if (!mountNode || typeof ReactDOM?.createPortal !== 'function') return null;
+        return ReactDOM.createPortal(h(SidebarRecentSection, props), mountNode);
       }
 
       function apply(ctx) {
@@ -1764,8 +2454,12 @@
             : null;
         };
         openWorkspaceSession = resolveOpenSession();
+        recentHostCtx = ctx;
         if (!openWorkspaceSession) console.warn('[dsh-au-todo] uiWorkspace.openSession is unavailable at apply time');
-        ctx.effect(() => () => { openWorkspaceSession = null; }, 'dsh-au-todo: ui workspace bridge');
+        ctx.effect(() => () => {
+          openWorkspaceSession = null;
+          if (recentHostCtx === ctx) recentHostCtx = null;
+        }, 'dsh-au-todo: ui workspace bridge');
         const sessions = ctx.get?.('sessions') || ctx.sessions;
         const currentSession = selectedSessionSource(sessions);
         ctx.effect(() => installNativeSessionConfirmBridge(sessions), 'dsh-au-todo: native session confirm bridge');
@@ -1777,11 +2471,11 @@
         window[CLIENT_LOCK] = true;
         ctx.effect(() => () => { if (window[CLIENT_LOCK]) delete window[CLIENT_LOCK]; }, 'dsh-au-todo: singleton');
         ctx.effect(() => ensureStyles(), 'dsh-au-todo: styles');
-        // 展开 / 收起待办面板：键盘快捷键（默认 Alt+T，可在设置页修改）与受控 iframe 转发的事件共用同一入口。
+        // 折叠 / 展开侧栏「最近」分组并自动滚顶聚焦：快捷键（默认 Shift+\）与受控 iframe 转发事件共用同一入口。
         ctx.effect(() => {
           const toggleIfEnabled = () => {
             if (!(featuresStore.snapshot.loaded && featuresStore.snapshot.todo)) return false;
-            setTodoPanelOpen(!todoPanelOpen);
+            toggleRecentGroupCollapsedAndFocus();
             return true;
           };
           const onKeyDown = (event) => {
@@ -1796,7 +2490,7 @@
             window.removeEventListener(TODO_TOGGLE_EVENT, onToggleEvent);
           };
         }, 'dsh-au-todo: toggle shortcut');
-        // 全局常驻快捷键监听：轮流跳转待处理/未读对话（默认 Ctrl+Delete），独立于待办面板开闭状态
+        // 全局常驻快捷键监听：轮流跳转待处理/未读对话（默认 Ctrl+Delete），独立于最近分组折叠状态
         ctx.effect(() => installGlobalWaitingSessionCycleService(ctx), 'dsh-au-todo: global waiting session cycle');
         ctx.slots.inject('shell.overlay', () => ctx.slots.register({
           name: 'shell.overlay',
@@ -1811,26 +2505,14 @@
             },
           }),
         }, TodoDock));
-        // 右侧工具组 conversation.session.header.utilities 中 open-in-app（文件夹）order 为 -10；设为 -20 使其紧贴文件夹按钮左侧。
-        ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register({
-          name: 'conversation.session.header.utilities',
-          id: 'dsh-au-todo-toggle',
-          order: -20,
-        }, TodoHeaderAction));
       }
 
-
-      /** 功能开关关闭（或尚未读到开关）时不渲染任何待办界面；服务端路由由宿主按同一开关回 404。 */
-      function TodoHeaderAction(props) {
-        const features = useFeatures();
-        return features.loaded && features.todo ? h(TodoHeaderActionInner, props) : null;
-      }
-
+      /** 功能开关关闭（或尚未读到开关）时不渲染侧栏「最近」分组；保留 Ctrl+Delete 全局 Toast。 */
       function TodoDock(props) {
         const features = useFeatures();
         return h(React.Fragment, null,
           h(TodoCycleNotice),
-          features.loaded && features.todo ? h(TodoDockInner, props) : null,
+          features.loaded && features.todo ? h(SidebarRecentPortal, props) : null,
         );
       }
 
@@ -1841,6 +2523,24 @@
           cycleWaitingSessionGlobal,
           syncGlobalCards,
           getGlobalCachedCards: () => globalCachedCards,
+          normalizeRecentPriority,
+          isPinnedOrHighPriority,
+          isEligibleRecentCard,
+          partitionRecentCards,
+          resolveRecentNativeStatusDot,
+          getNextRecentDynamicLimit,
+          getRevealRecentDynamicLimit,
+          RECENT_DYNAMIC_LIMIT,
+          RECENT_DYNAMIC_STEP,
+          isSessionPinnedToRecent,
+          togglePinSessionToRecent,
+          toggleRecentGroupCollapsedAndFocus,
+          ensureSidebarRecentMountNode,
+          isSessionInRecentGroup,
+          revealSessionInRecentGroup,
+          startNewSessionForRecentCard,
+          renameRecentSession,
+          writeConversationDraftToLocalStorage,
         },
       };
     })();

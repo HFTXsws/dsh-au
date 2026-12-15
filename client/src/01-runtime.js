@@ -887,6 +887,22 @@
           };
           const open = async (method, target) => {
             if (typeof uiWorkspace?.[method] !== 'function') return false;
+            if (method === 'openSession' && typeof target === 'string' && target && typeof data.draftText === 'string' && data.draftText) {
+              try {
+                const draftKey = `dsh.conversation.${target}`;
+                let nextDraftObj = { draft: data.draftText };
+                try {
+                  const existingRaw = localStorage.getItem(draftKey);
+                  if (existingRaw) {
+                    const parsed = JSON.parse(existingRaw);
+                    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                      nextDraftObj = { ...parsed, draft: data.draftText };
+                    }
+                  }
+                } catch {}
+                localStorage.setItem(draftKey, JSON.stringify(nextDraftObj));
+              } catch {}
+            }
             await awaitNavigation(navigation, () => uiWorkspace[method](target));
             if (method === 'openSession' && target === sid) {
               let resident = sessionsSvc?.manager?.sessions?.get?.(sid);
@@ -923,6 +939,12 @@
                   // 受控 iframe 冷启动时 uiWorkspace 可能晚于脚本注入就绪，短时轮询等待后再打开目标会话。
                   if (typeof uiWorkspace?.openSession !== 'function') {
                     ({ ctx, uiWorkspace, sessionsSvc } = await waitForOpenSessionReady());
+                    assertCurrentNavigation(navigation);
+                  }
+                  if (typeof data.draftText === 'string' && data.draftText
+                    && !sessionsSvc?.list?.getSnapshot?.()?.byId?.[sid]
+                    && typeof sessionsSvc?.refresh === 'function') {
+                    try { await awaitNavigation(navigation, () => sessionsSvc.refresh()); } catch {}
                     assertCurrentNavigation(navigation);
                   }
                   await open('openSession', sid);

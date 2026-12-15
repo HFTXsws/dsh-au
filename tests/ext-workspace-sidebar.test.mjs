@@ -336,6 +336,12 @@ test('扩展原生会话打开后清零 0000e870- 的 mainView 抢占，使虚�
   assert.equal(snapLocal.byId[virtualSid].retainedBy.mainView, 0);
   assert.equal(snapLocal.byId[localId].retainedBy.mainView, 1);
 
+  // 2b. 点击扩展历史会话进入 loading 态时，即使主视图仍停在普通本机对话，虚拟行也应立即高亮
+  store.activeExtNativeSession = { extId: 'claude-workspace', itemId: 'proj-a:uuid-1', dshSessionId: '', loading: true };
+  notifyStoreListeners();
+  const snapLoading = sessList.getSnapshot();
+  assert.equal(snapLoading.byId[virtualSid].retainedBy.mainView, 1);
+
   // 3. 物理 0000e870- 会话走 openSession 时不应清空 activeExtNativeSession，只有普通本机会话才清空并派发清理事件
   let clearedCount = 0;
   win.addEventListener('dsh-au:clear-ext-native-session', () => { clearedCount += 1; });

@@ -982,7 +982,31 @@
       return wsExts;
     }
 
-    function AuFleetShell({ selectPanel, collapseSidebar, expandSidebar, toggleSidebar, usePanelInfo, openLocalSession, openBridgedLocalSession, readLocalSessionId }) {
+    /** 检测当前 DSH 原生主输入区是否存在未发送草稿或附件，防止后台静默同步强切会话清空用户输入。 */
+    function hasActiveNativeComposerDraft(doc = typeof document !== 'undefined' ? document : null) {
+      if (!doc || typeof doc.querySelector !== 'function') return false;
+      const seat = doc.querySelector('[data-composer-seat]');
+      if (!seat || typeof seat.querySelectorAll !== 'function') return false;
+      const textareas = seat.querySelectorAll('textarea');
+      for (const ta of textareas) {
+        if (typeof ta?.value === 'string' && ta.value.replace(/[\u200B-\u200D\uFEFF\s]+/g, '').length > 0) {
+          return true;
+        }
+      }
+      const editables = seat.querySelectorAll('[contenteditable="true"], [role="textbox"]');
+      for (const el of editables) {
+        const raw = typeof el?.textContent === 'string' ? el.textContent : '';
+        if (raw.replace(/[\u200B-\u200D\uFEFF\s]+/g, '').length > 0) {
+          return true;
+        }
+      }
+      if (seat.querySelector?.('img, [data-attachment-id]')) {
+        return true;
+      }
+      return false;
+    }
+
+    function AuFleetShell({ selectPanel, collapseSidebar, expandSidebar, toggleSidebar, usePanelInfo, openLocalSession, openBridgedLocalSession, readLocalSessionId, readLocalSessionModel }) {
       const doToggleSidebar = useCallback(() => {
         if (typeof toggleSidebar === 'function') {
           toggleSidebar();
@@ -1016,8 +1040,8 @@
       const openedReasonsRef = useRef(new Map());
       const advanceFailedRouteRef = useRef(null);
       const initialFocusControllerRef = useRef(null);
-      const initialFocusCallbacksRef = useRef({ openLocalSession, openBridgedLocalSession, readLocalSessionId });
-      initialFocusCallbacksRef.current = { openLocalSession, openBridgedLocalSession, readLocalSessionId };
+      const initialFocusCallbacksRef = useRef({ openLocalSession, openBridgedLocalSession, readLocalSessionId, readLocalSessionModel });
+      initialFocusCallbacksRef.current = { openLocalSession, openBridgedLocalSession, readLocalSessionId, readLocalSessionModel };
       useEffect(() => {
         const controller = createInitialSessionFocusController({
           openLocalSession: (id) => {
@@ -1119,6 +1143,29 @@
       const [cloudSyncNoticeFeedback, setCloudSyncNoticeFeedback] = useState('');
       const [cloudSyncToast, setCloudSyncToast] = useState(null);
       const [gitWatchTarget, setGitWatchTarget] = useState(null);
+      // 外部扩展原生会话首次打开加载过渡态，追加在既有 useState 末尾以保持 Hook 索引稳定
+      const [extNativeLoading, setExtNativeLoading] = useState(null);
+      const extNativeOpenSeqRef = useRef(0);
+      const extNativeLoadingTimerRef = useRef(null);
+      const clearExtNativeLoading = useCallback(() => {
+        if (extNativeLoadingTimerRef.current) {
+          const cancel = typeof window !== 'undefined' && typeof window.clearTimeout === 'function'
+            ? window.clearTimeout.bind(window)
+            : clearTimeout;
+          cancel(extNativeLoadingTimerRef.current);
+          extNativeLoadingTimerRef.current = null;
+        }
+        setExtNativeLoading(null);
+      }, []);
+      useEffect(() => () => {
+        if (extNativeLoadingTimerRef.current) {
+          const cancel = typeof window !== 'undefined' && typeof window.clearTimeout === 'function'
+            ? window.clearTimeout.bind(window)
+            : clearTimeout;
+          cancel(extNativeLoadingTimerRef.current);
+          extNativeLoadingTimerRef.current = null;
+        }
+      }, []);
       const gitWatchOpenRef = useRef(false);
       gitWatchOpenRef.current = gitWatchOpen;
       const mobileToolsButtonRef = useRef(null);
@@ -1489,7 +1536,8 @@
       const lanOn = state.self?.lanShareEnabled !== false;
       const activeExtRuntime = activeExtStage ? sidebarExtRuntimesRef.current[activeExtStage.extId] : null;
       const showExtStage = activeExtStage !== null && activeDev === null && stageRect !== null && (!activePanelId || activePanelId === PANEL_ID);
-      const showStage = (activeDev !== null || activeExtStage !== null) && stageRect !== null && (!activePanelId || activePanelId === PANEL_ID);
+      const showExtNativeLoading = extNativeLoading !== null && activeDev === null && activeExtStage === null && stageRect !== null && (!activePanelId || activePanelId === PANEL_ID);
+      const showStage = (activeDev !== null || activeExtStage !== null || showExtNativeLoading) && stageRect !== null && (!activePanelId || activePanelId === PANEL_ID);
       useEffect(() => {
         if (!hosts || !state.self || (activeId && !activeDev)) return;
         const frame = activeId
@@ -1719,6 +1767,10 @@
           fromDeviceId: activeId || (activeExtStage ? `ext:${activeExtStage.extId}` : ''),
         });
         clearStageTransition();
+        if (reason !== 'ext-native-session') {
+          extNativeOpenSeqRef.current += 1;
+          clearExtNativeLoading();
+        }
         setActiveId(null);
         setActiveExtStage(null);
         if (reason !== 'ext-native-session') setActiveNativeSession(null);
@@ -1726,64 +1778,189 @@
         // 返回本机对话时恢复本机导航；仅在收起状态调用，避免误反向折叠。
         expandSidebar();
         if (!preservePanel) selectPanel(null);
-      }, [activeExtStage, activeId, clearStageTransition, expandSidebar, selectPanel]);
+      }, [activeExtStage, activeId, clearExtNativeLoading, clearStageTransition, expandSidebar, selectPanel]);
       const selectExtStage = useCallback((extId, itemId = '') => {
         if (!extId) return;
+        extNativeOpenSeqRef.current += 1;
         clearStageTransition();
+        clearExtNativeLoading();
         setActiveId(null);
         setActiveNativeSession(null);
         setActiveExtStage({ extId: String(extId), itemId: String(itemId || '') });
         if (compactMobile) collapseSidebar();
         selectPanel(null);
-      }, [clearStageTransition, collapseSidebar, compactMobile, selectPanel]);
+      }, [clearExtNativeLoading, clearStageTransition, collapseSidebar, compactMobile, selectPanel]);
+      const activeNativeSessionRef = useRef(activeNativeSession);
+      activeNativeSessionRef.current = activeNativeSession;
+      const activeExtStageRef = useRef(activeExtStage);
+      activeExtStageRef.current = activeExtStage;
+      const lastExtFocusSyncAtRef = useRef(0);
+
       const openExtNativeSession = useCallback(async (extId, itemId = '', meta = {}) => {
         if (!extId || !itemId) return { ok: false };
+        const cleanExtId = String(extId);
+        const cleanItemId = String(itemId);
+        const isSilent = Boolean(meta?.silent);
+        const apiMeta = meta && typeof meta === 'object' ? { ...meta } : {};
+        delete apiMeta.silent;
+        const displayTitle = String(apiMeta.title || '').trim();
         const openBridged = initialFocusCallbacksRef.current.openBridgedLocalSession;
         const openLocal = typeof openBridged === 'function'
           ? openBridged
           : initialFocusCallbacksRef.current.openLocalSession;
         if (typeof openLocal !== 'function') {
+          if (isSilent) return { ok: false };
           const msg = 'openLocalSession 未就绪';
-          console.warn('[dsh-au] openExtNativeSession skipped:', extId, itemId, msg);
-          reportClientEvent('ext-native-open-failed', extId, { itemId, error: msg });
-          selectExtStage(extId, itemId);
+          console.warn('[dsh-au] openExtNativeSession skipped:', cleanExtId, cleanItemId, msg);
+          reportClientEvent('ext-native-open-failed', cleanExtId, { itemId: cleanItemId, error: msg });
+          selectExtStage(cleanExtId, cleanItemId);
           return { ok: false, fallback: 'stage', error: msg };
         }
+
+        // 前台主动点击：立刻切侧栏高亮、切离远端/扩展舞台并按需展示「载入历史…」过渡态；
+        // 递增请求序号防止快速连点时慢请求回写覆盖新选择。
+        const reqSeq = isSilent ? extNativeOpenSeqRef.current : ++extNativeOpenSeqRef.current;
+        const prevSame = activeNativeSessionRef.current
+          && activeNativeSessionRef.current.extId === cleanExtId
+          && activeNativeSessionRef.current.itemId === cleanItemId
+          ? activeNativeSessionRef.current
+          : null;
+        const effectiveTitle = displayTitle || prevSame?.title || '';
+        const effectiveCwd = String(apiMeta.cwd || prevSame?.cwd || '').trim();
+        if (!isSilent) {
+          const wasOnOverlayStage = Boolean(activeIdRef.current || activeExtStageRef.current);
+          clearStageTransition();
+          clearExtNativeLoading();
+          setActiveId(null);
+          setActiveExtStage(null);
+          setActiveNativeSession({
+            extId: cleanExtId,
+            itemId: cleanItemId,
+            dshSessionId: prevSame?.dshSessionId || '',
+            title: effectiveTitle,
+            cwd: effectiveCwd,
+            loading: true,
+          });
+          if (compactMobile) collapseSidebar();
+          selectPanel(null);
+          const loadingPayload = {
+            extId: cleanExtId,
+            itemId: cleanItemId,
+            title: effectiveTitle,
+            reqSeq,
+          };
+          if (wasOnOverlayStage) {
+            // 从远端舞台或扩展管理台切过来时立刻盖上过渡页，避免露底闪现旧本机对话
+            setExtNativeLoading(loadingPayload);
+          } else {
+            // 本机对话间切换延迟 60ms 展示过渡页：命中本地缓存（<20ms）零闪烁秒开，未命中则立刻呈现「载入历史…」
+            const schedule = typeof window !== 'undefined' && typeof window.setTimeout === 'function'
+              ? window.setTimeout.bind(window)
+              : setTimeout;
+            extNativeLoadingTimerRef.current = schedule(() => {
+              extNativeLoadingTimerRef.current = null;
+              if (extNativeOpenSeqRef.current === reqSeq) {
+                setExtNativeLoading(loadingPayload);
+              }
+            }, 60);
+          }
+        } else if (hasActiveNativeComposerDraft()) {
+          // 后台静默同步遇到未发送草稿时直接让出，避免重建快照清空输入与已选模型
+          return { ok: true, skipped: 'composer-draft' };
+        }
+
+        let currentModelSelection = apiMeta.modelSelection && typeof apiMeta.modelSelection === 'object'
+          ? apiMeta.modelSelection
+          : null;
+        if (isSilent && !currentModelSelection && typeof initialFocusCallbacksRef.current.readLocalSessionModel === 'function') {
+          try {
+            currentModelSelection = await initialFocusCallbacksRef.current.readLocalSessionModel();
+          } catch {}
+          if (reqSeq !== extNativeOpenSeqRef.current || hasActiveNativeComposerDraft()) {
+            return { ok: false, stale: true };
+          }
+        }
+
+        const preferCache = !isSilent && apiMeta.preferCache !== false && !Array.isArray(apiMeta.entries);
         try {
           const res = await callApi('openExtNativeSession', {
-            extId: String(extId),
-            itemId: String(itemId),
-            ...(meta && typeof meta === 'object' ? meta : {}),
+            extId: cleanExtId,
+            itemId: cleanItemId,
+            ...apiMeta,
+            ...(effectiveTitle ? { title: effectiveTitle } : {}),
+            ...(effectiveCwd ? { cwd: effectiveCwd } : {}),
+            ...(currentModelSelection ? { modelSelection: currentModelSelection } : {}),
+            preferCache,
           });
+          if (reqSeq !== extNativeOpenSeqRef.current) {
+            return { ok: false, stale: true };
+          }
           if (res?.ok && res.dshSessionId) {
-            const opened = await openLocal(res.dshSessionId);
+            if (isSilent) {
+              if (activeIdRef.current || activeExtStageRef.current) return res;
+              const cur = activeNativeSessionRef.current;
+              const stillSameItem = cur && cur.extId === cleanExtId && cur.itemId === cleanItemId;
+              if (!stillSameItem) return res;
+              const unchanged = (res.mode === 'up-to-date' || res.mode === 'streaming')
+                && String(res.dshSessionId) === String(cur.dshSessionId || '');
+              if (unchanged || String(res.dshSessionId) === String(cur.dshSessionId || '')) {
+                return res;
+              }
+              // 后台同步期间用户已开始打字或粘贴附件：绝不强行切到新会话冲掉草稿
+              if (hasActiveNativeComposerDraft()) {
+                return { ...res, deferredByDraft: true };
+              }
+            }
+            const forceRefresh = Boolean(res.rebuilt || res.mode === 'created' || res.mode === 'synced');
+            const opened = typeof openBridged === 'function'
+              ? await openBridged(res.dshSessionId, { forceRefresh })
+              : await openLocal(res.dshSessionId);
+            if (reqSeq !== extNativeOpenSeqRef.current) {
+              return { ok: false, stale: true };
+            }
             if (opened === false) {
               throw new Error(`uiWorkspace.openSession 返回 false (session=${res.dshSessionId})`);
             }
-            clearStageTransition();
-            setActiveId(null);
-            setActiveExtStage(null);
+            if (!isSilent) {
+              clearExtNativeLoading();
+            }
             setActiveNativeSession({
-              extId: String(extId),
-              itemId: String(itemId),
+              extId: cleanExtId,
+              itemId: cleanItemId,
               dshSessionId: String(res.dshSessionId),
+              title: effectiveTitle || String(res.title || '').trim(),
+              cwd: effectiveCwd || String(res.cwd || '').trim(),
             });
-            if (compactMobile) collapseSidebar();
-            selectPanel(null);
             scrollNativeConversationToBottom();
+            // 若本次命中本地快照秒开，随后在后台静默拉取远端最新记录，仅在有新消息且无输入草稿时无缝刷到新快照
+            if (!isSilent && res.needsBackgroundSync === true) {
+              void openExtNativeSession(cleanExtId, cleanItemId, {
+                ...apiMeta,
+                ...(effectiveTitle ? { title: effectiveTitle } : {}),
+                ...(effectiveCwd ? { cwd: effectiveCwd } : {}),
+                silent: true,
+                preferCache: false,
+              });
+            }
             return res;
           }
+          if (isSilent) return { ok: false };
+          clearExtNativeLoading();
           const errMsg = res?.error || 'openExtNativeSession 未返回有效的 dshSessionId';
-          console.warn('[dsh-au] openExtNativeSession rejected:', extId, itemId, errMsg);
-          reportClientEvent('ext-native-open-failed', extId, { itemId, error: errMsg });
+          console.warn('[dsh-au] openExtNativeSession rejected:', cleanExtId, cleanItemId, errMsg);
+          reportClientEvent('ext-native-open-failed', cleanExtId, { itemId: cleanItemId, error: errMsg });
         } catch (err) {
+          if (isSilent) return { ok: false };
+          if (reqSeq !== extNativeOpenSeqRef.current) return { ok: false, stale: true };
+          clearExtNativeLoading();
           const errMsg = String(err?.message || err || '未知异常');
-          console.warn('[dsh-au] openExtNativeSession failed:', extId, itemId, errMsg);
-          reportClientEvent('ext-native-open-failed', extId, { itemId, error: errMsg });
+          console.warn('[dsh-au] openExtNativeSession failed:', cleanExtId, cleanItemId, errMsg);
+          reportClientEvent('ext-native-open-failed', cleanExtId, { itemId: cleanItemId, error: errMsg });
         }
-        selectExtStage(extId, itemId);
+        if (reqSeq !== extNativeOpenSeqRef.current) return { ok: false, stale: true };
+        selectExtStage(cleanExtId, cleanItemId);
         return { ok: false, fallback: 'stage' };
-      }, [clearStageTransition, collapseSidebar, compactMobile, selectExtStage, selectPanel]);
+      }, [clearExtNativeLoading, clearStageTransition, collapseSidebar, compactMobile, selectExtStage, selectPanel]);
       // 与 14a 原生工作区侧边栏桥接层互通：接收打开外部会话事件，并同步当前高亮的外部原生会话
       useEffect(() => {
         if (typeof window === 'undefined') return undefined;
@@ -1804,6 +1981,8 @@
           });
         };
         const onClearExtNative = () => {
+          extNativeOpenSeqRef.current += 1;
+          clearExtNativeLoading();
           setActiveNativeSession(null);
         };
         window.addEventListener('dsh-au:open-ext-native-session', onOpenExtNative);
@@ -1812,6 +1991,43 @@
           window.removeEventListener('dsh-au:open-ext-native-session', onOpenExtNative);
           window.removeEventListener('dsh-au:clear-ext-native-session', onClearExtNative);
         };
+      }, [clearExtNativeLoading, openExtNativeSession]);
+      // 切回窗口或页面重新可见时，静默核对当前外部原生会话是否有远端新快照（节流 >= 5 秒）
+      useEffect(() => {
+        const canDocListen = typeof document !== 'undefined' && typeof document.addEventListener === 'function';
+        const canWinListen = typeof window !== 'undefined' && typeof window.addEventListener === 'function';
+        if (!canDocListen && !canWinListen) return undefined;
+        const EXT_FOCUS_SYNC_THROTTLE_MS = 5000;
+        const maybeSilentSync = () => {
+          if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+          if (activeIdRef.current || activeExtStageRef.current) return;
+          const cur = activeNativeSessionRef.current;
+          if (!cur?.extId || !cur?.itemId) return;
+          const currentLocalSid = initialFocusCallbacksRef.current.readLocalSessionId?.() || '';
+          if (currentLocalSid && cur.dshSessionId && currentLocalSid !== cur.dshSessionId) return;
+          const now = Date.now();
+          if (now - lastExtFocusSyncAtRef.current < EXT_FOCUS_SYNC_THROTTLE_MS) return;
+          if (hasActiveNativeComposerDraft()) return;
+          lastExtFocusSyncAtRef.current = now;
+          void openExtNativeSession(cur.extId, cur.itemId, {
+            silent: true,
+            ...(cur.title ? { title: cur.title } : {}),
+            ...(cur.cwd ? { cwd: cur.cwd } : {}),
+          });
+        };
+        const onVisibility = () => {
+          if (typeof document === 'undefined' || document.visibilityState === 'visible') maybeSilentSync();
+        };
+        if (canDocListen) document.addEventListener('visibilitychange', onVisibility);
+        if (canWinListen) window.addEventListener('focus', maybeSilentSync);
+        return () => {
+          if (canDocListen && typeof document.removeEventListener === 'function') {
+            document.removeEventListener('visibilitychange', onVisibility);
+          }
+          if (canWinListen && typeof window.removeEventListener === 'function') {
+            window.removeEventListener('focus', maybeSilentSync);
+          }
+        };
       }, [openExtNativeSession]);
       const selectDevice = useCallback((id, { preserveTopbar = false, targetUrl = '', navigateTopLevel = false } = {}) => {
         const selectedDevice = devices.find((device) => device.id === id);
@@ -1819,6 +2035,8 @@
 
         const selectedRoute = selectedDevice.selectedRoute;
         if (!selectedRoute.id) return;
+        extNativeOpenSeqRef.current += 1;
+        clearExtNativeLoading();
         setActiveExtStage(null);
         // 切换已打开页面只显示/隐藏，不用最新优选覆盖实际打开路线或失败尝试。
         // Manual selection wins over the age-based preload plan; keep the visited iframe alive.
@@ -1870,7 +2088,7 @@
         // 桌面端保持左侧栏展开不变（受控远端 iframe 内部已隐藏侧栏），仅在移动端收起侧栏。
         if (compactMobile) collapseSidebar();
         selectPanel(null);
-      }, [clearFailedLoad, collapseSidebar, compactMobile, devices, loadedMap, reloadSeq, selectPanel]);
+      }, [clearExtNativeLoading, clearFailedLoad, collapseSidebar, compactMobile, devices, loadedMap, reloadSeq, selectPanel]);
       // 页面加载计时由 RemoteDshFrame 管理，切换标签不重置，也不以 8 秒误杀慢加载。
 
       // 预加载只消费 14a/coordinator 提供的有序最近活动计划；不再按设备列表自动打开全部远端页面。
@@ -2485,6 +2703,28 @@
               )
             )
           : null,
+        // 外部扩展原生会话首次打开加载占位页（实底覆盖旧对话，呈现“先切换再载入历史”）
+        showExtNativeLoading
+          ? h(
+              'div',
+              {
+                key: 'dsh-au-ext-native-loading',
+                className: 'dsh-au-ext-native-loading',
+                'data-dsh-au-ext-native-loading': 'true',
+                role: 'status',
+                'aria-live': 'polite',
+              },
+              h(
+                'div',
+                { className: 'dsh-au-ext-native-loading-inner' },
+                h('div', { className: 'dsh-au-spinner' }),
+                h('span', { className: 'dsh-au-ext-native-loading-text' }, '载入历史…'),
+                extNativeLoading?.title
+                  ? h('span', { className: 'dsh-au-ext-native-loading-title' }, extNativeLoading.title)
+                  : null
+              )
+            )
+          : null,
         // 预留主舞台扩展挂载插槽（保留 AuFleetShell 的 div.dsh-au-stage 作为外层容器）
         h('div', {
           key: 'dsh-au-ext-stage-slot',
@@ -2516,7 +2756,7 @@
         React.Fragment,
         null,
         remoteManagementEnabled && hosts && !topbarCollapsed ? ReactDOM.createPortal(topbar, hosts.topHost) : null,
-        (remoteManagementEnabled || activeExtStage !== null) && hosts ? ReactDOM.createPortal(stage, hosts.stageHost) : null,
+        (remoteManagementEnabled || activeExtStage !== null || showExtNativeLoading) && hosts ? ReactDOM.createPortal(stage, hosts.stageHost) : null,
         remoteManagementEnabled && topbarCollapsed ? ReactDOM.createPortal(floatingCapsule, hosts?.stageHost || document.body) : null,
         visibleSidebarExtensions.length > 0
           ? h(PrivateSidebarExtensionsHost, {

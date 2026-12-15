@@ -371,9 +371,9 @@
       const features = useFeatures();
       return h(FeatureSwitchGroup, {
         id: 'todo',
-        heading: '待办面板',
-        title: '启用待办面板',
-        description: '在对话顶部显示跨设备的对话待办面板，可排序、暂存并续跑。关闭后这台电脑不再提供待办接口，其他设备会自动改用原生会话列表。',
+        heading: '侧栏最近分组',
+        title: '启用侧栏「最近」置顶分组',
+        description: '在左侧工作区顶部常驻「最近」置顶分组，聚合本机与远端活跃对话，支持优先级标记、固定与移出。关闭后这台电脑不再提供跨设备最近/待办接口，其他设备会自动改用原生会话列表。',
         checked: features.todo,
         disabled: !features.loaded || features.busy,
         onToggle: () => { void saveTodoFeature(!features.todo); },

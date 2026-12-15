@@ -179,7 +179,8 @@ test('空的外部会话落盘一轮开场消息，DSH 不再显示首页；再�
     const legacyId = toBridgedDshSessionId('welcome-ext', 'legacy-item', 0);
     files.set(legacyId, buildDshSeedEvents({ dshSessionId: legacyId, extId: 'welcome-ext', itemId: 'legacy-item' }));
     const legacy = await syncExtSessionToNativeDsh(ctx, { extId: 'welcome-ext', itemId: 'legacy-item', entries: [], pathOpts });
-    assert.equal(legacy.mode, 'rebuilt');
+    assert.equal(legacy.rebuilt, true);
+    assert.equal(legacy.mode, 'synced');
     assert.equal(files.get(legacy.dshSessionId).filter((e) => e.type === 'turn/end').length, 1);
 
     // 外部已有真实回合：换成真实历史，不再带开场轮

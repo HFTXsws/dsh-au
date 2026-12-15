@@ -29,6 +29,8 @@ import {
   buildDshSeedEvents,
   syncExtSessionToNativeDsh,
   installExtNativeSessionBridge,
+  resetBridgedSessionMemoryState,
+  lookupBridgedOwner,
 } from '../lib/ext-native-session-bridge.js';
 
 test('未配置或不存在 syncRepoRoot 时返回空扩展列表（出厂隔离）', () => {
@@ -294,6 +296,8 @@ test('外部会话原生转接层将 外部自定义扩展 历史投影为 DSH v
     assert.ok(eventTypes.includes(expectedType), '缺少预期事件类型: ' + expectedType);
   }
 
+  const tempOwnerRoot = mkdtempSync(join(tmpdir(), 'dsh-au-bridge-unit-'));
+  const ownerFilePath = join(tempOwnerRoot, 'owners.json');
   const createdEvents = [];
   let createdHeader = null;
   const mockCtx = {
@@ -310,18 +314,23 @@ test('外部会话原生转接层将 外部自定义扩展 历史投影为 DSH v
     },
   };
 
-  const syncRes = await syncExtSessionToNativeDsh(mockCtx, {
-    extId: 'demo-workspace',
-    itemId: 'sess-1',
-    title: '外部工作区会话',
-    entries,
-  });
+  try {
+    const syncRes = await syncExtSessionToNativeDsh(mockCtx, {
+      extId: 'demo-workspace',
+      itemId: 'sess-1',
+      title: '外部工作区会话',
+      entries,
+      pathOpts: { ownerFilePath },
+    });
 
-  assert.equal(syncRes.ok, true);
-  assert.equal(syncRes.dshSessionId, bridgedId);
-  assert.equal(syncRes.persisted, true);
-  assert.equal(createdEvents.length, events.length);
-  assert.equal(createdHeader?.id, bridgedId);
+    assert.equal(syncRes.ok, true);
+    assert.equal(syncRes.dshSessionId, bridgedId);
+    assert.equal(syncRes.persisted, true);
+    assert.equal(createdEvents.length, events.length);
+    assert.equal(createdHeader?.id, bridgedId);
+  } finally {
+    rmSync(tempOwnerRoot, { recursive: true, force: true });
+  }
 });
 
 test('ext-secrets.js 命名空间隔离、读写删、listKeys 与非法参数校验', () => {
@@ -558,6 +567,589 @@ test('installExtNativeSessionBridge 动态解析标题、拒绝无分隔符模�
     assert.deepEqual(directFallback, [{ type: 'text-delta', text: '同步回复:直连' }]);
   } finally {
     dispose();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('权威内容哈希投影：空白→半截旁白→最终结论、命中短路、流式保护、滑窗清理、重启恢复与纯图片渲染', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-au-auth-proj-'));
+  const ownerFilePath = join(root, 'dsh-au.bridged-sessions.json');
+  const extDir = join(root, 'dsh-sync', 'extensions', 'demo-bot');
+  mkdirSync(extDir, { recursive: true });
+  writeFileSync(join(extDir, 'extension.json'), JSON.stringify({
+    id: 'demo-bot',
+    title: '演示机器人',
+    surfaces: ['sidebar'],
+  }), 'utf8');
+  writeFileSync(join(extDir, 'client.js'), 'return () => ({ renderSidebar: () => null, renderStage: () => null });', 'utf8');
+  writeFileSync(join(extDir, 'server.js'), `
+    let releaseStream = null;
+    export async function handleAction({ action }) {
+      if (action === 'unblock') {
+        if (releaseStream) {
+          releaseStream();
+          releaseStream = null;
+        }
+        return { ok: true };
+      }
+      if (action === 'getTranscript') return { ok: true, entries: [] };
+      return { ok: true };
+    }
+    export async function* streamAction({ action }) {
+      if (action !== 'sendMessage') return;
+      yield { type: 'text-delta', text: '流式前半段' };
+      await new Promise((resolve) => { releaseStream = resolve; });
+      yield { type: 'text-delta', text: '-流式收尾' };
+    }
+  `, 'utf8');
+
+  // 内存持久化桩：记录 create / delete 调用与当前磁盘文件集合
+  const files = new Map();
+  let createCalls = 0;
+  const deletedIds = [];
+  const liveSessions = new Map();
+  const persistence = {
+    async stat(id) {
+      return files.has(id) ? { size: files.get(id).length } : null;
+    },
+    async create(header) {
+      if (files.has(header.id)) throw new Error(`already exists: ${header.id}`);
+      createCalls += 1;
+      files.set(header.id, []);
+      return {
+        async append(evts) { files.get(header.id).push(...evts); },
+        async flush() {},
+        async close() {},
+      };
+    },
+    async open(id) {
+      if (!files.has(id)) throw new Error(`not found: ${id}`);
+      return {
+        async read() { return { events: [...files.get(id)] }; },
+        async append(evts) { files.get(id).push(...evts); },
+        async flush() {},
+        async close() {},
+      };
+    },
+    async delete(id) {
+      deletedIds.push(id);
+      files.delete(id);
+    },
+  };
+  let registeredAdapter = null;
+  const mockCtx = {
+    sessionPersistence: persistence,
+    sessions: {
+      get: (id) => liveSessions.get(id) || null,
+    },
+    llm: {
+      registerAdapter(providers, adapter) {
+        if (providers.includes(BRIDGED_EXT_LLM_PROVIDER)) registeredAdapter = adapter;
+        return () => {};
+      },
+    },
+  };
+
+  const pathOpts = { syncRepoRoot: root, ownerFilePath };
+  const dispose = installExtNativeSessionBridge(mockCtx, pathOpts);
+  const readAssistantTexts = (dshSessionId) => (files.get(dshSessionId) || [])
+    .filter((e) => e.type === 'assistant/message')
+    .map((e) => e.data?.message?.content?.[0]?.text || '');
+
+  try {
+    resetBridgedSessionMemoryState();
+
+    // 1. 空白会话 (gen=0) → 同轮半截旁白 (isCommentary: true) → 同轮最终结论到达后重进
+    const s0 = await syncExtSessionToNativeDsh(mockCtx, {
+      extId: 'demo-bot',
+      itemId: 'item-commentary',
+      title: '演示对话',
+      entries: [],
+      pathOpts,
+    });
+    assert.equal(s0.ok, true);
+    assert.equal(s0.mode, 'created');
+    assert.equal(s0.dshSessionId, toBridgedDshSessionId('demo-bot', 'item-commentary', 0));
+
+    // 同轮仅出现过程旁白：不丢弃、不用 PENDING_REPLY_TEXT 覆盖，标记 inProgress: true，且必然换代同步
+    const commentaryEntries = [
+      { role: 'user', content: '帮我看下日志', timestampMs: 1000 },
+      { role: 'assistant', isCommentary: true, content: '正在检索错误日志…', timestampMs: 1100 },
+    ];
+    const parsedCommentary = groupEntriesIntoTurns(commentaryEntries, 'demo-bot');
+    assert.equal(parsedCommentary.length, 1);
+    assert.equal(parsedCommentary[0].inProgress, true);
+    assert.match(parsedCommentary[0].assistantText, /正在检索错误日志…/);
+    assert.doesNotMatch(parsedCommentary[0].assistantText, /等待回复中/);
+
+    const s1 = await syncExtSessionToNativeDsh(mockCtx, {
+      extId: 'demo-bot',
+      itemId: 'item-commentary',
+      title: '演示对话',
+      entries: commentaryEntries,
+      pathOpts,
+    });
+    assert.equal(s1.mode, 'synced');
+    assert.equal(s1.rebuilt, true);
+    assert.equal(s1.dshSessionId, toBridgedDshSessionId('demo-bot', 'item-commentary', 1));
+    assert.match(readAssistantTexts(s1.dshSessionId)[0], /正在检索错误日志…/);
+    assert.equal(files.has(s0.dshSessionId), false, 'gen=0 旧僵尸文件应被即时清理');
+
+    // 同轮最终结论到达（即使 turnCount 仍为 1）：旁白与正文分离展示，且必然同步出最新结论，绝不卡在 up-to-date
+    const finalEntries = [
+      ...commentaryEntries,
+      { role: 'assistant', isCommentary: false, finishReason: 'stop', content: '根因已定位并修复。', timestampMs: 1200 },
+    ];
+    const parsedFinal = groupEntriesIntoTurns(finalEntries, 'demo-bot');
+    assert.equal(parsedFinal[0].inProgress, false);
+    assert.equal(parsedFinal[0].assistantText, '> 正在检索错误日志…\n\n根因已定位并修复。');
+
+    const s2 = await syncExtSessionToNativeDsh(mockCtx, {
+      extId: 'demo-bot',
+      itemId: 'item-commentary',
+      title: '演示对话',
+      entries: finalEntries,
+      pathOpts,
+    });
+    assert.equal(s2.mode, 'synced');
+    assert.equal(s2.rebuilt, true);
+    assert.equal(s2.dshSessionId, toBridgedDshSessionId('demo-bot', 'item-commentary', 2));
+    assert.equal(readAssistantTexts(s2.dshSessionId)[0], '> 正在检索错误日志…\n\n根因已定位并修复。');
+    assert.equal(files.has(s1.dshSessionId), false, 'gen=1 旧僵尸文件应被即时清理');
+
+    // 2. 内容完全一致重复打开：命中 snapshotHash 短路，零新建/零换代
+    const createsBefore = createCalls;
+    const dup = await syncExtSessionToNativeDsh(mockCtx, {
+      extId: 'demo-bot',
+      itemId: 'item-commentary',
+      title: '演示对话',
+      entries: finalEntries,
+      pathOpts,
+    });
+    assert.equal(dup.mode, 'up-to-date');
+    assert.equal(dup.rebuilt, false);
+    assert.equal(dup.dshSessionId, s2.dshSessionId);
+    assert.equal(createCalls, createsBefore);
+
+    // 3. 正在流式输出中重进：命中 activeExtStreams 保护，不新建副本撕裂当前流；流结束后清空 snapshotHash
+    assert.ok(registeredAdapter);
+    const streamIter = registeredAdapter.stream({
+      model: 'demo-bot::item-commentary',
+      sessionId: s2.dshSessionId,
+      messages: [{ role: 'user', content: [{ type: 'text', text: '继续追问' }] }],
+    });
+    const firstChunk = await streamIter.next();
+    assert.equal(firstChunk.done, false);
+    // 确保进入 streamAction 并产出一个 text-delta（此时 stream 处于挂起活跃态）
+    const deltaChunk = await streamIter.next();
+    assert.equal(deltaChunk.value?.type, 'text-delta');
+
+    const duringStream = await syncExtSessionToNativeDsh(mockCtx, {
+      extId: 'demo-bot',
+      itemId: 'item-commentary',
+      title: '演示对话',
+      entries: finalEntries,
+      pathOpts,
+    });
+    assert.equal(duringStream.mode, 'streaming');
+    assert.equal(duringStream.rebuilt, false);
+    assert.equal(duringStream.dshSessionId, s2.dshSessionId);
+
+    // 放行流并消费到结束：先触发下一次 next() 让 streamAction 挂起到 Promise，再异步放行
+    const nextAfterDelta = streamIter.next();
+    await new Promise((r) => setTimeout(r, 20));
+    await invokePrivateExtensionAction('demo-bot', 'unblock', {}, {}, pathOpts);
+    const secondDelta = await nextAfterDelta;
+    assert.equal(secondDelta.value?.text, '-流式收尾');
+    while (!(await streamIter.next()).done) { /* drain */ }
+
+    const ledgerAfterStream = JSON.parse(readFileSync(ownerFilePath, 'utf8'));
+    assert.equal(ledgerAfterStream.items['demo-bot::item-commentary']?.snapshotHash, '');
+    assert.equal(ledgerAfterStream.items['demo-bot::item-commentary']?.dshSessionId, s2.dshSessionId);
+
+    // 4. 长会话滑窗（最老一条滑出窗口，turnCount 不变但内容窗口整体后移）：平滑同步并清理旧僵尸文件
+    const windowA = [
+      { role: 'user', content: 'Q1', timestampMs: 2001 },
+      { role: 'assistant', content: 'A1', timestampMs: 2002 },
+      { role: 'user', content: 'Q2', timestampMs: 2003 },
+      { role: 'assistant', content: 'A2', timestampMs: 2004 },
+    ];
+    const w0 = await syncExtSessionToNativeDsh(mockCtx, {
+      extId: 'demo-bot',
+      itemId: 'item-window',
+      title: '滑窗会话',
+      entries: windowA,
+      pathOpts,
+    });
+    assert.equal(w0.mode, 'created');
+    const windowB = [
+      { role: 'user', content: 'Q2', timestampMs: 2003 },
+      { role: 'assistant', content: 'A2', timestampMs: 2004 },
+      { role: 'user', content: 'Q3', timestampMs: 2005 },
+      { role: 'assistant', content: 'A3', timestampMs: 2006 },
+    ];
+    const w1 = await syncExtSessionToNativeDsh(mockCtx, {
+      extId: 'demo-bot',
+      itemId: 'item-window',
+      title: '滑窗会话',
+      entries: windowB,
+      pathOpts,
+    });
+    assert.equal(w1.mode, 'synced');
+    assert.equal(w1.rebuilt, true);
+    assert.deepEqual(readAssistantTexts(w1.dshSessionId), ['A2', 'A3']);
+    assert.equal(files.has(w0.dshSessionId), false, '滑窗替换后应清理旧代次磁盘文件');
+
+    // 5. 重启模拟（清空内存状态，仅保留 ownerFilePath 磁盘文件）：重启后从持久化 items 恢复最新代次，不回退 gen=0
+    resetBridgedSessionMemoryState();
+    const afterRestartSame = await syncExtSessionToNativeDsh(mockCtx, {
+      extId: 'demo-bot',
+      itemId: 'item-window',
+      title: '滑窗会话',
+      entries: windowB,
+      pathOpts,
+    });
+    assert.equal(afterRestartSame.mode, 'up-to-date');
+    assert.equal(afterRestartSame.dshSessionId, w1.dshSessionId);
+
+    const windowC = [
+      ...windowB,
+      { role: 'user', content: 'Q4', timestampMs: 2007 },
+      { role: 'assistant', content: 'A4', timestampMs: 2008 },
+    ];
+    const afterRestartNext = await syncExtSessionToNativeDsh(mockCtx, {
+      extId: 'demo-bot',
+      itemId: 'item-window',
+      title: '滑窗会话',
+      entries: windowC,
+      pathOpts,
+    });
+    assert.equal(afterRestartNext.mode, 'synced');
+    assert.equal(afterRestartNext.dshSessionId, toBridgedDshSessionId('demo-bot', 'item-window', 2));
+    assert.deepEqual(lookupBridgedOwner(afterRestartNext.dshSessionId, ownerFilePath), {
+      extId: 'demo-bot',
+      itemId: 'item-window',
+    });
+    // owners 中同一条目最多保留当前 + 1 个旧代次，最早 gen=0 已被清理
+    const ledgerAfterRestart = JSON.parse(readFileSync(ownerFilePath, 'utf8'));
+    const windowOwners = Object.entries(ledgerAfterRestart.owners)
+      .filter(([, v]) => v.extId === 'demo-bot' && v.itemId === 'item-window')
+      .map(([k]) => k);
+    assert.ok(windowOwners.length <= 2);
+    assert.equal(windowOwners.includes(w0.dshSessionId), false);
+
+    // 6. 纯图片消息与带 images 数组消息（兼容 http(s):// 与 data:image/）不被丢弃
+    const imageTurns = groupEntriesIntoTurns([
+      {
+        role: 'user',
+        content: '',
+        images: [{ url: 'data:image/png;base64,iVBORw0KGgo=', alt: '截图' }],
+        timestampMs: 3001,
+      },
+      {
+        role: 'assistant',
+        content: '',
+        images: [{ resolvedUrl: 'https://example.invalid/chart.png', alt: '图表' }],
+        timestampMs: 3002,
+      },
+    ], 'demo-bot');
+    assert.equal(imageTurns.length, 1);
+    assert.equal(imageTurns[0].userText, '![截图](data:image/png;base64,iVBORw0KGgo=)');
+    assert.equal(imageTurns[0].assistantText, '![图表](https://example.invalid/chart.png)');
+    assert.ok(deletedIds.length >= 2);
+  } finally {
+    dispose();
+    resetBridgedSessionMemoryState();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('syncExtSessionToNativeDsh preferCache=true：命中本地快照跳过 getTranscript 秒开，未命中或快照缺失时回退拉取', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-au-ext-cache-'));
+  const extDir = join(root, 'dsh-sync', 'extensions', 'cache-bot');
+  const ownerFilePath = join(root, 'bridged-owners.json');
+  const pathOpts = { syncRepoRoot: root, ownerFilePath };
+  mkdirSync(extDir, { recursive: true });
+  writeFileSync(join(extDir, 'extension.json'), JSON.stringify({
+    id: 'cache-bot',
+    title: '缓存测试助手',
+    mount: 'sidebar',
+    server: 'server.js',
+  }), 'utf8');
+  writeFileSync(join(extDir, 'server.js'), [
+    'let transcriptCalls = 0;',
+    'let currentEntries = [',
+    '  { role: "user", content: "第一句", timestampMs: 1000 },',
+    '  { role: "assistant", content: "第一回", timestampMs: 1100 },',
+    '];',
+    'export async function handleAction({ action, body }) {',
+    '  if (action === "getTranscript") {',
+    '    transcriptCalls += 1;',
+    '    return { ok: true, entries: currentEntries, title: "历史对话 A" };',
+    '  }',
+    '  if (action === "getStats") return { ok: true, transcriptCalls };',
+    '  if (action === "appendTurn") {',
+    '    currentEntries = [...currentEntries, ...(body?.entries || [])];',
+    '    return { ok: true };',
+    '  }',
+    '  return { ok: false, error: "unsupported" };',
+    '}',
+  ].join('\n'), 'utf8');
+
+  const files = new Map();
+  const mockCtx = {
+    sessionPersistence: {
+      async create(header) {
+        if (files.has(header.id)) throw new Error('already exists');
+        const list = [];
+        files.set(header.id, list);
+        return {
+          async append(events) { list.push(...events); },
+          async flush() {},
+          async close() {},
+        };
+      },
+      async stat(id) { return files.has(id) ? { id } : null; },
+      async delete(id) { files.delete(id); },
+    },
+  };
+
+  try {
+    resetBridgedSessionMemoryState();
+
+    // 1. 首次打开（本地无缓存）：即使 preferCache=true 也拉取远端历史并创建快照
+    const first = await syncExtSessionToNativeDsh(mockCtx, {
+      extId: 'cache-bot',
+      itemId: 'sess-1',
+      title: '历史对话 A',
+      preferCache: true,
+      pathOpts,
+    });
+    assert.equal(first.ok, true);
+    assert.equal(first.mode, 'created');
+    let stats = await invokePrivateExtensionAction('cache-bot', 'getStats', {}, {}, pathOpts);
+    assert.equal(stats.transcriptCalls, 1);
+
+    // 2. 再次打开（本地有可读快照）：preferCache=true 直接短路返回 cached，零 getTranscript 网络请求
+    const cached = await syncExtSessionToNativeDsh(mockCtx, {
+      extId: 'cache-bot',
+      itemId: 'sess-1',
+      title: '历史对话 A',
+      preferCache: true,
+      pathOpts,
+    });
+    assert.equal(cached.ok, true);
+    assert.equal(cached.mode, 'cached');
+    assert.equal(cached.needsBackgroundSync, true);
+    assert.equal(cached.dshSessionId, first.dshSessionId);
+    stats = await invokePrivateExtensionAction('cache-bot', 'getStats', {}, {}, pathOpts);
+    assert.equal(stats.transcriptCalls, 1, '命中本地快照时不应发起 getTranscript');
+
+    // 3. 后台静默对账（preferCache=false）：远端无新消息时返回 up-to-date 且复用原会话 ID
+    const bgSame = await syncExtSessionToNativeDsh(mockCtx, {
+      extId: 'cache-bot',
+      itemId: 'sess-1',
+      title: '历史对话 A',
+      preferCache: false,
+      pathOpts,
+    });
+    assert.equal(bgSame.ok, true);
+    assert.equal(bgSame.mode, 'up-to-date');
+    assert.equal(bgSame.dshSessionId, first.dshSessionId);
+    stats = await invokePrivateExtensionAction('cache-bot', 'getStats', {}, {}, pathOpts);
+    assert.equal(stats.transcriptCalls, 2);
+
+    // 4. 远端新增一轮后：后台对账生成新代次快照，随后 preferCache=true 直接秒开新代次
+    await invokePrivateExtensionAction('cache-bot', 'appendTurn', {
+      entries: [
+        { role: 'user', content: '第二句', timestampMs: 2000 },
+        { role: 'assistant', content: '第二回', timestampMs: 2100 },
+      ],
+    }, {}, pathOpts);
+    const bgUpdated = await syncExtSessionToNativeDsh(mockCtx, {
+      extId: 'cache-bot',
+      itemId: 'sess-1',
+      title: '历史对话 A',
+      preferCache: false,
+      pathOpts,
+    });
+    assert.equal(bgUpdated.ok, true);
+    assert.equal(bgUpdated.mode, 'synced');
+    assert.notEqual(bgUpdated.dshSessionId, first.dshSessionId);
+
+    const cachedUpdated = await syncExtSessionToNativeDsh(mockCtx, {
+      extId: 'cache-bot',
+      itemId: 'sess-1',
+      title: '历史对话 A',
+      preferCache: true,
+      pathOpts,
+    });
+    assert.equal(cachedUpdated.mode, 'cached');
+    assert.equal(cachedUpdated.dshSessionId, bgUpdated.dshSessionId);
+
+    // 5. 本地快照被删不可读时：preferCache=true 自动回退拉取远端重建
+    files.delete(bgUpdated.dshSessionId);
+    const rebuilt = await syncExtSessionToNativeDsh(mockCtx, {
+      extId: 'cache-bot',
+      itemId: 'sess-1',
+      title: '历史对话 A',
+      preferCache: true,
+      pathOpts,
+    });
+    assert.equal(rebuilt.ok, true);
+    assert.equal(rebuilt.mode, 'synced');
+    assert.notEqual(rebuilt.dshSessionId, bgUpdated.dshSessionId);
+  } finally {
+    resetBridgedSessionMemoryState();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('syncExtSessionToNativeDsh 防误刷新：缺省标题不触发假重建、空指纹本地回合一致免重建、重建保留已选模型与强度', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-au-ext-norefresh-'));
+  const extDir = join(root, 'dsh-sync', 'extensions', 'stable-bot');
+  const ownerFilePath = join(root, 'bridged-owners.json');
+  const pathOpts = { syncRepoRoot: root, ownerFilePath };
+  mkdirSync(extDir, { recursive: true });
+  writeFileSync(join(extDir, 'extension.json'), JSON.stringify({
+    id: 'stable-bot',
+    title: '稳定测试助手',
+    mount: 'sidebar',
+    server: 'server.js',
+  }), 'utf8');
+  writeFileSync(join(extDir, 'server.js'), [
+    'let entries = [',
+    '  { role: "user", content: "第一句", timestampMs: 1000 },',
+    '  { role: "assistant", content: "第一回", timestampMs: 1100 },',
+    '];',
+    'export async function handleAction({ action, body }) {',
+    '  if (action === "listModels") {',
+    '    return { ok: true, defaultModelId: "base", models: [{ id: "base", name: "Base", reasoning: { efforts: [{ id: "low", name: "Low" }, { id: "high", name: "High" }], defaultEffort: "low" } }, { id: "pro", name: "Pro", reasoning: { efforts: [{ id: "high", name: "High" }], defaultEffort: "high" } }] };',
+    '  }',
+    '  if (action === "getTranscript") return { ok: true, entries };',
+    '  if (action === "appendTurn") {',
+    '    entries = [...entries, ...(body?.entries || [])];',
+    '    return { ok: true };',
+    '  }',
+    '  return { ok: false, error: "unsupported" };',
+    '}',
+  ].join('\n'), 'utf8');
+
+  const files = new Map();
+  const mockCtx = {
+    sessionPersistence: {
+      async create(header) {
+        if (files.has(header.id)) throw new Error('already exists');
+        const list = [];
+        files.set(header.id, list);
+        return {
+          async append(events) { list.push(...events); },
+          async flush() {},
+          async close() {},
+        };
+      },
+      async stat(id) { return files.has(id) ? { id } : null; },
+      async open(id) {
+        if (!files.has(id)) return null;
+        return {
+          async read() { return { events: files.get(id) }; },
+          async close() {},
+        };
+      },
+      async delete(id) { files.delete(id); },
+    },
+  };
+
+  try {
+    resetBridgedSessionMemoryState();
+
+    // 1. 首次带真实标题打开
+    const first = await syncExtSessionToNativeDsh(mockCtx, {
+      extId: 'stable-bot',
+      itemId: 'sess-stable',
+      title: '新对话 12-08 16:00:00',
+      pathOpts,
+    });
+    assert.equal(first.ok, true);
+    assert.equal(first.mode, 'created');
+
+    // 2. 窗口重获焦点静默同步漏传 title（为空）：内容回合未变，绝不触发假重建
+    const focusSyncNoTitle = await syncExtSessionToNativeDsh(mockCtx, {
+      extId: 'stable-bot',
+      itemId: 'sess-stable',
+      title: '',
+      pathOpts,
+    });
+    assert.equal(focusSyncNoTitle.ok, true);
+    assert.equal(focusSyncNoTitle.mode, 'up-to-date');
+    assert.equal(focusSyncNoTitle.rebuilt, false);
+    assert.equal(focusSyncNoTitle.dshSessionId, first.dshSessionId);
+
+    // 3. 模拟流式对话结束后账本 snapshotHash 被置空，但本地持久化事件已包含一致的对话回合：就地补记指纹复用原会话
+    const ledger = JSON.parse(readFileSync(ownerFilePath, 'utf8'));
+    ledger.items['stable-bot::sess-stable'].snapshotHash = '';
+    writeFileSync(ownerFilePath, JSON.stringify(ledger), 'utf8');
+    resetBridgedSessionMemoryState();
+
+    const afterStreamSync = await syncExtSessionToNativeDsh(mockCtx, {
+      extId: 'stable-bot',
+      itemId: 'sess-stable',
+      title: '新对话 12-08 16:00:00',
+      pathOpts,
+    });
+    assert.equal(afterStreamSync.ok, true);
+    assert.equal(afterStreamSync.mode, 'up-to-date');
+    assert.equal(afterStreamSync.rebuilt, false);
+    assert.equal(afterStreamSync.dshSessionId, first.dshSessionId);
+    const ledgerBackfilled = JSON.parse(readFileSync(ownerFilePath, 'utf8'));
+    assert.ok(ledgerBackfilled.items['stable-bot::sess-stable'].snapshotHash, '应回写补全 snapshotHash');
+
+    // 4. 远端真有新增消息且前端传入已选模型：重建新快照时保留已选模型与思考强度
+    await invokePrivateExtensionAction('stable-bot', 'appendTurn', {
+      entries: [
+        { role: 'user', content: '第二句', timestampMs: 2000 },
+        { role: 'assistant', content: '第二回', timestampMs: 2100 },
+      ],
+    }, {}, pathOpts);
+    const syncedWithModel = await syncExtSessionToNativeDsh(mockCtx, {
+      extId: 'stable-bot',
+      itemId: 'sess-stable',
+      title: '新对话 12-08 16:00:00',
+      modelSelection: { provider: 'dsh-au-ext:stable-bot', model: 'pro', reasoningEffort: 'high' },
+      pathOpts,
+    });
+    assert.equal(syncedWithModel.ok, true);
+    assert.equal(syncedWithModel.mode, 'synced');
+    const modelEvt1 = (files.get(syncedWithModel.dshSessionId) || []).find((e) => e.type === 'model/selection');
+    assert.deepEqual(modelEvt1?.data, {
+      provider: 'dsh-au-ext:stable-bot',
+      model: 'pro',
+      reasoningEffort: 'high',
+    });
+
+    // 5. 再次有新消息且未显式传 modelSelection：自动从旧快照最后一条 model/selection 继承已选模型，不重置回默认
+    await invokePrivateExtensionAction('stable-bot', 'appendTurn', {
+      entries: [
+        { role: 'user', content: '第三句', timestampMs: 3000 },
+        { role: 'assistant', content: '第三回', timestampMs: 3100 },
+      ],
+    }, {}, pathOpts);
+    const syncedInherited = await syncExtSessionToNativeDsh(mockCtx, {
+      extId: 'stable-bot',
+      itemId: 'sess-stable',
+      title: '新对话 12-08 16:00:00',
+      pathOpts,
+    });
+    assert.equal(syncedInherited.ok, true);
+    assert.equal(syncedInherited.mode, 'synced');
+    const modelEvt2 = (files.get(syncedInherited.dshSessionId) || []).find((e) => e.type === 'model/selection');
+    assert.deepEqual(modelEvt2?.data, {
+      provider: 'dsh-au-ext:stable-bot',
+      model: 'pro',
+      reasoningEffort: 'high',
+    });
+  } finally {
+    resetBridgedSessionMemoryState();
     rmSync(root, { recursive: true, force: true });
   }
 });

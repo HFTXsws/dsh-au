@@ -84,6 +84,7 @@
   "scripts": {
     "build:client": "node scripts/build-client.js",
     "check:client": "node scripts/build-client.js --check",
+    "preview:plain-report": "node scripts/preview-plain-report.mjs",
     "doctor": "node scripts/doctor.mjs",
     "test": "node scripts/build-client.js --check && node --test tests/*.test.mjs"
   }

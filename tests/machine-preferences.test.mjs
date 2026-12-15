@@ -65,7 +65,7 @@ test('机器偏好只写当前电脑那份，原有服务绑定不被抹掉', (t
   assert.equal(written.services.antigravity.scriptPath, 'gateways/a.py');
   assert.equal(written.shortcutOverrides['todo.toggle'].code, 'KeyT');
   assert.equal(written.modelShortcuts.enabled, true);
-  assert.ok(written.updatedAt);
+  assert.equal(Object.hasOwn(written, 'updatedAt'), false);
 
   const loaded = loadMachinePreferences();
   assert.equal(loaded.machineId, 'machine-a');
@@ -291,7 +291,9 @@ test('单机备份设置读写与跨写路径保留，无同步仓库时安全�
   assert.equal(fav.ok, true);
 
   const loaded = loadMachineSettingsBackup('machine-s');
-  assert.deepEqual(loaded.windowGeometry, geom);
+  const { savedAt: _ignoredSavedAt, ...expectedGeom } = geom;
+  assert.deepEqual(loaded.windowGeometry, expectedGeom);
+  assert.equal(Object.hasOwn(loaded.windowGeometry, 'savedAt'), false);
   assert.equal(loaded.disconnectRemotesOnLock, true);
   assert.deepEqual(loaded.cloudSync, {
     enabled: true,

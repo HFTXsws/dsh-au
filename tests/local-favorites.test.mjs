@@ -67,7 +67,7 @@ test('保存收藏写入本机绑定，保留服务与主机名，脏数据被�
     // 四个开关直接保留在机器备份中，不再抽离到 state.json。
     assert.deepEqual(raw.services, { antigravity: { enabled: true } });
     assert.equal(raw.hostname, 'test-host');
-    assert.notEqual(raw.updatedAt, '2026-01-01T00:00:00.000Z');
+    assert.equal(Object.hasOwn(raw, 'updatedAt'), false);
     assert.equal(existsSync(path.join(path.dirname(localPath), 'state.json')), false);
 
     // 读回来是同一份，顺序保持不变

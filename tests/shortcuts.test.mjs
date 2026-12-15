@@ -268,7 +268,7 @@ test('设置页快捷键分区能渲染出每个动作一行，并显示当前�
   const rows = flat.filter((node) => node.props?.className === 'dsh-au-shortcut-row');
   assert.equal(rows.length, api.SHORTCUT_ACTIONS.length);
   const text = JSON.stringify(rows);
-  assert.match(text, /展开 \/ 收起待办面板/);
+  assert.match(text, /展开 \/ 收起侧栏最近分组/);
   assert.match(text, /Shift\+\\\\|⇧\\\\/);
   assert.match(text, /刷新远程DSH/);
   assert.match(text, /F5/);

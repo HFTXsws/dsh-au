@@ -893,6 +893,22 @@ window.__ModuleLoader__.load({
           };
           const open = async (method, target) => {
             if (typeof uiWorkspace?.[method] !== 'function') return false;
+            if (method === 'openSession' && typeof target === 'string' && target && typeof data.draftText === 'string' && data.draftText) {
+              try {
+                const draftKey = `dsh.conversation.${target}`;
+                let nextDraftObj = { draft: data.draftText };
+                try {
+                  const existingRaw = localStorage.getItem(draftKey);
+                  if (existingRaw) {
+                    const parsed = JSON.parse(existingRaw);
+                    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                      nextDraftObj = { ...parsed, draft: data.draftText };
+                    }
+                  }
+                } catch {}
+                localStorage.setItem(draftKey, JSON.stringify(nextDraftObj));
+              } catch {}
+            }
             await awaitNavigation(navigation, () => uiWorkspace[method](target));
             if (method === 'openSession' && target === sid) {
               let resident = sessionsSvc?.manager?.sessions?.get?.(sid);
@@ -929,6 +945,12 @@ window.__ModuleLoader__.load({
                   // 受控 iframe 冷启动时 uiWorkspace 可能晚于脚本注入就绪，短时轮询等待后再打开目标会话。
                   if (typeof uiWorkspace?.openSession !== 'function') {
                     ({ ctx, uiWorkspace, sessionsSvc } = await waitForOpenSessionReady());
+                    assertCurrentNavigation(navigation);
+                  }
+                  if (typeof data.draftText === 'string' && data.draftText
+                    && !sessionsSvc?.list?.getSnapshot?.()?.byId?.[sid]
+                    && typeof sessionsSvc?.refresh === 'function') {
+                    try { await awaitNavigation(navigation, () => sessionsSvc.refresh()); } catch {}
                     assertCurrentNavigation(navigation);
                   }
                   await open('openSession', sid);
@@ -1200,7 +1222,7 @@ window.__ModuleLoader__.load({
       { id: 'gitStatus.open', label: '打开 Git 工作区状态', defaults: platformShortcut(keyBinding('Digit3', { ctrl: true }), keyBinding('Digit3', { alt: true })), forward: true },
       { id: 'menu.open', label: '打开统一菜单', defaults: platformShortcut(keyBinding('Digit9', { ctrl: true }), keyBinding('Digit9', { alt: true })), forward: true },
       { id: 'services.open', label: '打开后台服务', defaults: platformShortcut(keyBinding('Digit0', { ctrl: true }), keyBinding('Digit0', { alt: true })), forward: true },
-      { id: 'todo.toggle', label: '展开 / 收起待办面板', defaults: keyBinding('Backslash', { shift: true }), forward: true },
+      { id: 'todo.toggle', label: '展开 / 收起侧栏最近分组', defaults: keyBinding('Backslash', { shift: true }), forward: true },
       { id: 'todo.cycle', label: '轮流跳转待处理对话', defaults: platformShortcut(keyBinding('Delete', { meta: true }), keyBinding('Delete', { ctrl: true })), forward: true },
       { id: 'device.refresh', label: '刷新远程DSH', defaults: keyBinding('F5'), forward: true },
       { id: 'dsh.reload', label: '重新加载 DSH 页面', defaults: keyBinding('F5', { ctrl: true }), forward: true },
@@ -2334,7 +2356,11 @@ window.__ModuleLoader__.load({
         .dsh-au-loading { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:10px; background:rgba(15,17,23,0.78); color:#9ca3af; font-size:13px; pointer-events:none; z-index:1; }
         .dsh-au-stage-transition-mask { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; background:rgba(15,17,23,0.52); backdrop-filter:blur(4px); -webkit-backdrop-filter:blur(4px); color:#e2e8f0; font-size:13px; pointer-events:auto; z-index:5; transition:opacity .15s ease; }
         .dsh-au-stage-transition-pill { display:inline-flex; align-items:center; gap:10px; padding:10px 18px; border-radius:999px; background:rgba(22,25,34,0.92); border:1px solid rgba(59,130,246,0.32); box-shadow:0 10px 28px rgba(0,0,0,0.45); color:#f1f5f9; font-size:13px; font-weight:500; }
-        .dsh-au-spinner { width:22px; height:22px; border:2px solid #334155; border-top-color:#3b82f6; border-radius:50%; animation:dsh-au-spin .8s linear infinite; }
+        .dsh-au-ext-native-loading { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; padding:24px; background:var(--dsw-alias-bg-layer-1,#111318); color:var(--dsw-alias-label-secondary,#9ca3af); z-index:4; pointer-events:auto; }
+        .dsh-au-ext-native-loading-inner { display:flex; flex-direction:column; align-items:center; gap:10px; max-width:min(420px,80%); text-align:center; }
+        .dsh-au-ext-native-loading-text { font-size:13.5px; font-weight:500; color:var(--dsw-alias-label-primary,#e5e7eb); }
+        .dsh-au-ext-native-loading-title { font-size:12px; color:var(--dsw-alias-label-tertiary,#8b98ad); max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+        .dsh-au-spinner { width:22px; height:22px; border:2px solid var(--dsw-alias-border-l2,#334155); border-top-color:var(--dsw-alias-state-business-primary,#3b82f6); border-radius:50%; animation:dsh-au-spin .8s linear infinite; }
         @keyframes dsh-au-spin { to { transform:rotate(360deg); } }
         .dsh-au-card { box-sizing:border-box; width:400px; max-width:100%; background:#161922; border:1px solid #2e3646; border-radius:10px; padding:20px; display:flex; flex-direction:column; gap:12px; color:#e5e7eb; font-size:13px; line-height:1.45; }
         .dsh-au-card *, .dsh-au-card *::before, .dsh-au-card *::after { box-sizing:border-box; }
@@ -3059,6 +3085,14 @@ window.__ModuleLoader__.load({
           background:transparent !important;
           background-color:transparent !important;
         }
+        /* 顶部「最近」分组已高亮当前对话时，仅从视觉层压制底部工作区树的重复选中底色，不动宿主主视图绑定 */
+        html[data-dsh-au-recent-selected="true"] [data-row-key^="session:"]:not(:hover),
+        html[data-dsh-au-recent-selected="true"] [data-row-key^="session:"]:not(:hover) > *,
+        html[data-dsh-au-recent-selected="true"] .dsh-au-remote-session-row.selected:not(:hover) {
+          background:transparent !important;
+          background-color:transparent !important;
+          box-shadow:none !important;
+        }
         /* 原生工作区树内的远端工作区行标题与机器胶囊排布：保持 _projectText 为 flex:1 以将右侧操作按钮推至最右端 */
         [data-row-key^="workspace:dsh-au-remote-ws:"] [class*="_projectText"] {
           display:flex !important;
@@ -3556,6 +3590,138 @@ window.__ModuleLoader__.load({
           .dsh-au-sp-btn, .dsh-au-sp-device-pill, .dsh-au-sp-ws-item, .dsh-au-sp-model-chip, .dsh-au-sp-effort-btn, .dsh-au-sp-catalog-drawer, .dsh-au-sp-launch-panel, .dsh-au-sp-skel, .dsh-au-skel, .dsh-au-git-filter-pill, .dsh-au-git-collapse, .dsh-au-git-collapse svg, .dsh-au-git-repo, .dsh-au-git-add-drawer, .dsh-au-handoff-mask, .dsh-au-handoff-toast { animation:none !important; transition:none !important; }
         }
         .dsh-au-ext-ws-create-disabled { opacity:0.35 !important; cursor:not-allowed !important; }
+        /* 侧栏顶部「最近」置顶分组与底部会话固定入口（适配浅色与 body[data-ds-dark-theme] 深色，窄栏 240–280px） */
+        .dsh-au-recent-root { display:flex; flex-direction:column; width:100%; margin:0 0 6px; padding:0; flex:0 0 auto; box-sizing:border-box; }
+        .dsh-au-recent-root[hidden] { display:none !important; }
+        .dsh-au-recent-section { display:flex; flex-direction:column; gap:2px; padding:0 0 6px; border-bottom:1px solid var(--dsw-alias-border-l1,rgba(15,23,42,.08)); border-radius:8px; transition:background-color .2s ease, box-shadow .2s ease; box-sizing:border-box; }
+        body[data-ds-dark-theme] .dsh-au-recent-section { border-bottom-color:var(--dsw-alias-border-l1,rgba(148,163,184,.14)); }
+        .dsh-au-recent-section[data-focus-flash="true"] { background:var(--dsw-alias-state-business-tertiary,rgba(65,118,230,.12)); box-shadow:0 0 0 1.5px var(--dsw-alias-state-business-primary,#4176e6); animation:dsh-au-recent-flash .9s ease-out both; }
+        @keyframes dsh-au-recent-flash { 0% { box-shadow:0 0 0 2px var(--dsw-alias-state-business-primary,#4176e6); } 100% { box-shadow:0 0 0 0 transparent; } }
+        .dsh-au-recent-header { position:relative; display:flex; align-items:center; width:100%; height:30px; border-radius:var(--dsw-radius-md,8px); box-sizing:border-box; transition:background-color .12s ease; }
+        .dsh-au-recent-header:hover { background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06)); }
+        body[data-ds-dark-theme] .dsh-au-recent-header:hover { background:var(--dsw-alias-interactive-bg-hover,rgba(255,255,255,.08)); }
+        .dsh-au-recent-toggle { flex:1 1 0%; min-width:0; height:30px; display:flex; align-items:center; gap:6px; padding:0 8px; border:0; border-radius:var(--dsw-radius-md,8px); background:transparent; color:var(--dsw-alias-state-business-primary,var(--dsw-alias-brand-primary,#2563eb)); font:inherit; font-size:13.5px; font-weight:600; line-height:20px; text-align:left; cursor:pointer; user-select:none; box-sizing:border-box; }
+        body[data-ds-dark-theme] .dsh-au-recent-toggle { color:var(--dsw-alias-state-business-primary,var(--dsw-alias-brand-primary,#60a5fa)); }
+        .dsh-au-recent-toggle:focus-visible, .dsh-au-recent-refresh:focus-visible, .dsh-au-recent-item:focus-visible, .dsh-au-recent-action-btn:focus-visible, .dsh-au-recent-prio:focus-visible, .dsh-au-recent-prio-opt:focus-visible, .dsh-au-recent-more-btn:focus-visible, .dsh-au-recent-pin-btn:focus-visible { outline:2px solid var(--dsw-alias-state-business-primary,#4176e6); outline-offset:1px; }
+        .dsh-au-recent-chevron { width:12px; height:12px; flex:0 0 12px; display:inline-flex; align-items:center; justify-content:center; color:var(--dsw-alias-label-caption,#94a3b8); transition:transform .15s var(--ds-ease-in-out,ease); }
+        .dsh-au-recent-toggle[aria-expanded="true"] .dsh-au-recent-chevron { transform:rotate(90deg); }
+        .dsh-au-recent-icon { width:14px; height:14px; flex:0 0 14px; display:inline-flex; align-items:center; justify-content:center; opacity:.95; }
+        .dsh-au-recent-heading { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+        .dsh-au-recent-count { flex:0 0 auto; font-size:11px; font-weight:500; font-variant-numeric:tabular-nums; color:var(--dsw-alias-label-tertiary,#8c929a); }
+        body[data-ds-dark-theme] .dsh-au-recent-count { color:var(--dsw-alias-label-tertiary,#94a3b8); }
+        .dsh-au-recent-refresh { display:none; align-items:center; justify-content:center; width:22px; height:22px; margin-right:4px; padding:0; border:0; border-radius:5px; background:transparent; color:var(--dsw-alias-label-secondary,#61666b); cursor:pointer; flex:0 0 22px; }
+        body[data-ds-dark-theme] .dsh-au-recent-refresh { color:var(--dsw-alias-label-secondary,#94a3b8); }
+        .dsh-au-recent-header:hover .dsh-au-recent-refresh, .dsh-au-recent-header:focus-within .dsh-au-recent-refresh { display:inline-flex; }
+        .dsh-au-recent-refresh:hover { background:var(--dsw-alias-interactive-bg-active,rgba(38,49,72,.12)); color:var(--dsw-alias-label-primary,#0f1115); }
+        body[data-ds-dark-theme] .dsh-au-recent-refresh:hover { background:var(--dsw-alias-interactive-bg-active,rgba(255,255,255,.14)); color:var(--dsw-alias-label-primary,#f9fafb); }
+        .dsh-au-recent-notice { margin:2px 6px 4px; padding:4px 8px; border-radius:6px; border:1px solid color-mix(in srgb,var(--dsw-alias-state-warn-primary,#f59e0b) 35%,transparent); background:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#f59e0b) 12%,transparent); color:var(--dsw-alias-label-primary,#0f1115); font-size:11px; line-height:1.4; }
+        body[data-ds-dark-theme] .dsh-au-recent-notice { color:#fde68a; }
+        .dsh-au-recent-list { display:flex; flex-direction:column; gap:2px; padding:2px 0 0; min-width:0; }
+        .dsh-au-recent-item { position:relative; display:flex; flex-direction:column; justify-content:center; min-height:44px; padding:5px 8px; border-radius:8px; background:transparent; color:var(--dsw-alias-label-primary,#0f1115); cursor:pointer; user-select:none; box-sizing:border-box; transition:background-color .12s ease; min-width:0; }
+        body[data-ds-dark-theme] .dsh-au-recent-item { color:var(--dsw-alias-label-primary,#e5e7eb); }
+        .dsh-au-recent-item:hover { background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06)); }
+        body[data-ds-dark-theme] .dsh-au-recent-item:hover { background:var(--dsw-alias-interactive-bg-hover,rgba(255,255,255,.08)); }
+        .dsh-au-recent-item[data-selected="true"] { background:var(--dsw-alias-interactive-bg-active,rgba(38,49,72,.10)); }
+        body[data-ds-dark-theme] .dsh-au-recent-item[data-selected="true"] { background:var(--dsw-alias-interactive-bg-active,rgba(255,255,255,.12)); }
+        .dsh-au-recent-item[data-selected="true"]::before { content:''; position:absolute; left:1px; top:7px; bottom:7px; width:2px; border-radius:2px; background:var(--dsw-alias-state-business-primary,#4176e6); }
+        .dsh-au-recent-top { display:flex; align-items:center; gap:5px; min-width:0; height:20px; }
+        /* 左侧状态灯容器：优先承载 DSH 原生 StateDot（转圈/绿灯/黄灯/红灯），不可用时自动退回同色系兜底圆点 */
+        .dsh-au-recent-status { width:14px; height:14px; flex:0 0 14px; display:inline-flex; align-items:center; justify-content:center; }
+        .dsh-au-recent-dot-fallback { width:6px; height:6px; border-radius:50%; display:inline-block; flex:0 0 auto; }
+        .dsh-au-recent-dot-fallback[data-state="done"] { background:var(--dsw-alias-state-success-primary,#10b981); }
+        .dsh-au-recent-dot-fallback[data-state="warning"] { background:var(--dsw-alias-state-warn-primary,#f59e0b); }
+        .dsh-au-recent-dot-fallback[data-state="error"] { background:var(--dsw-alias-state-error-primary,#ef4444); }
+        .dsh-au-recent-dot-fallback[data-state="ongoing"] { width:12px; height:12px; border:1.5px solid color-mix(in srgb,var(--dsw-alias-label-tertiary,#94a3b8) 30%,transparent); border-top-color:var(--dsw-alias-label-tertiary,#94a3b8); background:transparent; box-sizing:border-box; animation:dsh-au-spin 1.5s linear infinite; }
+        .dsh-au-recent-prio { flex:0 0 auto; display:inline-flex; align-items:center; justify-content:center; height:15px; padding:0 4px; border-radius:4px; border:1px solid transparent; font-size:10px; font-weight:700; line-height:1; cursor:pointer; }
+        .dsh-au-recent-prio[data-priority="P0"] { background:rgba(220,38,38,.12); border-color:rgba(220,38,38,.28); color:#dc2626; }
+        .dsh-au-recent-prio[data-priority="P1"] { background:rgba(217,119,6,.13); border-color:rgba(217,119,6,.30); color:#b45309; }
+        .dsh-au-recent-prio[data-priority="P2"] { background:rgba(37,99,235,.12); border-color:rgba(37,99,235,.28); color:#2563eb; }
+        body[data-ds-dark-theme] .dsh-au-recent-prio[data-priority="P0"] { background:rgba(239,68,68,.20); border-color:rgba(239,68,68,.38); color:#fca5a5; }
+        body[data-ds-dark-theme] .dsh-au-recent-prio[data-priority="P1"] { background:rgba(245,158,11,.20); border-color:rgba(245,158,11,.38); color:#fcd34d; }
+        body[data-ds-dark-theme] .dsh-au-recent-prio[data-priority="P2"] { background:rgba(59,130,246,.22); border-color:rgba(59,130,246,.42); color:#93c5fd; }
+        .dsh-au-recent-pin-mark { flex:0 0 auto; display:inline-flex; align-items:center; justify-content:center; color:var(--dsw-alias-state-business-primary,#4176e6); opacity:.85; }
+        .dsh-au-recent-title { flex:1 1 0%; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; font-weight:500; line-height:18px; color:inherit; }
+        .dsh-au-recent-item[data-selected="true"] .dsh-au-recent-title { font-weight:600; }
+        /* 双击对话名触发的行内重命名输入框（对齐 DSH 浅/深双主题，不撑开条目高度） */
+        .dsh-au-recent-rename-input { flex:1 1 0%; min-width:0; width:100%; height:20px; padding:0 5px; margin:0; box-sizing:border-box; border:1px solid var(--dsw-alias-state-business-primary,#4176e6); border-radius:4px; background:var(--dsw-alias-bg-layer-1,#ffffff); color:var(--dsw-alias-label-primary,#0f1115); font:inherit; font-size:12.5px; font-weight:500; line-height:18px; outline:none; box-shadow:0 0 0 2px var(--dsw-alias-state-business-tertiary,rgba(65,118,230,.18)); }
+        body[data-ds-dark-theme] .dsh-au-recent-rename-input { background:var(--dsw-alias-bg-layer-2,#22252d); color:var(--dsw-alias-label-primary,#f9fafb); border-color:var(--dsw-alias-state-business-primary,#60a5fa); box-shadow:0 0 0 2px rgba(96,165,250,.22); }
+        .dsh-au-recent-rename-input:disabled { opacity:.6; }
+        .dsh-au-recent-item[data-editing="true"] { cursor:default; }
+        .dsh-au-recent-time { flex:0 0 auto; margin-left:4px; font-size:10.5px; font-variant-numeric:tabular-nums; color:var(--dsw-alias-label-tertiary,#8c929a); white-space:nowrap; }
+        body[data-ds-dark-theme] .dsh-au-recent-time { color:var(--dsw-alias-label-tertiary,#94a3b8); }
+        .dsh-au-recent-actions { display:none; align-items:center; gap:2px; flex:0 0 auto; margin-left:auto; padding-left:4px; }
+        .dsh-au-recent-item:hover .dsh-au-recent-actions,
+        .dsh-au-recent-item:focus-within .dsh-au-recent-actions,
+        .dsh-au-recent-item[data-prio-open="true"] .dsh-au-recent-actions { display:inline-flex; }
+        .dsh-au-recent-action-btn { width:20px; height:20px; padding:0; border:0; border-radius:5px; background:transparent; color:var(--dsw-alias-label-secondary,#61666b); display:inline-flex; align-items:center; justify-content:center; cursor:pointer; flex:0 0 20px; transition:background-color .12s ease, color .12s ease; }
+        body[data-ds-dark-theme] .dsh-au-recent-action-btn { color:var(--dsw-alias-label-secondary,#94a3b8); }
+        .dsh-au-recent-action-btn:hover { background:var(--dsw-alias-interactive-bg-active,rgba(38,49,72,.14)); color:var(--dsw-alias-label-primary,#0f1115); }
+        body[data-ds-dark-theme] .dsh-au-recent-action-btn:hover { background:var(--dsw-alias-interactive-bg-active,rgba(255,255,255,.16)); color:var(--dsw-alias-label-primary,#f9fafb); }
+        .dsh-au-recent-action-btn[data-active="true"] { color:var(--dsw-alias-state-business-primary,#4176e6); background:var(--dsw-alias-state-business-tertiary,rgba(65,118,230,.12)); }
+        .dsh-au-recent-action-btn:disabled { opacity:.45; cursor:wait; pointer-events:none; }
+        .dsh-au-recent-action-btn.is-export:hover { background:var(--dsw-alias-state-business-tertiary,rgba(65,118,230,.14)); color:var(--dsw-alias-state-business-primary,#2563eb); }
+        body[data-ds-dark-theme] .dsh-au-recent-action-btn.is-export:hover { background:rgba(59,130,246,.20); color:#93c5fd; }
+        .dsh-au-recent-action-btn.is-remove:hover { background:rgba(16,185,129,.15); color:#059669; }
+        body[data-ds-dark-theme] .dsh-au-recent-action-btn.is-remove:hover { color:#6ee7b7; }
+        .dsh-au-recent-sub { display:flex; align-items:center; gap:4px; min-width:0; height:20px; margin-top:2px; font-size:11px; line-height:16px; color:var(--dsw-alias-label-secondary,#61666b); }
+        body[data-ds-dark-theme] .dsh-au-recent-sub { color:var(--dsw-alias-label-secondary,#94a3b8); }
+        .dsh-au-recent-workspace { min-width:0; flex:0 1 auto; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+        .dsh-au-recent-sep { flex:0 0 auto; opacity:.48; }
+        .dsh-au-recent-device { flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:10.5px; color:var(--dsw-alias-label-tertiary,#8c929a); }
+        body[data-ds-dark-theme] .dsh-au-recent-device { color:var(--dsw-alias-label-tertiary,#7c879b); }
+        .dsh-au-recent-device[data-remote="true"] { display:inline-flex; align-items:center; gap:3px; max-width:116px; height:16px; padding:0 5px; border-radius:999px; border:1px solid color-mix(in srgb,var(--dsw-alias-state-business-primary,#4176e6) 24%,transparent); background:var(--dsw-alias-state-business-tertiary,rgba(65,118,230,.10)); color:var(--dsw-alias-state-business-primary,#2563eb); font-size:10px; font-weight:500; }
+        body[data-ds-dark-theme] .dsh-au-recent-device[data-remote="true"] { border-color:rgba(96,165,250,.32); background:rgba(59,130,246,.16); color:#93c5fd; }
+        .dsh-au-recent-device[data-remote="true"] span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+        .dsh-au-recent-device[data-remote="true"] svg { flex:0 0 auto; }
+        .dsh-au-recent-prio-popover { display:flex; align-items:center; gap:4px; margin-top:5px; padding-top:4px; border-top:1px dashed var(--dsw-alias-border-l2,rgba(15,23,42,.12)); }
+        body[data-ds-dark-theme] .dsh-au-recent-prio-popover { border-top-color:var(--dsw-alias-border-l2,rgba(148,163,184,.18)); }
+        .dsh-au-recent-prio-opt { flex:1 1 0; height:20px; padding:0 4px; border:1px solid var(--dsw-alias-border-l2,rgba(15,23,42,.12)); border-radius:4px; background:var(--dsw-alias-bg-layer-1,#ffffff); color:var(--dsw-alias-label-secondary,#61666b); font:inherit; font-size:10.5px; font-weight:600; cursor:pointer; display:inline-flex; align-items:center; justify-content:center; }
+        body[data-ds-dark-theme] .dsh-au-recent-prio-opt { border-color:var(--dsw-alias-border-l2,rgba(148,163,184,.22)); background:var(--dsw-alias-bg-layer-2,#2c2c2e); color:var(--dsw-alias-label-secondary,#cfd3d6); }
+        .dsh-au-recent-prio-opt:hover { border-color:var(--dsw-alias-state-business-primary,#4176e6); color:var(--dsw-alias-label-primary,#0f1115); }
+        body[data-ds-dark-theme] .dsh-au-recent-prio-opt:hover { color:var(--dsw-alias-label-primary,#f9fafb); }
+        .dsh-au-recent-prio-opt[data-active="true"][data-priority="P0"] { background:#dc2626; border-color:#dc2626; color:#ffffff; }
+        .dsh-au-recent-prio-opt[data-active="true"][data-priority="P1"] { background:#d97706; border-color:#d97706; color:#ffffff; }
+        .dsh-au-recent-prio-opt[data-active="true"][data-priority="P2"] { background:#2563eb; border-color:#2563eb; color:#ffffff; }
+        .dsh-au-recent-prio-opt[data-active="true"][data-priority=""] { background:var(--dsw-alias-interactive-bg-active,rgba(38,49,72,.14)); color:var(--dsw-alias-label-primary,#0f1115); }
+        body[data-ds-dark-theme] .dsh-au-recent-prio-opt[data-active="true"][data-priority=""] { color:var(--dsw-alias-label-primary,#f9fafb); }
+        .dsh-au-recent-divider { height:1px; margin:3px 6px; background:var(--dsw-alias-border-l2,rgba(15,23,42,.10)); }
+        body[data-ds-dark-theme] .dsh-au-recent-divider { background:var(--dsw-alias-border-l2,rgba(148,163,184,.16)); }
+        .dsh-au-recent-more-row { display:flex; align-items:center; gap:4px; width:100%; margin-top:2px; }
+        .dsh-au-recent-more-btn { flex:1 1 auto; min-width:0; display:flex; align-items:center; justify-content:center; height:24px; padding:0 8px; border:0; border-radius:6px; background:transparent; color:var(--dsw-alias-label-tertiary,#61666b); font:inherit; font-size:11.5px; white-space:nowrap; cursor:pointer; transition:background-color .12s ease, color .12s ease; }
+        .dsh-au-recent-more-btn.is-collapse-inline { flex:0 0 auto; padding:0 8px; }
+        body[data-ds-dark-theme] .dsh-au-recent-more-btn { color:var(--dsw-alias-label-tertiary,#94a3b8); }
+        .dsh-au-recent-more-btn:hover { background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06)); color:var(--dsw-alias-label-primary,#0f1115); }
+        body[data-ds-dark-theme] .dsh-au-recent-more-btn:hover { background:var(--dsw-alias-interactive-bg-hover,rgba(255,255,255,.08)); color:var(--dsw-alias-label-primary,#f9fafb); }
+        .dsh-au-recent-empty, .dsh-au-recent-loading { padding:8px 10px; font-size:11.5px; color:var(--dsw-alias-label-tertiary,#8c929a); text-align:center; }
+        /* 「最近」条目右键菜单补充样式（复用 .dsh-au-ext-row-menu 壳层，深浅双主题自适应） */
+        .dsh-au-recent-ctx-menu { min-width:216px; }
+        body[data-ds-dark-theme] .dsh-au-recent-ctx-menu .dsh-au-ext-row-menu-item { color:var(--dsw-alias-label-primary,#f3f4f6); }
+        body[data-ds-dark-theme] .dsh-au-recent-ctx-menu .dsh-au-ext-row-menu-item.danger { color:var(--dsw-alias-state-error-primary,#f87171); }
+        body[data-ds-dark-theme] .dsh-au-recent-ctx-menu .dsh-au-ext-row-menu-icon { color:var(--dsw-alias-menu-icon,var(--dsw-alias-label-secondary,#9ca3af)); }
+        .dsh-au-recent-ctx-new-label { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+        .dsh-au-recent-ctx-dir { flex:0 1 auto; min-width:0; max-width:110px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:11px; color:var(--dsw-alias-label-tertiary,#8c929a); }
+        body[data-ds-dark-theme] .dsh-au-recent-ctx-dir { color:var(--dsw-alias-label-tertiary,#94a3b8); }
+        .dsh-au-recent-ctx-prio-row { display:flex; align-items:center; gap:4px; padding:4px 8px 6px; }
+        .dsh-au-recent-ctx-prio-label { flex:0 0 auto; margin-right:2px; font-size:11.5px; color:var(--dsw-alias-label-secondary,#61666b); }
+        body[data-ds-dark-theme] .dsh-au-recent-ctx-prio-label { color:var(--dsw-alias-label-secondary,#94a3b8); }
+        /* 底部原生会话行一键「固定到最近」按钮：默认悬停/聚焦显示，已固定时常显微高亮 */
+        .dsh-au-recent-pin-btn { display:none; align-items:center; justify-content:center; width:20px; height:20px; flex:0 0 20px; margin:0 2px; padding:0; border:0; border-radius:5px; background:transparent; color:var(--dsw-alias-label-tertiary,#8c929a); cursor:pointer; transition:background-color .12s ease, color .12s ease; }
+        body[data-ds-dark-theme] .dsh-au-recent-pin-btn { color:var(--dsw-alias-label-tertiary,#94a3b8); }
+        [data-row-key^="session:"]:hover .dsh-au-recent-pin-btn,
+        [data-row-key^="session:"]:focus-within .dsh-au-recent-pin-btn,
+        .dsh-au-recent-pin-btn[data-pinned="true"] { display:inline-flex; }
+        .dsh-au-recent-pin-btn:hover { background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.10)); color:var(--dsw-alias-label-primary,#0f1115); }
+        body[data-ds-dark-theme] .dsh-au-recent-pin-btn:hover { background:var(--dsw-alias-interactive-bg-hover,rgba(255,255,255,.14)); color:var(--dsw-alias-label-primary,#f9fafb); }
+        .dsh-au-recent-pin-btn[data-pinned="true"] { color:var(--dsw-alias-state-business-primary,#4176e6); background:var(--dsw-alias-state-business-tertiary,rgba(65,118,230,.12)); }
+        body[data-ds-dark-theme] .dsh-au-recent-pin-btn[data-pinned="true"] { color:#93c5fd; background:rgba(59,130,246,.20); }
+        @media (hover: none) {
+          .dsh-au-recent-item[data-selected="true"] .dsh-au-recent-actions { display:inline-flex; }
+          .dsh-au-recent-pin-btn { display:inline-flex; opacity:.65; }
+          .dsh-au-recent-pin-btn[data-pinned="true"] { opacity:1; }
+        }
+        @media (prefers-reduced-motion:reduce) {
+          .dsh-au-recent-section, .dsh-au-recent-chevron, .dsh-au-recent-item, .dsh-au-recent-action-btn, .dsh-au-recent-pin-btn, .dsh-au-recent-dot-fallback { animation:none !important; transition:none !important; }
+        }
       `;
     }
 
@@ -11255,7 +11421,31 @@ window.__ModuleLoader__.load({
       return wsExts;
     }
 
-    function AuFleetShell({ selectPanel, collapseSidebar, expandSidebar, toggleSidebar, usePanelInfo, openLocalSession, openBridgedLocalSession, readLocalSessionId }) {
+    /** 检测当前 DSH 原生主输入区是否存在未发送草稿或附件，防止后台静默同步强切会话清空用户输入。 */
+    function hasActiveNativeComposerDraft(doc = typeof document !== 'undefined' ? document : null) {
+      if (!doc || typeof doc.querySelector !== 'function') return false;
+      const seat = doc.querySelector('[data-composer-seat]');
+      if (!seat || typeof seat.querySelectorAll !== 'function') return false;
+      const textareas = seat.querySelectorAll('textarea');
+      for (const ta of textareas) {
+        if (typeof ta?.value === 'string' && ta.value.replace(/[\u200B-\u200D\uFEFF\s]+/g, '').length > 0) {
+          return true;
+        }
+      }
+      const editables = seat.querySelectorAll('[contenteditable="true"], [role="textbox"]');
+      for (const el of editables) {
+        const raw = typeof el?.textContent === 'string' ? el.textContent : '';
+        if (raw.replace(/[\u200B-\u200D\uFEFF\s]+/g, '').length > 0) {
+          return true;
+        }
+      }
+      if (seat.querySelector?.('img, [data-attachment-id]')) {
+        return true;
+      }
+      return false;
+    }
+
+    function AuFleetShell({ selectPanel, collapseSidebar, expandSidebar, toggleSidebar, usePanelInfo, openLocalSession, openBridgedLocalSession, readLocalSessionId, readLocalSessionModel }) {
       const doToggleSidebar = useCallback(() => {
         if (typeof toggleSidebar === 'function') {
           toggleSidebar();
@@ -11289,8 +11479,8 @@ window.__ModuleLoader__.load({
       const openedReasonsRef = useRef(new Map());
       const advanceFailedRouteRef = useRef(null);
       const initialFocusControllerRef = useRef(null);
-      const initialFocusCallbacksRef = useRef({ openLocalSession, openBridgedLocalSession, readLocalSessionId });
-      initialFocusCallbacksRef.current = { openLocalSession, openBridgedLocalSession, readLocalSessionId };
+      const initialFocusCallbacksRef = useRef({ openLocalSession, openBridgedLocalSession, readLocalSessionId, readLocalSessionModel });
+      initialFocusCallbacksRef.current = { openLocalSession, openBridgedLocalSession, readLocalSessionId, readLocalSessionModel };
       useEffect(() => {
         const controller = createInitialSessionFocusController({
           openLocalSession: (id) => {
@@ -11392,6 +11582,29 @@ window.__ModuleLoader__.load({
       const [cloudSyncNoticeFeedback, setCloudSyncNoticeFeedback] = useState('');
       const [cloudSyncToast, setCloudSyncToast] = useState(null);
       const [gitWatchTarget, setGitWatchTarget] = useState(null);
+      // 外部扩展原生会话首次打开加载过渡态，追加在既有 useState 末尾以保持 Hook 索引稳定
+      const [extNativeLoading, setExtNativeLoading] = useState(null);
+      const extNativeOpenSeqRef = useRef(0);
+      const extNativeLoadingTimerRef = useRef(null);
+      const clearExtNativeLoading = useCallback(() => {
+        if (extNativeLoadingTimerRef.current) {
+          const cancel = typeof window !== 'undefined' && typeof window.clearTimeout === 'function'
+            ? window.clearTimeout.bind(window)
+            : clearTimeout;
+          cancel(extNativeLoadingTimerRef.current);
+          extNativeLoadingTimerRef.current = null;
+        }
+        setExtNativeLoading(null);
+      }, []);
+      useEffect(() => () => {
+        if (extNativeLoadingTimerRef.current) {
+          const cancel = typeof window !== 'undefined' && typeof window.clearTimeout === 'function'
+            ? window.clearTimeout.bind(window)
+            : clearTimeout;
+          cancel(extNativeLoadingTimerRef.current);
+          extNativeLoadingTimerRef.current = null;
+        }
+      }, []);
       const gitWatchOpenRef = useRef(false);
       gitWatchOpenRef.current = gitWatchOpen;
       const mobileToolsButtonRef = useRef(null);
@@ -11762,7 +11975,8 @@ window.__ModuleLoader__.load({
       const lanOn = state.self?.lanShareEnabled !== false;
       const activeExtRuntime = activeExtStage ? sidebarExtRuntimesRef.current[activeExtStage.extId] : null;
       const showExtStage = activeExtStage !== null && activeDev === null && stageRect !== null && (!activePanelId || activePanelId === PANEL_ID);
-      const showStage = (activeDev !== null || activeExtStage !== null) && stageRect !== null && (!activePanelId || activePanelId === PANEL_ID);
+      const showExtNativeLoading = extNativeLoading !== null && activeDev === null && activeExtStage === null && stageRect !== null && (!activePanelId || activePanelId === PANEL_ID);
+      const showStage = (activeDev !== null || activeExtStage !== null || showExtNativeLoading) && stageRect !== null && (!activePanelId || activePanelId === PANEL_ID);
       useEffect(() => {
         if (!hosts || !state.self || (activeId && !activeDev)) return;
         const frame = activeId
@@ -11992,6 +12206,10 @@ window.__ModuleLoader__.load({
           fromDeviceId: activeId || (activeExtStage ? `ext:${activeExtStage.extId}` : ''),
         });
         clearStageTransition();
+        if (reason !== 'ext-native-session') {
+          extNativeOpenSeqRef.current += 1;
+          clearExtNativeLoading();
+        }
         setActiveId(null);
         setActiveExtStage(null);
         if (reason !== 'ext-native-session') setActiveNativeSession(null);
@@ -11999,64 +12217,189 @@ window.__ModuleLoader__.load({
         // 返回本机对话时恢复本机导航；仅在收起状态调用，避免误反向折叠。
         expandSidebar();
         if (!preservePanel) selectPanel(null);
-      }, [activeExtStage, activeId, clearStageTransition, expandSidebar, selectPanel]);
+      }, [activeExtStage, activeId, clearExtNativeLoading, clearStageTransition, expandSidebar, selectPanel]);
       const selectExtStage = useCallback((extId, itemId = '') => {
         if (!extId) return;
+        extNativeOpenSeqRef.current += 1;
         clearStageTransition();
+        clearExtNativeLoading();
         setActiveId(null);
         setActiveNativeSession(null);
         setActiveExtStage({ extId: String(extId), itemId: String(itemId || '') });
         if (compactMobile) collapseSidebar();
         selectPanel(null);
-      }, [clearStageTransition, collapseSidebar, compactMobile, selectPanel]);
+      }, [clearExtNativeLoading, clearStageTransition, collapseSidebar, compactMobile, selectPanel]);
+      const activeNativeSessionRef = useRef(activeNativeSession);
+      activeNativeSessionRef.current = activeNativeSession;
+      const activeExtStageRef = useRef(activeExtStage);
+      activeExtStageRef.current = activeExtStage;
+      const lastExtFocusSyncAtRef = useRef(0);
+
       const openExtNativeSession = useCallback(async (extId, itemId = '', meta = {}) => {
         if (!extId || !itemId) return { ok: false };
+        const cleanExtId = String(extId);
+        const cleanItemId = String(itemId);
+        const isSilent = Boolean(meta?.silent);
+        const apiMeta = meta && typeof meta === 'object' ? { ...meta } : {};
+        delete apiMeta.silent;
+        const displayTitle = String(apiMeta.title || '').trim();
         const openBridged = initialFocusCallbacksRef.current.openBridgedLocalSession;
         const openLocal = typeof openBridged === 'function'
           ? openBridged
           : initialFocusCallbacksRef.current.openLocalSession;
         if (typeof openLocal !== 'function') {
+          if (isSilent) return { ok: false };
           const msg = 'openLocalSession 未就绪';
-          console.warn('[dsh-au] openExtNativeSession skipped:', extId, itemId, msg);
-          reportClientEvent('ext-native-open-failed', extId, { itemId, error: msg });
-          selectExtStage(extId, itemId);
+          console.warn('[dsh-au] openExtNativeSession skipped:', cleanExtId, cleanItemId, msg);
+          reportClientEvent('ext-native-open-failed', cleanExtId, { itemId: cleanItemId, error: msg });
+          selectExtStage(cleanExtId, cleanItemId);
           return { ok: false, fallback: 'stage', error: msg };
         }
+
+        // 前台主动点击：立刻切侧栏高亮、切离远端/扩展舞台并按需展示「载入历史…」过渡态；
+        // 递增请求序号防止快速连点时慢请求回写覆盖新选择。
+        const reqSeq = isSilent ? extNativeOpenSeqRef.current : ++extNativeOpenSeqRef.current;
+        const prevSame = activeNativeSessionRef.current
+          && activeNativeSessionRef.current.extId === cleanExtId
+          && activeNativeSessionRef.current.itemId === cleanItemId
+          ? activeNativeSessionRef.current
+          : null;
+        const effectiveTitle = displayTitle || prevSame?.title || '';
+        const effectiveCwd = String(apiMeta.cwd || prevSame?.cwd || '').trim();
+        if (!isSilent) {
+          const wasOnOverlayStage = Boolean(activeIdRef.current || activeExtStageRef.current);
+          clearStageTransition();
+          clearExtNativeLoading();
+          setActiveId(null);
+          setActiveExtStage(null);
+          setActiveNativeSession({
+            extId: cleanExtId,
+            itemId: cleanItemId,
+            dshSessionId: prevSame?.dshSessionId || '',
+            title: effectiveTitle,
+            cwd: effectiveCwd,
+            loading: true,
+          });
+          if (compactMobile) collapseSidebar();
+          selectPanel(null);
+          const loadingPayload = {
+            extId: cleanExtId,
+            itemId: cleanItemId,
+            title: effectiveTitle,
+            reqSeq,
+          };
+          if (wasOnOverlayStage) {
+            // 从远端舞台或扩展管理台切过来时立刻盖上过渡页，避免露底闪现旧本机对话
+            setExtNativeLoading(loadingPayload);
+          } else {
+            // 本机对话间切换延迟 60ms 展示过渡页：命中本地缓存（<20ms）零闪烁秒开，未命中则立刻呈现「载入历史…」
+            const schedule = typeof window !== 'undefined' && typeof window.setTimeout === 'function'
+              ? window.setTimeout.bind(window)
+              : setTimeout;
+            extNativeLoadingTimerRef.current = schedule(() => {
+              extNativeLoadingTimerRef.current = null;
+              if (extNativeOpenSeqRef.current === reqSeq) {
+                setExtNativeLoading(loadingPayload);
+              }
+            }, 60);
+          }
+        } else if (hasActiveNativeComposerDraft()) {
+          // 后台静默同步遇到未发送草稿时直接让出，避免重建快照清空输入与已选模型
+          return { ok: true, skipped: 'composer-draft' };
+        }
+
+        let currentModelSelection = apiMeta.modelSelection && typeof apiMeta.modelSelection === 'object'
+          ? apiMeta.modelSelection
+          : null;
+        if (isSilent && !currentModelSelection && typeof initialFocusCallbacksRef.current.readLocalSessionModel === 'function') {
+          try {
+            currentModelSelection = await initialFocusCallbacksRef.current.readLocalSessionModel();
+          } catch {}
+          if (reqSeq !== extNativeOpenSeqRef.current || hasActiveNativeComposerDraft()) {
+            return { ok: false, stale: true };
+          }
+        }
+
+        const preferCache = !isSilent && apiMeta.preferCache !== false && !Array.isArray(apiMeta.entries);
         try {
           const res = await callApi('openExtNativeSession', {
-            extId: String(extId),
-            itemId: String(itemId),
-            ...(meta && typeof meta === 'object' ? meta : {}),
+            extId: cleanExtId,
+            itemId: cleanItemId,
+            ...apiMeta,
+            ...(effectiveTitle ? { title: effectiveTitle } : {}),
+            ...(effectiveCwd ? { cwd: effectiveCwd } : {}),
+            ...(currentModelSelection ? { modelSelection: currentModelSelection } : {}),
+            preferCache,
           });
+          if (reqSeq !== extNativeOpenSeqRef.current) {
+            return { ok: false, stale: true };
+          }
           if (res?.ok && res.dshSessionId) {
-            const opened = await openLocal(res.dshSessionId);
+            if (isSilent) {
+              if (activeIdRef.current || activeExtStageRef.current) return res;
+              const cur = activeNativeSessionRef.current;
+              const stillSameItem = cur && cur.extId === cleanExtId && cur.itemId === cleanItemId;
+              if (!stillSameItem) return res;
+              const unchanged = (res.mode === 'up-to-date' || res.mode === 'streaming')
+                && String(res.dshSessionId) === String(cur.dshSessionId || '');
+              if (unchanged || String(res.dshSessionId) === String(cur.dshSessionId || '')) {
+                return res;
+              }
+              // 后台同步期间用户已开始打字或粘贴附件：绝不强行切到新会话冲掉草稿
+              if (hasActiveNativeComposerDraft()) {
+                return { ...res, deferredByDraft: true };
+              }
+            }
+            const forceRefresh = Boolean(res.rebuilt || res.mode === 'created' || res.mode === 'synced');
+            const opened = typeof openBridged === 'function'
+              ? await openBridged(res.dshSessionId, { forceRefresh })
+              : await openLocal(res.dshSessionId);
+            if (reqSeq !== extNativeOpenSeqRef.current) {
+              return { ok: false, stale: true };
+            }
             if (opened === false) {
               throw new Error(`uiWorkspace.openSession 返回 false (session=${res.dshSessionId})`);
             }
-            clearStageTransition();
-            setActiveId(null);
-            setActiveExtStage(null);
+            if (!isSilent) {
+              clearExtNativeLoading();
+            }
             setActiveNativeSession({
-              extId: String(extId),
-              itemId: String(itemId),
+              extId: cleanExtId,
+              itemId: cleanItemId,
               dshSessionId: String(res.dshSessionId),
+              title: effectiveTitle || String(res.title || '').trim(),
+              cwd: effectiveCwd || String(res.cwd || '').trim(),
             });
-            if (compactMobile) collapseSidebar();
-            selectPanel(null);
             scrollNativeConversationToBottom();
+            // 若本次命中本地快照秒开，随后在后台静默拉取远端最新记录，仅在有新消息且无输入草稿时无缝刷到新快照
+            if (!isSilent && res.needsBackgroundSync === true) {
+              void openExtNativeSession(cleanExtId, cleanItemId, {
+                ...apiMeta,
+                ...(effectiveTitle ? { title: effectiveTitle } : {}),
+                ...(effectiveCwd ? { cwd: effectiveCwd } : {}),
+                silent: true,
+                preferCache: false,
+              });
+            }
             return res;
           }
+          if (isSilent) return { ok: false };
+          clearExtNativeLoading();
           const errMsg = res?.error || 'openExtNativeSession 未返回有效的 dshSessionId';
-          console.warn('[dsh-au] openExtNativeSession rejected:', extId, itemId, errMsg);
-          reportClientEvent('ext-native-open-failed', extId, { itemId, error: errMsg });
+          console.warn('[dsh-au] openExtNativeSession rejected:', cleanExtId, cleanItemId, errMsg);
+          reportClientEvent('ext-native-open-failed', cleanExtId, { itemId: cleanItemId, error: errMsg });
         } catch (err) {
+          if (isSilent) return { ok: false };
+          if (reqSeq !== extNativeOpenSeqRef.current) return { ok: false, stale: true };
+          clearExtNativeLoading();
           const errMsg = String(err?.message || err || '未知异常');
-          console.warn('[dsh-au] openExtNativeSession failed:', extId, itemId, errMsg);
-          reportClientEvent('ext-native-open-failed', extId, { itemId, error: errMsg });
+          console.warn('[dsh-au] openExtNativeSession failed:', cleanExtId, cleanItemId, errMsg);
+          reportClientEvent('ext-native-open-failed', cleanExtId, { itemId: cleanItemId, error: errMsg });
         }
-        selectExtStage(extId, itemId);
+        if (reqSeq !== extNativeOpenSeqRef.current) return { ok: false, stale: true };
+        selectExtStage(cleanExtId, cleanItemId);
         return { ok: false, fallback: 'stage' };
-      }, [clearStageTransition, collapseSidebar, compactMobile, selectExtStage, selectPanel]);
+      }, [clearExtNativeLoading, clearStageTransition, collapseSidebar, compactMobile, selectExtStage, selectPanel]);
       // 与 14a 原生工作区侧边栏桥接层互通：接收打开外部会话事件，并同步当前高亮的外部原生会话
       useEffect(() => {
         if (typeof window === 'undefined') return undefined;
@@ -12077,6 +12420,8 @@ window.__ModuleLoader__.load({
           });
         };
         const onClearExtNative = () => {
+          extNativeOpenSeqRef.current += 1;
+          clearExtNativeLoading();
           setActiveNativeSession(null);
         };
         window.addEventListener('dsh-au:open-ext-native-session', onOpenExtNative);
@@ -12085,6 +12430,43 @@ window.__ModuleLoader__.load({
           window.removeEventListener('dsh-au:open-ext-native-session', onOpenExtNative);
           window.removeEventListener('dsh-au:clear-ext-native-session', onClearExtNative);
         };
+      }, [clearExtNativeLoading, openExtNativeSession]);
+      // 切回窗口或页面重新可见时，静默核对当前外部原生会话是否有远端新快照（节流 >= 5 秒）
+      useEffect(() => {
+        const canDocListen = typeof document !== 'undefined' && typeof document.addEventListener === 'function';
+        const canWinListen = typeof window !== 'undefined' && typeof window.addEventListener === 'function';
+        if (!canDocListen && !canWinListen) return undefined;
+        const EXT_FOCUS_SYNC_THROTTLE_MS = 5000;
+        const maybeSilentSync = () => {
+          if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+          if (activeIdRef.current || activeExtStageRef.current) return;
+          const cur = activeNativeSessionRef.current;
+          if (!cur?.extId || !cur?.itemId) return;
+          const currentLocalSid = initialFocusCallbacksRef.current.readLocalSessionId?.() || '';
+          if (currentLocalSid && cur.dshSessionId && currentLocalSid !== cur.dshSessionId) return;
+          const now = Date.now();
+          if (now - lastExtFocusSyncAtRef.current < EXT_FOCUS_SYNC_THROTTLE_MS) return;
+          if (hasActiveNativeComposerDraft()) return;
+          lastExtFocusSyncAtRef.current = now;
+          void openExtNativeSession(cur.extId, cur.itemId, {
+            silent: true,
+            ...(cur.title ? { title: cur.title } : {}),
+            ...(cur.cwd ? { cwd: cur.cwd } : {}),
+          });
+        };
+        const onVisibility = () => {
+          if (typeof document === 'undefined' || document.visibilityState === 'visible') maybeSilentSync();
+        };
+        if (canDocListen) document.addEventListener('visibilitychange', onVisibility);
+        if (canWinListen) window.addEventListener('focus', maybeSilentSync);
+        return () => {
+          if (canDocListen && typeof document.removeEventListener === 'function') {
+            document.removeEventListener('visibilitychange', onVisibility);
+          }
+          if (canWinListen && typeof window.removeEventListener === 'function') {
+            window.removeEventListener('focus', maybeSilentSync);
+          }
+        };
       }, [openExtNativeSession]);
       const selectDevice = useCallback((id, { preserveTopbar = false, targetUrl = '', navigateTopLevel = false } = {}) => {
         const selectedDevice = devices.find((device) => device.id === id);
@@ -12092,6 +12474,8 @@ window.__ModuleLoader__.load({
 
         const selectedRoute = selectedDevice.selectedRoute;
         if (!selectedRoute.id) return;
+        extNativeOpenSeqRef.current += 1;
+        clearExtNativeLoading();
         setActiveExtStage(null);
         // 切换已打开页面只显示/隐藏，不用最新优选覆盖实际打开路线或失败尝试。
         // Manual selection wins over the age-based preload plan; keep the visited iframe alive.
@@ -12143,7 +12527,7 @@ window.__ModuleLoader__.load({
         // 桌面端保持左侧栏展开不变（受控远端 iframe 内部已隐藏侧栏），仅在移动端收起侧栏。
         if (compactMobile) collapseSidebar();
         selectPanel(null);
-      }, [clearFailedLoad, collapseSidebar, compactMobile, devices, loadedMap, reloadSeq, selectPanel]);
+      }, [clearExtNativeLoading, clearFailedLoad, collapseSidebar, compactMobile, devices, loadedMap, reloadSeq, selectPanel]);
       // 页面加载计时由 RemoteDshFrame 管理，切换标签不重置，也不以 8 秒误杀慢加载。
 
       // 预加载只消费 14a/coordinator 提供的有序最近活动计划；不再按设备列表自动打开全部远端页面。
@@ -12758,6 +13142,28 @@ window.__ModuleLoader__.load({
               )
             )
           : null,
+        // 外部扩展原生会话首次打开加载占位页（实底覆盖旧对话，呈现“先切换再载入历史”）
+        showExtNativeLoading
+          ? h(
+              'div',
+              {
+                key: 'dsh-au-ext-native-loading',
+                className: 'dsh-au-ext-native-loading',
+                'data-dsh-au-ext-native-loading': 'true',
+                role: 'status',
+                'aria-live': 'polite',
+              },
+              h(
+                'div',
+                { className: 'dsh-au-ext-native-loading-inner' },
+                h('div', { className: 'dsh-au-spinner' }),
+                h('span', { className: 'dsh-au-ext-native-loading-text' }, '载入历史…'),
+                extNativeLoading?.title
+                  ? h('span', { className: 'dsh-au-ext-native-loading-title' }, extNativeLoading.title)
+                  : null
+              )
+            )
+          : null,
         // 预留主舞台扩展挂载插槽（保留 AuFleetShell 的 div.dsh-au-stage 作为外层容器）
         h('div', {
           key: 'dsh-au-ext-stage-slot',
@@ -12789,7 +13195,7 @@ window.__ModuleLoader__.load({
         React.Fragment,
         null,
         remoteManagementEnabled && hosts && !topbarCollapsed ? ReactDOM.createPortal(topbar, hosts.topHost) : null,
-        (remoteManagementEnabled || activeExtStage !== null) && hosts ? ReactDOM.createPortal(stage, hosts.stageHost) : null,
+        (remoteManagementEnabled || activeExtStage !== null || showExtNativeLoading) && hosts ? ReactDOM.createPortal(stage, hosts.stageHost) : null,
         remoteManagementEnabled && topbarCollapsed ? ReactDOM.createPortal(floatingCapsule, hosts?.stageHost || document.body) : null,
         visibleSidebarExtensions.length > 0
           ? h(PrivateSidebarExtensionsHost, {
@@ -13669,9 +14075,9 @@ window.__ModuleLoader__.load({
       const features = useFeatures();
       return h(FeatureSwitchGroup, {
         id: 'todo',
-        heading: '待办面板',
-        title: '启用待办面板',
-        description: '在对话顶部显示跨设备的对话待办面板，可排序、暂存并续跑。关闭后这台电脑不再提供待办接口，其他设备会自动改用原生会话列表。',
+        heading: '侧栏最近分组',
+        title: '启用侧栏「最近」置顶分组',
+        description: '在左侧工作区顶部常驻「最近」置顶分组，聚合本机与远端活跃对话，支持优先级标记、固定与移出。关闭后这台电脑不再提供跨设备最近/待办接口，其他设备会自动改用原生会话列表。',
         checked: features.todo,
         disabled: !features.loaded || features.busy,
         onToggle: () => { void saveTodoFeature(!features.todo); },
@@ -17402,29 +17808,43 @@ window.__ModuleLoader__.load({
       const h = React.createElement;
       const { useCallback, useEffect, useRef, useState } = React;
       let NativeToast = null;
-      try { NativeToast = require('@deepseek-ai/dsh-client-ui-primitives').Toast; } catch {}
+      let NativeStateDot = null;
+      try {
+        const uiPrimitives = require('@deepseek-ai/dsh-client-ui-primitives');
+        NativeToast = uiPrimitives?.Toast || null;
+        NativeStateDot = uiPrimitives?.StateDot || null;
+      } catch {}
 
-      const STYLE_ID = 'dsh-au-todo-style';
       const SELECT_SESSION_MESSAGE = 'dsh-au-todo:select-session';
       const REMOTE_SESSIONS_META_MESSAGE = 'dsh-au-todo:remote-sessions-meta';
       const DEVICE_SELECT_EVENT = 'dsh-au:select-device';
+      const RECENT_STATE_CHANGED_EVENT = 'dsh-au:recent-state-changed';
       const CONTROLLED_FRAME_PREFIX = 'dsh-au-controlled:';
       const CLIENT_LOCK = '__dshAuTodoClientApplyActive';
-      const DOCK_POSITION_KEY = 'dsh-au-todo.dock-position';
-      const DEFAULT_DOCK_POSITION = { top: 74, left: 0 };
+      const RECENT_COLLAPSED_KEY = 'dsh-au.recent-group-collapsed-v1';
+      const RECENT_ROOT_ATTR = 'data-dsh-au-recent-group';
+      const RECENT_SELECTED_ATTR = 'data-dsh-au-recent-selected';
+      // 动态活跃区默认展示条数与「展开其余」步长，与 DSH 原生侧栏 5 条/组保持一致。
+      const RECENT_DYNAMIC_LIMIT = 5;
+      const RECENT_DYNAMIC_STEP = 5;
+      const RECENT_POLL_INTERVAL_MS = 6000;
       const remoteSessionMetaCache = new Map();
       const locallyConfirmedRemoteSessions = new Map();
-      // 完成状态由面板和全局快捷键共享；旧列表与旧探针不能把刚完成的卡片补回来。
+      // 完成状态由最近分组和全局快捷键共享；旧列表与旧探针不能把刚移出的会话补回来。
       const completedTodoSessions = new Map();
       let todoCompletionRevision = 0;
       let authoritativeTodoDeviceIds = new Set();
       const todoCompletionKey = (card) => `${card.deviceId}:${card.sessionId}`;
       const pendingRemoteSelections = new Map();
       let openWorkspaceSession = null;
-      let todoPanelOpen = false;
-      const todoPanelListeners = new Set();
-      let todoPanelAnchor = { top: 64, right: 12 };
-      const todoPanelAnchorListeners = new Set();
+      let suppressAutoScrollUntil = 0;
+      let recentCollapsed = (() => {
+        try { return localStorage.getItem(RECENT_COLLAPSED_KEY) === '1'; } catch { return false; }
+      })();
+      const recentCollapsedListeners = new Set();
+      let recentFocusSeq = 0;
+      const recentFocusListeners = new Set();
+      const recentRevealListeners = new Set();
       let todoCycleNotice = null;
       let todoCycleNoticeSeq = 0;
       const todoCycleNoticeListeners = new Set();
@@ -17455,49 +17875,283 @@ window.__ModuleLoader__.load({
         });
       }
 
-      /** 顶部动作与浮动面板共享一个最小状态源，避免 DOM 模拟和跨组件状态漂移。 */
-      function setTodoPanelOpen(next) {
-        const open = Boolean(next);
-        if (todoPanelOpen === open) return;
-        todoPanelOpen = open;
-        for (const listener of [...todoPanelListeners]) listener(open);
+      /** 持久化侧栏「最近」分组折叠状态，并通知订阅组件同步展开/收起。 */
+      function setRecentCollapsed(next) {
+        const collapsed = Boolean(next);
+        if (recentCollapsed === collapsed) return;
+        recentCollapsed = collapsed;
+        try { localStorage.setItem(RECENT_COLLAPSED_KEY, collapsed ? '1' : '0'); } catch {}
+        for (const listener of [...recentCollapsedListeners]) listener(collapsed);
       }
 
-      function useTodoPanelOpen() {
-        const [open, setOpen] = useState(todoPanelOpen);
+      function useRecentCollapsed() {
+        const [collapsed, setCollapsed] = useState(recentCollapsed);
         useEffect(() => {
-          todoPanelListeners.add(setOpen);
-          return () => todoPanelListeners.delete(setOpen);
+          recentCollapsedListeners.add(setCollapsed);
+          return () => recentCollapsedListeners.delete(setCollapsed);
         }, []);
-        return [open, setTodoPanelOpen];
+        return [collapsed, setRecentCollapsed];
       }
 
-      /** 面板只跟随自己顶部图标与真实 header 的几何位置，并限制在视口内防止越界。 */
-      function setTodoPanelAnchor(next) {
-        const vw = typeof window !== 'undefined' ? Number(window.innerWidth) || 0 : 0;
-        const maxRight = vw > 0 ? Math.max(8, vw - Math.min(400, Math.max(200, vw - 16))) : 12;
-        const anchor = {
-          top: Math.max(8, Math.round(Number(next?.top) || 64)),
-          right: Math.min(maxRight, Math.max(8, Math.round(Number(next?.right) || 12))),
-        };
-        if (anchor.top === todoPanelAnchor.top && anchor.right === todoPanelAnchor.right) return;
-        todoPanelAnchor = anchor;
-        for (const listener of [...todoPanelAnchorListeners]) listener(anchor);
+      /** 切换「最近」分组折叠/展开，并触发滚到侧栏顶部与视觉聚焦。 */
+      function toggleRecentGroupCollapsedAndFocus() {
+        setRecentCollapsed(!recentCollapsed);
+        recentFocusSeq += 1;
+        for (const listener of [...recentFocusListeners]) listener(recentFocusSeq);
       }
 
-      function useTodoPanelAnchor() {
-        const [anchor, setAnchor] = useState(todoPanelAnchor);
-        useEffect(() => {
-          todoPanelAnchorListeners.add(setAnchor);
-          return () => todoPanelAnchorListeners.delete(setAnchor);
-        }, []);
-        return anchor;
+      function RecentClockIcon() {
+        return h('svg', { width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, [
+          h('circle', { key: 'c', cx: 12, cy: 12, r: 9 }),
+          h('path', { key: 'h', d: 'M12 7v5l3 2' }),
+        ]);
       }
 
-      function TodoPanelIcon({ open = false }) {
-        return h('svg', { width: 17, height: 17, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.9, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, open
-          ? [h('path', { key: 'a', d: 'M7 7l10 10M17 7L7 17' })]
-          : [h('rect', { key: 'a', x: 4, y: 3, width: 16, height: 18, rx: 3 }), h('path', { key: 'b', d: 'M8 8h8M8 12h8M8 16h5' }), h('path', { key: 'c', d: 'M6.5 8.2l.8.8 1.5-1.8' })]);
+      function RecentChevronIcon() {
+        return h('svg', { width: 10, height: 10, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2.4, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, [
+          h('polyline', { key: 'p', points: '9 18 15 12 9 6' }),
+        ]);
+      }
+
+      function RecentPinIcon({ size = 11 } = {}) {
+        return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2.1, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, [
+          h('path', { key: 'a', d: 'M12 17v5' }),
+          h('path', { key: 'b', d: 'M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z' }),
+        ]);
+      }
+
+      function RecentFlagIcon() {
+        return h('svg', { width: 11, height: 11, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2.1, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, [
+          h('path', { key: 'a', d: 'M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z' }),
+          h('line', { key: 'b', x1: 4, y1: 22, x2: 4, y2: 15 }),
+        ]);
+      }
+
+      function RecentExportIcon({ size = 12 } = {}) {
+        return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, [
+          h('path', { key: 'tray', d: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4' }),
+          h('polyline', { key: 'arrow', points: '7 10 12 15 17 10' }),
+          h('line', { key: 'stem', x1: 12, y1: 15, x2: 12, y2: 3 }),
+        ]);
+      }
+
+      function RecentCheckIcon() {
+        return h('svg', { width: 12, height: 12, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2.3, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, [
+          h('polyline', { key: 'c', points: '20 6 9 17 4 12' }),
+        ]);
+      }
+
+      function RecentPlusIcon() {
+        return h('svg', { width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, [
+          h('path', { key: 'a', d: 'M12 5v14M5 12h14' }),
+        ]);
+      }
+
+      function RecentEditIcon() {
+        return h('svg', { width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, [
+          h('path', { key: 'a', d: 'M12 20h9' }),
+          h('path', { key: 'b', d: 'M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z' }),
+        ]);
+      }
+
+      let recentHostCtx = null;
+
+      function normalizeRecentDirKey(rawPath) {
+        return String(rawPath || '').trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+      }
+
+      function isRealWorkspaceIdValue(workspaceId) {
+        if (typeof workspaceId !== 'string') return false;
+        const trimmed = workspaceId.trim();
+        if (!trimmed) return false;
+        return trimmed !== 'default' && trimmed !== 'default-workspace' && !trimmed.startsWith('cwd:') && !trimmed.startsWith('ws:');
+      }
+
+      /** 按「最近」条目对应的设备与工作区/目录新开空白对话（支持本机与远端设备）。 */
+      async function startNewSessionForRecentCard(card, { isLocal, ctx = recentHostCtx } = {}) {
+        if (!card) return { ok: false, error: '缺少对话信息' };
+        const rwHelpers = typeof remoteWorkspacesClient !== 'undefined' ? remoteWorkspacesClient.helpers : null;
+        const cardLocal = typeof isLocal === 'boolean' ? isLocal : isLocalCard(card, globalLocalDeviceId);
+        const cardCwd = typeof card.cwd === 'string' ? card.cwd.trim() : '';
+        const cardWsId = typeof card.workspaceId === 'string' ? card.workspaceId.trim() : '';
+
+        if (!cardLocal) {
+          const rwStore = rwHelpers?.store;
+          const nativeEntry = card.sessionId ? rwStore?.nativeSessionById?.get?.(card.sessionId) : null;
+          let targetWs = nativeEntry?.ws || null;
+          if (!targetWs && typeof rwHelpers?.rebuildNativeRemoteRegistry === 'function') {
+            const visible = rwHelpers.rebuildNativeRemoteRegistry()?.visible || [];
+            const normCwd = normalizeRecentDirKey(cardCwd);
+            targetWs = visible.find((w) => w?.deviceId === card.deviceId && (
+              (isRealWorkspaceIdValue(cardWsId) && w.workspaceId === cardWsId)
+              || (normCwd && normalizeRecentDirKey(w.path) === normCwd)
+            )) || visible.find((w) => w?.deviceId === card.deviceId && card.workspace && w.title === card.workspace) || null;
+          }
+          if (!targetWs) {
+            targetWs = {
+              deviceId: card.deviceId,
+              deviceName: card.deviceName || card.deviceId || '远程设备',
+              workspaceId: isRealWorkspaceIdValue(cardWsId) ? cardWsId : 'default',
+              path: cardCwd,
+              title: card.workspace || workspaceNameFromCwd(cardCwd) || '默认工作区',
+              sessions: [],
+            };
+          }
+          if (typeof rwHelpers?.activateRemoteWorkspace === 'function') {
+            rwHelpers.activateRemoteWorkspace(targetWs, { createNew: true });
+            return { ok: true, isLocal: false, workspace: targetWs };
+          }
+          return { ok: false, error: '远端工作区控制器未就绪' };
+        }
+
+        // 本机对话：优先匹配真实 workspaceId / 会话归属工作区 / 同目录工作区，再调用原生 uiWorkspace.startSession
+        const hostCtx = ctx || rwHelpers?.store?.hostCtx || null;
+        const uiWorkspace = hostCtx?.get?.('uiWorkspace') || hostCtx?.uiWorkspace || null;
+        const workspacesSvc = hostCtx?.get?.('workspaces') || hostCtx?.workspaces || uiWorkspace?.workspaces || null;
+        const sessionsSvc = hostCtx?.get?.('sessions') || hostCtx?.sessions || uiWorkspace?.sessions || null;
+        const wsList = workspacesSvc?.list || workspacesSvc || null;
+        const rawWsSnap = (typeof wsList?.__dshAuOrigGetSnapshot === 'function'
+          ? wsList.__dshAuOrigGetSnapshot()
+          : wsList?.getSnapshot?.()) || {};
+        const localWsItems = (Array.isArray(rawWsSnap?.items) ? rawWsSnap.items : []).filter(
+          (w) => w && !w.__dshAuRemote && !w.__dshAuExtWorkspace && !String(w.workspaceId || '').startsWith('dsh-au-')
+        );
+        const sessSnap = (typeof sessionsSvc?.list?.__dshAuOrigGetSnapshot === 'function'
+          ? sessionsSvc.list.__dshAuOrigGetSnapshot()
+          : sessionsSvc?.list?.getSnapshot?.()) || {};
+        const sessRow = card.sessionId ? sessSnap?.byId?.[card.sessionId] : null;
+        const effectiveCwd = cardCwd || String(sessRow?.cwd || sessRow?.projections?.values?.workingDirectory || '').trim();
+        const normCwd = normalizeRecentDirKey(effectiveCwd);
+
+        let targetWsId = '';
+        const wsIdOf = (w) => String(w?.workspaceId || w?.id || '').trim();
+        const matchedWs = (isRealWorkspaceIdValue(cardWsId) && localWsItems.find((w) => wsIdOf(w) === cardWsId))
+          || (card.sessionId && localWsItems.find((w) => Array.isArray(w.sessionIds) && w.sessionIds.includes(card.sessionId)))
+          || (normCwd && localWsItems.find((w) => normalizeRecentDirKey(w.path || w.cwd) === normCwd))
+          || null;
+        if (matchedWs) {
+          targetWsId = wsIdOf(matchedWs);
+        } else if (isRealWorkspaceIdValue(cardWsId)) {
+          targetWsId = cardWsId;
+        } else if (effectiveCwd && typeof workspacesSvc?.create === 'function') {
+          try {
+            const createdWs = await workspacesSvc.create({ path: effectiveCwd });
+            const resolved = String(createdWs?.workspaceId || createdWs?.id || createdWs?.workspace?.workspaceId || createdWs?.workspace?.id || '').trim();
+            if (isRealWorkspaceIdValue(resolved)) targetWsId = resolved;
+          } catch {}
+        }
+
+        window.dispatchEvent?.(new CustomEvent(DEVICE_SELECT_EVENT, { detail: { deviceId: 'local', reason: 'recent-new-session' } }));
+        if (targetWsId && typeof uiWorkspace?.startSession === 'function') {
+          uiWorkspace.startSession(targetWsId);
+          return { ok: true, isLocal: true, workspaceId: targetWsId, cwd: effectiveCwd };
+        }
+        if (effectiveCwd && typeof sessionsSvc?.create === 'function') {
+          try {
+            const created = await sessionsSvc.create({ cwd: effectiveCwd });
+            const newSid = created?.sessionId || created?.id || created?.value?.sessionId || '';
+            if (newSid) {
+              openNativeSession(newSid);
+              return { ok: true, isLocal: true, sessionId: newSid, cwd: effectiveCwd };
+            }
+          } catch {}
+        }
+        if (typeof uiWorkspace?.startSession === 'function') {
+          uiWorkspace.startSession();
+          return { ok: true, isLocal: true, cwd: effectiveCwd };
+        }
+        return { ok: false, error: '当前页面未就绪新建对话服务' };
+      }
+
+      /** 对齐 DSH 原生会话重命名链路：本机走 sessions.using(...).rename，远端同步受控端与服务端 RPC。 */
+      async function renameRecentSession(card, nextTitle, { isLocal, ctx = recentHostCtx } = {}) {
+        if (!card?.sessionId) return { ok: false, error: '缺少对话 ID' };
+        const cleanTitle = String(nextTitle || '').trim();
+        if (!cleanTitle) return { ok: false, error: '对话名称不能为空' };
+        const prevTitle = String(card.title || '').trim();
+        if (cleanTitle === prevTitle) return { ok: true, unchanged: true, title: cleanTitle };
+
+        const rwHelpers = typeof remoteWorkspacesClient !== 'undefined' ? remoteWorkspacesClient.helpers : null;
+        const cardLocal = typeof isLocal === 'boolean' ? isLocal : isLocalCard(card, globalLocalDeviceId);
+
+        if (!cardLocal) {
+          const rwStore = rwHelpers?.store;
+          const nativeEntry = rwStore?.nativeSessionById?.get?.(card.sessionId);
+          const targetWs = nativeEntry?.ws || {
+            deviceId: card.deviceId,
+            deviceName: card.deviceName || card.deviceId || '远程设备',
+            workspaceId: card.workspaceId || 'default',
+            path: card.cwd || '',
+            title: card.workspace || '默认工作区',
+          };
+          rwStore?.sessionTitleOverrides?.set?.(card.sessionId, cleanTitle);
+          rwHelpers?.notifyStoreListeners?.();
+          const prevMeta = remoteSessionMetaCache.get(card.sessionId);
+          remoteSessionMetaCache.set(card.sessionId, {
+            sessionId: card.sessionId,
+            title: cleanTitle,
+            summary: prevMeta?.summary || card.summary || '',
+            workspace: prevMeta?.workspace || card.workspace || '',
+            updatedAt: Number(card.updatedAt) || Date.now(),
+          });
+          try {
+            if (typeof rwHelpers?.executeRemoteEntityActionOnPeer === 'function') {
+              rwHelpers.executeRemoteEntityActionOnPeer(targetWs, {
+                entityAction: 'renameSession',
+                sessionId: card.sessionId,
+                title: cleanTitle,
+              });
+            } else {
+              const res = await callApi('remoteEntityAction', {
+                deviceId: card.deviceId,
+                entityAction: 'renameSession',
+                sessionId: card.sessionId,
+                title: cleanTitle,
+              });
+              if (res?.ok === false) throw new Error(res.error || '远端重命名失败');
+            }
+            return { ok: true, isLocal: false, title: cleanTitle };
+          } catch (error) {
+            if (prevTitle) rwStore?.sessionTitleOverrides?.set?.(card.sessionId, prevTitle);
+            else rwStore?.sessionTitleOverrides?.delete?.(card.sessionId);
+            rwHelpers?.notifyStoreListeners?.();
+            return { ok: false, error: error?.message || '远端重命名失败' };
+          }
+        }
+
+        // 本机会话：对齐 DSH 原生 WorkspaceBrowser 的 sessions.using(id, { source: 'workspaceOperation' }, ...)
+        const hostCtx = ctx || rwHelpers?.store?.hostCtx || null;
+        const uiWorkspace = hostCtx?.get?.('uiWorkspace') || hostCtx?.uiWorkspace || null;
+        const sessionsSvc = hostCtx?.get?.('sessions') || hostCtx?.sessions || uiWorkspace?.sessions || null;
+        try {
+          if (typeof sessionsSvc?.using === 'function') {
+            const res = await sessionsSvc.using(
+              card.sessionId,
+              { source: 'workspaceOperation' },
+              (reference) => reference?.binding?.session?.rename?.(cleanTitle),
+            );
+            if (res && res.ok === false) {
+              throw new Error(res?.error?.message || res?.error || '重命名失败');
+            }
+            return { ok: true, isLocal: true, title: cleanTitle };
+          }
+          if (typeof sessionsSvc?.binding === 'function') {
+            const liveSess = sessionsSvc.binding(card.sessionId)?.session;
+            if (typeof liveSess?.rename === 'function') {
+              const res = await liveSess.rename(cleanTitle);
+              if (res && res.ok === false) throw new Error(res?.error?.message || res?.error || '重命名失败');
+              return { ok: true, isLocal: true, title: cleanTitle };
+            }
+          }
+          if (typeof sessionsSvc?.rename === 'function') {
+            const res = await sessionsSvc.rename(card.sessionId, cleanTitle);
+            if (res && res.ok === false) throw new Error(res?.error?.message || res?.error || '重命名失败');
+            return { ok: true, isLocal: true, title: cleanTitle };
+          }
+          return { ok: false, error: '当前页面未就绪会话重命名服务' };
+        } catch (error) {
+          return { ok: false, error: error?.message || '重命名失败' };
+        }
       }
 
       // 几何居中的 24x24 刷新图标，圆心定位于 (12, 12)，半径 8，避免图标偏向按钮右下角
@@ -17531,69 +18185,6 @@ window.__ModuleLoader__.load({
         };
       }
 
-      function TodoHeaderActionInner() {
-        const [open, setOpen] = useTodoPanelOpen();
-        const buttonRef = useRef(null);
-        const pointerToggled = useRef(false);
-        const updateAnchor = useCallback(() => {
-          const button = buttonRef.current;
-          // DSH 的 [data-slot] 节点固定为 display:contents（宽高与坐标全为 0），必须测量真实 <header> 与按钮自身。
-          const header = button?.closest?.('header');
-          const headerRect = header?.getBoundingClientRect?.();
-          const buttonRect = button?.getBoundingClientRect?.();
-          const validHeaderRect = headerRect && headerRect.width > 0 && headerRect.height > 0 ? headerRect : null;
-          const validButtonRect = buttonRect && buttonRect.width > 0 && buttonRect.height > 0 ? buttonRect : null;
-          const rect = validHeaderRect || validButtonRect;
-          if (!rect) return;
-          const right = Math.max(8, window.innerWidth - rect.right + 12);
-          const top = (validButtonRect ? validButtonRect.bottom : rect.bottom) + 8;
-          setTodoPanelAnchor({ top, right });
-        }, []);
-        useEffect(() => {
-          updateAnchor();
-          const button = buttonRef.current;
-          const header = button?.closest?.('header') || button;
-          const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(updateAnchor) : null;
-          if (header) observer?.observe(header);
-          window.addEventListener('resize', updateAnchor);
-          return () => {
-            observer?.disconnect();
-            window.removeEventListener('resize', updateAnchor);
-          };
-        }, [updateAnchor]);
-        const toggle = () => {
-          updateAnchor();
-          setOpen(!open);
-        };
-        return h('button', {
-          type: 'button',
-          ref: buttonRef,
-          className: 'dsh-au-todo-toggle',
-          // 部分移动宿主会把 header 内的 click 交给手势层；优先在 PointerDown 切换，click 仅补键盘操作。
-          onPointerDown: (event) => {
-            if (event.button !== 0) return;
-            pointerToggled.current = true;
-            toggle();
-          },
-          // Pointer Events 不可用的旧移动 WebView 由 touchstart 覆盖；支持 Pointer 的浏览器不会重复切换。
-          onTouchStart: () => {
-            if (pointerToggled.current) return;
-            pointerToggled.current = true;
-            toggle();
-          },
-          onClick: () => {
-            if (pointerToggled.current) {
-              pointerToggled.current = false;
-              return;
-            }
-            toggle();
-          },
-          title: open ? '收起跨设备 Todo' : '打开跨设备 Todo',
-          'aria-label': open ? '收起跨设备 Todo' : '打开跨设备 Todo',
-          'aria-expanded': open,
-        }, h(TodoPanelIcon, { open }));
-      }
-
       function isControlledFrame() {
         try {
           if (window.top && window.top !== window) return true;
@@ -17603,104 +18194,8 @@ window.__ModuleLoader__.load({
         return typeof window.name === 'string' && window.name.startsWith(CONTROLLED_FRAME_PREFIX);
       }
 
-      /** 识别移动端/触屏环境：禁用 HTML5 拖拽抢占触摸点击，并在跳转对话后自动收起全屏面板。 */
-      function isMobileOrTouchViewport() {
-        if (typeof window === 'undefined') return false;
-        if (Number(window.innerWidth) > 0 && Number(window.innerWidth) <= 768) return true;
-        const coarse = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
-        return Boolean(coarse);
-      }
-
       function ensureStyles() {
-        let style = document.getElementById(STYLE_ID);
-        if (!style) {
-          style = document.createElement('style');
-          style.id = STYLE_ID;
-          document.head.appendChild(style);
-        }
-        style.textContent = `
-          .dsh-au-todo-dock { position:fixed; z-index:40; top:64px; right:12px; width:min(400px,calc(100vw - 24px)); color:#e5e7eb; font:12px/1.4 ui-sans-serif,system-ui,sans-serif; -webkit-app-region:no-drag; }
-          .dsh-au-todo-panel { overflow:hidden; border:1px solid #34415c; border-radius:10px; background:#121722f5; box-shadow:0 16px 46px #0009; }
-          .dsh-au-todo-head { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:9px 10px; border-bottom:1px solid #2a3449; user-select:none; -webkit-user-select:none; }
-          .dsh-au-todo-title { display:flex; align-items:center; gap:7px; font-weight:700; color:#f8fafc; }
-          .dsh-au-todo-actions { display:flex; gap:5px; }
-          /* 独立悬浮入口也复用宿主颜色，不能在浅色页面上留下深色按钮块。 */
-          .dsh-au-todo-icon, .dsh-au-todo-toggle { display:inline-flex; align-items:center; justify-content:center; min-width:28px; height:28px; padding:0 6px; border:1px solid var(--dsw-alias-border-l2,#334155); border-radius:6px; background:var(--dsw-alias-bg-layer-1,#1a2130); color:var(--dsw-alias-label-secondary,#b8c5d8); cursor:pointer; -webkit-app-region:no-drag; }
-          .dsh-au-todo-icon { width:28px; padding:0; line-height:0; }
-          .dsh-au-todo-icon svg, .dsh-au-todo-toggle svg { display:block; margin:auto; flex:none; }
-          .dsh-au-todo-toggle:hover, .dsh-au-todo-icon:hover { border-color:var(--dsw-alias-state-business-primary,#3b82f6); background:var(--dsw-alias-interactive-bg-hover-solid,#172947); color:var(--dsw-alias-label-primary,#dbeafe); }
-          .dsh-au-todo-toggle[aria-expanded="true"] { border-color:var(--dsw-alias-state-business-primary,#3b82f6); background:var(--dsw-alias-state-business-tertiary,#172947); color:var(--dsw-alias-label-primary,#dbeafe); }
-          .dsh-au-todo-toggle:focus-visible, .dsh-au-todo-icon:focus-visible, .dsh-au-todo-summary:focus-visible, .dsh-au-todo-jump:focus-visible { outline:2px solid var(--dsw-alias-state-business-primary,#3b82f6); outline-offset:2px; }
-          /* 单卡约 100px：列表最多露出 6 条，更多记录只在内部滚动。 */
-          .dsh-au-todo-list { max-height:min(666px,calc(100dvh - 132px)); overflow-y:auto; padding:8px; display:flex; flex-direction:column; gap:8px; }
-          .dsh-au-todo-card { border:1px solid rgba(255,255,255,0.08); border-radius:9px; background:#141923; padding:10px 12px; cursor:pointer; touch-action:manipulation; transition:border-color .15s ease, background-color .15s ease, box-shadow .15s ease; }
-          .dsh-au-todo-card:hover, .dsh-au-todo-card[data-drop-target="true"] { border-color:rgba(96,165,250,0.4); background:#171e2c; }
-          /* 当前选中的会话：清晰的高级蓝线边框 */
-          .dsh-au-todo-card[data-selected="true"] { border-color:#3b82f6; background:#162032; box-shadow:0 0 0 1px #3b82f6, 0 4px 16px rgba(0,0,0,0.3); }
-          .dsh-au-todo-card[data-selected="true"] .dsh-au-todo-name { color:#ffffff; }
-          /* 置顶卡片：克制柔和的香槟金微描边，告别大面积土黄底 */
-          .dsh-au-todo-card[data-pinned="true"] { border-color:rgba(245,158,11,0.35); background:#181c24; box-shadow:inset 0 1px 0 rgba(245,158,11,0.15); }
-          .dsh-au-todo-card[data-pinned="true"]:hover { border-color:rgba(245,158,11,0.55); background:#1c202a; }
-          .dsh-au-todo-card[data-pinned="true"][data-selected="true"] { border-color:#3b82f6; box-shadow:0 0 0 1px #3b82f6, inset 0 1px 0 rgba(245,158,11,0.2); }
-          .dsh-au-todo-card-top { display:flex; align-items:center; gap:8px; min-width:0; }
-          .dsh-au-todo-name { min-width:0; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:14px; line-height:1.4; font-weight:600; color:#f1f5f9; letter-spacing:-0.01em; }
-          .dsh-au-todo-jump { flex:none; display:inline-flex; align-items:center; justify-content:center; height:22px; padding:0 8px; border:1px solid rgba(59,130,246,0.4); border-radius:4px; background:#2563eb; color:#ffffff; font-size:11px; font-weight:600; line-height:1; cursor:pointer; white-space:nowrap; touch-action:manipulation; -webkit-tap-highlight-color:transparent; transition:background-color .15s ease; }
-          .dsh-au-todo-jump:hover { background:#1d4ed8; border-color:#60a5fa; }
-          /* 正文内容的显示先隐藏 */
-          .dsh-au-todo-summary { display:none !important; width:100%; max-width:100%; overflow:hidden; margin:3px 0 0; padding:0; border:0; background:none; color:#98a7bc; font:inherit; line-height:1.45; text-align:left; text-overflow:ellipsis; white-space:nowrap; cursor:zoom-in; }
-          .dsh-au-todo-card[data-expanded="true"] .dsh-au-todo-summary { max-height:14.5em; overflow-y:auto; white-space:pre-wrap; overflow-wrap:anywhere; cursor:zoom-out; scrollbar-color:#64748b transparent; }
-          .dsh-au-todo-meta { display:flex; align-items:center; gap:6px; margin-top:8px; color:#8592a6; font-size:11px; overflow:hidden; flex-wrap:nowrap; }
-          .dsh-au-todo-meta span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-          .dsh-au-todo-meta .dsh-au-todo-dot { width:6px; height:6px; margin-right:1px; flex:none; }
-          .dsh-au-todo-workspace-tag { display:inline-flex; align-items:center; max-width:130px; height:18px; padding:0 6px; border-radius:4px; background:rgba(255,255,255,0.05); border:1px solid rgba(255,255,255,0.08); color:#cbd5e1; font-size:10.5px; font-weight:500; flex:0 1 auto; }
-          .dsh-au-todo-device-badge { flex:0 0 auto; max-width:130px; }
-          .dsh-au-todo-time { margin-left:auto; flex:none; color:#64748b; font-size:11px; }
-          .dsh-au-todo-priority-row { display:flex; align-items:center; gap:4px; margin-top:8px; width:100%; box-sizing:border-box; }
-          .dsh-au-todo-priority-pill { flex:1 1 0; min-width:0; height:22px; padding:0; border:1px solid rgba(255,255,255,0.06); border-radius:4px; background:rgba(255,255,255,0.03); color:#64748b; font-size:11px; font-weight:500; cursor:pointer; display:inline-flex; align-items:center; justify-content:center; transition:all .12s ease; user-select:none; }
-          .dsh-au-todo-priority-pill:hover { border-color:rgba(255,255,255,0.15); background:rgba(255,255,255,0.06); color:#cbd5e1; }
-          /* 选中态：极度清晰醒目的纯色高光药丸，一眼即知 */
-          .dsh-au-todo-priority-pill.selected { border-color:#3b82f6 !important; background:#2563eb !important; color:#ffffff !important; font-weight:700 !important; box-shadow:0 1px 6px rgba(37,99,235,0.4); }
-          .dsh-au-todo-priority-pill.selected[data-priority="P0"] { border-color:#ef4444 !important; background:#dc2626 !important; color:#ffffff !important; box-shadow:0 1px 6px rgba(220,38,38,0.45); }
-          .dsh-au-todo-priority-pill.selected[data-priority="P1"] { border-color:#f97316 !important; background:#ea580c !important; color:#ffffff !important; box-shadow:0 1px 6px rgba(234,88,12,0.45); }
-          .dsh-au-todo-priority-pill.selected[data-priority="P2"] { border-color:#3b82f6 !important; background:#2563eb !important; color:#ffffff !important; box-shadow:0 1px 6px rgba(37,99,235,0.4); }
-          .dsh-au-todo-pinned-label { flex:none; padding:1px 6px; border:1px solid rgba(245,158,11,0.4); border-radius:999px; background:rgba(245,158,11,0.12); color:#fbbf24; font-size:10px; font-weight:600; line-height:1.3; }
-          .dsh-au-todo-dot { width:6px; height:6px; border-radius:50%; background:#10b981; flex:none; }
-          .dsh-au-todo-dot.done { background:#38bdf8; box-shadow:0 0 6px rgba(56,189,248,.6); } .dsh-au-todo-dot.busy { background:#f59e0b; box-shadow:0 0 6px rgba(245,158,11,.6); } .dsh-au-todo-dot.error { background:#ef4444; box-shadow:0 0 6px rgba(239,68,68,.6); } .dsh-au-todo-dot.waiting { background:#a855f7; box-shadow:0 0 6px rgba(168,85,247,.6); }
-          .dsh-au-todo-queue { display:flex; flex-direction:column; gap:3px; margin-top:6px; padding:5px 7px; border-left:2px solid #3b82f6; border-radius:3px; background:rgba(0,0,0,0.25); color:#cbd5e1; }
-          .dsh-au-todo-queue-label { color:#93c5fd; font-size:10px; font-weight:600; }
-          .dsh-au-todo-queue-item { display:-webkit-box; overflow:hidden; white-space:pre-wrap; overflow-wrap:anywhere; -webkit-box-orient:vertical; -webkit-line-clamp:2; font-size:11.5px; }
-          .dsh-au-todo-queue-more { color:#64748b; font-size:10px; }
-          .dsh-au-todo-card-actions { display:flex; gap:6px; min-width:0; margin-top:8px; }
-          .dsh-au-todo-btn { min-width:0; flex:1 1 0; height:26px; padding:0 8px; border:1px solid rgba(255,255,255,0.08); border-radius:5px; background:rgba(255,255,255,0.04); color:#cbd5e1; font:inherit; font-size:11.5px; font-weight:500; cursor:pointer; white-space:nowrap; touch-action:manipulation; display:inline-flex; align-items:center; justify-content:center; transition:all .15s ease; }
-          .dsh-au-todo-btn:hover { background:rgba(255,255,255,0.08); border-color:rgba(255,255,255,0.16); color:#f8fafc; }
-          .dsh-au-todo-btn.stash { border-color:rgba(245,158,11,0.25); background:rgba(245,158,11,0.08); color:#fde68a; }
-          .dsh-au-todo-btn.stash:hover { border-color:rgba(245,158,11,0.45); background:rgba(245,158,11,0.16); color:#ffffff; }
-          .dsh-au-todo-btn.complete { border-color:rgba(16,185,129,0.25); background:rgba(16,185,129,0.08); color:#6ee7b7; }
-          .dsh-au-todo-btn.complete:hover { border-color:rgba(16,185,129,0.45); background:rgba(16,185,129,0.16); color:#ffffff; }
-          .dsh-au-todo-btn.interrupt { border-color:rgba(239,68,68,0.3); background:rgba(239,68,68,0.1); color:#fca5a5; }
-          .dsh-au-todo-btn.interrupt:hover { border-color:rgba(239,68,68,0.5); background:rgba(239,68,68,0.2); color:#ffffff; }
-          .dsh-au-todo-notice { margin:6px 7px 0; padding:6px 8px; border:1px solid #f59e0b66; border-radius:6px; background:#451a03aa; color:#fde68a; font-size:11px; }
-          .dsh-au-todo-empty { padding:22px 12px; color:#94a3b8; text-align:center; }
-          /* 首次加载占位：转圈 + 文字，避免空列表被误认为“没有数据”。 */
-          .dsh-au-todo-loading { display:flex; align-items:center; justify-content:center; gap:8px; padding:22px 12px; color:#94a3b8; }
-          .dsh-au-todo-spinner { width:16px; height:16px; border:2px solid #334155; border-top-color:#60a5fa; border-radius:50%; animation:dsh-au-todo-spin 0.8s linear infinite; }
-          @keyframes dsh-au-todo-spin { to { transform:rotate(360deg); } }
-          /* 手机上仍由顶部图标打开同一浮动面板，而非切换到全屏或常驻遮挡。 */
-          @media (max-width:768px) {
-            .dsh-au-todo-dock { top:54px; right:8px; width:calc(100vw - 16px); max-width:400px; font-size:13px; }
-            .dsh-au-todo-panel { max-height:calc(100dvh - 70px); }
-            .dsh-au-todo-head { min-height:40px; box-sizing:border-box; padding:8px 10px; }
-            .dsh-au-todo-list { max-height:calc(100dvh - 122px); padding:6px; gap:7px; }
-            .dsh-au-todo-card { padding:9px; }
-            .dsh-au-todo-name { font-size:15px; }
-            .dsh-au-todo-jump { min-height:28px; padding:3px 10px; font-size:12px; }
-            .dsh-au-todo-meta { gap:5px; }
-            .dsh-au-todo-workspace { max-width:26%; }
-            .dsh-au-todo-input, .dsh-au-todo-btn { min-height:36px; font-size:13px; }
-            .dsh-au-todo-card-actions { gap:5px; }
-          }
-          @media (prefers-reduced-motion: reduce) { .dsh-au-todo-card { transition:none; } .dsh-au-todo-spinner { animation-duration:2.4s; } }
-        `;
+        // 侧栏「最近」分组样式已统一收敛到 02-styles.js，避免重复注入硬编码深色浮动面板样式。
       }
 
       /** 同源 API 失败必须显式抛出，避免公网入口路由异常被误呈现为“空列表”。 */
@@ -17741,15 +18236,59 @@ window.__ModuleLoader__.load({
         return requestPromise;
       }
 
-      function relativeTime(timestamp) {
+      function formatCompactRecentTime(timestamp) {
         const seconds = Math.max(0, Math.floor((Date.now() - Number(timestamp || Date.now())) / 1000));
         if (seconds < 60) return '刚刚';
-        if (seconds < 3600) return `${Math.floor(seconds / 60)} 分钟前`;
-        if (seconds < 86400) return `${Math.floor(seconds / 3600)} 小时前`;
-        return `${Math.floor(seconds / 86400)} 天前`;
+        if (seconds < 3600) return `${Math.floor(seconds / 60)}m`;
+        if (seconds < 86400) return `${Math.floor(seconds / 3600)}h`;
+        return `${Math.floor(seconds / 86400)}d`;
       }
 
       const TODO_RECENT_WINDOW_MS = 48 * 60 * 60 * 1000;
+      const RECENT_HIGH_PRIORITIES = new Set(['P0', 'P1', 'P2']);
+
+      function normalizeRecentPriority(priority) {
+        return RECENT_HIGH_PRIORITIES.has(priority) ? priority : '';
+      }
+
+      function isPinnedOrHighPriority(card) {
+        return Boolean(card && (card.pinned === true || normalizeRecentPriority(card.priority)));
+      }
+
+      function isActiveCardStatus(status) {
+        return status === 'busy' || status === 'running' || status === 'waiting' || status === 'error' || status === 'done';
+      }
+
+      /** 将「最近分组」卡片状态映射为 DSH 原生 StateDot 的 state 与中文提示；空闲态返回 null 不显示灯。 */
+      function resolveRecentNativeStatusDot(status) {
+        if (status === 'busy' || status === 'running') return { state: 'ongoing', label: '运行中' };
+        if (status === 'done') return { state: 'done', label: '已完成未读' };
+        if (status === 'waiting') return { state: 'warning', label: '等待处理' };
+        if (status === 'error') return { state: 'error', label: '执行报错' };
+        return null;
+      }
+
+      /** 计算点击「展开其余」后的下一批动态可见条数（每次按步长递增，直到覆盖全部）。 */
+      function getNextRecentDynamicLimit(currentLimit, totalCount, step = RECENT_DYNAMIC_STEP, baseLimit = RECENT_DYNAMIC_LIMIT) {
+        const safeBase = Math.max(1, Number(baseLimit) || RECENT_DYNAMIC_LIMIT);
+        const safeStep = Math.max(1, Number(step) || RECENT_DYNAMIC_STEP);
+        const safeCurrent = Math.max(safeBase, Number(currentLimit) || safeBase);
+        const safeTotal = Math.max(0, Number(totalCount) || 0);
+        if (safeCurrent >= safeTotal) return safeCurrent;
+        return Math.min(safeTotal, safeCurrent + safeStep);
+      }
+
+      /** 外部定位某条动态对话时，仅将可见条数按步长向上抬升到刚好覆盖该条，不一次性全铺开。 */
+      function getRevealRecentDynamicLimit(currentLimit, targetIndex, step = RECENT_DYNAMIC_STEP, baseLimit = RECENT_DYNAMIC_LIMIT) {
+        const safeBase = Math.max(1, Number(baseLimit) || RECENT_DYNAMIC_LIMIT);
+        const safeStep = Math.max(1, Number(step) || RECENT_DYNAMIC_STEP);
+        const safeCurrent = Math.max(safeBase, Number(currentLimit) || safeBase);
+        if (!Number.isInteger(targetIndex) || targetIndex < 0) return safeCurrent;
+        const required = targetIndex + 1;
+        if (required <= safeCurrent) return safeCurrent;
+        const batches = Math.ceil((required - safeBase) / safeStep);
+        return safeBase + batches * safeStep;
+      }
 
       function todoTimestamp(value) {
         if (typeof value === 'number' && Number.isFinite(value)) return value;
@@ -17767,59 +18306,57 @@ window.__ModuleLoader__.load({
         return Number.isFinite(updatedAt) && updatedAt >= now - TODO_RECENT_WINDOW_MS && updatedAt <= now;
       }
 
+      /** 固定、P0–P2 高优或运行/待确认/未读/报错状态免疫 48h 退场，仅普通空闲对话在超 48h 后自动移出。 */
+      function isEligibleRecentCard(card, now = Date.now()) {
+        if (!card) return false;
+        if (isPinnedOrHighPriority(card) || isActiveCardStatus(card.status)) return true;
+        return isRecentTodoCard(card, now);
+      }
+
       function todoStatusRank(card) {
         const status = card?.status || 'idle';
         if (status === 'error') return 0;
         if (status === 'waiting') return 1;
         if (status === 'done') return 2;
         if (status === 'busy' || status === 'running') return 3;
-        if (Array.isArray(card?.todos) && card.todos.some((todo) => typeof todo?.text === 'string' && todo.text.trim())) {
-          return 4;
-        }
-        return 5;
+        return 4;
       }
 
-      /** 客户端对实时补齐的卡片再次限时，并立即剔除已隐藏空闲卡或已完成卡，防止变回绿灯后残留在面板上。 */
+      /** 客户端对实时补齐的卡片再次限时，并立即剔除已隐藏空闲卡或已完成卡，防止变回绿灯后残留在列表上。 */
       function isHiddenIdleCard(card) {
         return card?.hidden === true && (!card.status || card.status === 'idle');
       }
 
+      /** 隐式双层分组：上半段放固定或 P0–P2 高优对话，下半段放动态活跃对话。 */
+      function partitionRecentCards(cards, now = Date.now()) {
+        const prioRank = { P0: 0, P1: 1, P2: 2 };
+        const valid = (Array.isArray(cards) ? cards : []).filter(
+          (card) => card && !isHiddenIdleCard(card) && !completedTodoSessions.has(todoCompletionKey(card)) && isEligibleRecentCard(card, now)
+        );
+        const pinnedCards = [];
+        const dynamicCards = [];
+        for (const card of valid) {
+          if (isPinnedOrHighPriority(card)) pinnedCards.push(card);
+          else dynamicCards.push(card);
+        }
+        pinnedCards.sort((left, right) => {
+          const lp = prioRank[normalizeRecentPriority(left.priority)] ?? 3;
+          const rp = prioRank[normalizeRecentPriority(right.priority)] ?? 3;
+          return (lp - rp)
+            || (Number(right.pinned === true) - Number(left.pinned === true))
+            || (todoStatusRank(left) - todoStatusRank(right))
+            || (Number(right.updatedAt || 0) - Number(left.updatedAt || 0));
+        });
+        dynamicCards.sort((left, right) =>
+          (todoStatusRank(left) - todoStatusRank(right))
+          || (Number(right.updatedAt || 0) - Number(left.updatedAt || 0))
+        );
+        return { pinnedCards, dynamicCards };
+      }
+
       function sortCardsForDisplay(cards) {
-        const rank = { P0: 0, P1: 1, P2: 2, P3: 3, P4: 4, P5: 5, P6: 6, P7: 7, P8: 8 };
-        const now = Date.now();
-        return [...cards]
-          .filter((card) => card && !isHiddenIdleCard(card) && !completedTodoSessions.has(todoCompletionKey(card)) && isRecentTodoCard(card, now))
-          .sort((left, right) =>
-            (rank[left.priority] ?? 4) - (rank[right.priority] ?? 4)
-            || Number(right.pinned === true) - Number(left.pinned === true)
-            || todoStatusRank(left) - todoStatusRank(right)
-            || Number(left.sortOrder) - Number(right.sortOrder)
-            || Number(right.updatedAt) - Number(left.updatedAt));
-      }
-
-      /** 卡片正文只展示实际待发 Todo，不再只显示数量。 */
-      function visibleTodos(todos) {
-        return Array.isArray(todos) ? todos.filter((todo) => typeof todo?.text === 'string' && todo.text.trim()).slice(0, 2) : [];
-      }
-
-      /** 多行 Todo 输入随内容增长；清空后由调用方复位为单行。 */
-      function resizeTodoInput(element) {
-        if (!(element instanceof HTMLTextAreaElement)) return;
-        element.style.height = 'auto';
-        element.style.height = `${Math.min(element.scrollHeight, 128)}px`;
-      }
-
-      /** 以实际响应式面板宽度约束拖动坐标，移动端不会被拖到屏幕外。 */
-      function clampDockPosition(position) {
-        const width = Math.min(380, Math.max(180, window.innerWidth - 16));
-        return {
-          top: Math.min(Math.max(8, Number(position?.top) || DEFAULT_DOCK_POSITION.top), Math.max(8, window.innerHeight - 80)),
-          left: Math.min(Math.max(8, Number(position?.left) || window.innerWidth - width - 8), Math.max(8, window.innerWidth - width - 8)),
-        };
-      }
-
-      function readDockPosition() {
-        try { return clampDockPosition(JSON.parse(localStorage.getItem(DOCK_POSITION_KEY) || 'null')); } catch { return clampDockPosition(null); }
+        const { pinnedCards, dynamicCards } = partitionRecentCards(cards);
+        return [...pinnedCards, ...dynamicCards];
       }
 
       /** 优先调用 DSH 官方 uiWorkspace.openSession；返回可观察结果以避免导航静默失败。 */
@@ -17839,6 +18376,60 @@ window.__ModuleLoader__.load({
         }
         console.warn('[dsh-au-todo] uiWorkspace.openSession is unavailable for session:', sessionId);
         return { ok: false, error: '当前页面未就绪 uiWorkspace.openSession 导航服务，请刷新或重启 DSH' };
+      }
+
+      /** 将草稿文本写入 DSH 原生会话草稿存储键，保留已有其他字段，打开会话时自动预填进输入框且不发送。 */
+      function writeConversationDraftToLocalStorage(sessionId, draftText, storage = typeof localStorage !== 'undefined' ? localStorage : null) {
+        const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
+        if (!sid || typeof draftText !== 'string' || !storage || typeof storage.setItem !== 'function') return false;
+        const storageKey = `dsh.conversation.${sid}`;
+        let nextPayload = { draft: draftText };
+        try {
+          const raw = typeof storage.getItem === 'function' ? storage.getItem(storageKey) : null;
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              nextPayload = { ...parsed, draft: draftText };
+            }
+          }
+        } catch {}
+        try {
+          storage.setItem(storageKey, JSON.stringify(nextPayload));
+          return true;
+        } catch {
+          return false;
+        }
+      }
+
+      /** 复制导出日志路径到剪贴板，优先 Clipboard API 并优雅回退，绝不抛错阻断主流程。 */
+      async function copyExportPathToClipboard(filePath) {
+        const text = typeof filePath === 'string' ? filePath : '';
+        if (!text) return false;
+        try {
+          if (typeof navigator !== 'undefined' && typeof navigator.clipboard?.writeText === 'function') {
+            await navigator.clipboard.writeText(text);
+            return true;
+          }
+        } catch {}
+        try {
+          if (typeof fallbackCopyText === 'function' && fallbackCopyText(text)) return true;
+        } catch {}
+        try {
+          if (typeof document !== 'undefined' && document.body && typeof document.createElement === 'function') {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            ta.setAttribute('readonly', '');
+            ta.style.position = 'fixed';
+            ta.style.opacity = '0';
+            ta.style.pointerEvents = 'none';
+            document.body.appendChild(ta);
+            ta.select();
+            const ok = typeof document.execCommand === 'function' ? document.execCommand('copy') : false;
+            ta.remove();
+            return Boolean(ok);
+          }
+        } catch {}
+        return false;
       }
 
       /** 判断卡片是否属于当前宿主本机，防止本机 instanceId 被误走远程 iframe 分支。 */
@@ -18225,6 +18816,9 @@ window.__ModuleLoader__.load({
             && window.name !== `${CONTROLLED_FRAME_PREFIX}${event.data.deviceId}`) {
             return;
           }
+          if (typeof event.data.draftText === 'string' && event.data.draftText && event.data.sessionId) {
+            writeConversationDraftToLocalStorage(event.data.sessionId, event.data.draftText);
+          }
           openNativeSession(event.data.sessionId);
           confirmLocalSessionNow(event.data.sessionId, { force: true });
         };
@@ -18268,8 +18862,9 @@ window.__ModuleLoader__.load({
             // A background/preheated mainView retention is not a user opening the completed conversation.
             if (nextSessionId && isLocalViewVisible()) {
               confirmInteraction(nextSessionId, true);
-              if (!isControlledFrame()) {
-                remoteWorkspacesClient?.helpers?.scrollSidebarToSession?.(nextSessionId, { isLocal: true });
+              if (!isControlledFrame() && Date.now() > suppressAutoScrollUntil) {
+                // 命中「最近」分组时滚动到顶部最近条目；不在「最近」里则保持原位与底部默认选中，不再强行拉滚底部树。
+                revealSessionInRecentGroup(nextSessionId, { deviceId: globalLocalDeviceId || 'local', expand: true });
               }
             }
           }
@@ -18344,25 +18939,36 @@ window.__ModuleLoader__.load({
       let globalCycleCursor = -1;
       let globalCardsFetchedOnce = false;
 
-      /** 同步 Todo 面板卡片选中状态至远程工作区 store 与左侧原生侧边栏，打通双向高亮与会话导航。 */
-      function syncSidebarSelectionFromTodo(card, isLocal) {
+      /** 同步卡片选中状态至远程工作区 store 与左侧栏：优先滚到顶部「最近」分组条目并选中，未命中时才回退旧底部滚动。 */
+      function syncSidebarSelectionFromTodo(card, isLocal, { scrollSidebar = true } = {}) {
         if (!card?.sessionId) return;
         const rwHelpers = typeof remoteWorkspacesClient !== 'undefined' ? remoteWorkspacesClient.helpers : null;
         const store = rwHelpers?.store;
+        // 只要目标在「最近」分组中（含 Ctrl+Delete 快捷键切换），统一滚向顶部「最近」并禁用底部工作区滚动
+        const revealedInRecent = revealSessionInRecentGroup(card.sessionId, {
+          deviceId: isLocal ? (globalLocalDeviceId || 'local') : (card.deviceId || ''),
+          expand: true,
+        });
+        const shouldSkipBottomScroll = !scrollSidebar || revealedInRecent;
+        if (shouldSkipBottomScroll) {
+          suppressAutoScrollUntil = Date.now() + 900;
+        }
         if (isLocal) {
           if (store && store.activeDeviceId) {
             store.activeDeviceId = null;
             rwHelpers.notifyStoreListeners?.();
           }
-          rwHelpers?.scrollSidebarToSession?.(card.sessionId, { isLocal: true, workspaceId: card.workspaceId || '' });
+          if (!shouldSkipBottomScroll) {
+            rwHelpers?.scrollSidebarToSession?.(card.sessionId, { isLocal: true, workspaceId: card.workspaceId || '' });
+          }
           return;
         }
         if (typeof rwHelpers?.syncExternalRemoteSelection === 'function') {
-          rwHelpers.syncExternalRemoteSelection(card);
+          rwHelpers.syncExternalRemoteSelection(card, document, { skipScroll: shouldSkipBottomScroll });
         }
       }
 
-      function dispatchDeviceAndSessionGlobal(card, { localDeviceId = globalLocalDeviceId, openSession = openWorkspaceSession } = {}) {
+      function dispatchDeviceAndSessionGlobal(card, { localDeviceId = globalLocalDeviceId, openSession = openWorkspaceSession, scrollSidebar = true } = {}) {
         const markVisited = (devId) => {
           if (typeof window === 'undefined') return;
           const set = window[INITIAL_FOCUS_VISITS_KEY] instanceof Set
@@ -18373,7 +18979,7 @@ window.__ModuleLoader__.load({
         const effectiveLocalId = localDeviceId || globalLocalDeviceId;
         const isLocal = isLocalCard(card, effectiveLocalId);
         // 同步侧边栏与远端 store 状态
-        syncSidebarSelectionFromTodo(card, isLocal);
+        syncSidebarSelectionFromTodo(card, isLocal, { scrollSidebar });
         if (!isLocal) {
           markVisited(card.deviceId);
           window.dispatchEvent(new CustomEvent(DEVICE_SELECT_EVENT, { detail: { deviceId: card.deviceId } }));
@@ -18417,15 +19023,12 @@ window.__ModuleLoader__.load({
         openNativeSession(card.sessionId, openSession);
       }
 
-      async function navigateToCardGlobal(card, { confirm = true, localDeviceId = globalLocalDeviceId, openSession = openWorkspaceSession } = {}) {
+      async function navigateToCardGlobal(card, { confirm = true, localDeviceId = globalLocalDeviceId, openSession = openWorkspaceSession, scrollSidebar = true } = {}) {
         if (!card?.sessionId) return;
-        if (isMobileOrTouchViewport()) {
-          setTodoPanelOpen(false);
-        }
         if (typeof window?.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
           window.dispatchEvent(new CustomEvent('dsh-au:todo-card-navigated', { detail: { card } }));
         }
-        dispatchDeviceAndSessionGlobal(card, { localDeviceId, openSession });
+        dispatchDeviceAndSessionGlobal(card, { localDeviceId, openSession, scrollSidebar });
         if (confirm && (card.status === 'done' || card.status === 'error')) {
           const effectiveLocalId = localDeviceId || globalLocalDeviceId;
           if (!isLocalCard(card, effectiveLocalId)) {
@@ -18528,9 +19131,9 @@ window.__ModuleLoader__.load({
           void cycleWaitingSessionGlobal();
         };
 
-        // 仅在面板已打开或此前已拉取过时才触发网络刷新，彻底解耦全局快捷键与后台静默扫盘
+        // 仅在最近分组展开或此前已拉取过时才触发网络刷新，避免后台静默扫盘
         const onRefreshState = () => {
-          if (todoPanelOpen || globalCardsFetchedOnce) {
+          if (!recentCollapsed || globalCardsFetchedOnce) {
             void syncGlobalCards();
           }
         };
@@ -18554,6 +19157,7 @@ window.__ModuleLoader__.load({
             const auSnap = typeof window !== 'undefined' ? window.__dshAuLastStateSnap : null;
             globalCachedCards = sortCardsForDisplay(reconcileCardsWithAuSnap(applyTodoCompletionState(data), auSnap, globalLocalDeviceId));
             globalCardsFetchedOnce = true;
+            notifyRecentStateChanged();
           }
         };
 
@@ -18601,72 +19205,410 @@ window.__ModuleLoader__.load({
         return { deviceId, sessionId };
       }
 
-      /** 只滚动 TODO 的内部列表，并仅移动让卡片进入可见区所需的距离，不改变页面或输入焦点。 */
-      function revealTodoCard(list, card) {
-        if (!list || !card || list.clientHeight <= 0) return false;
-        const top = list.getBoundingClientRect().top + list.clientTop;
-        const bottom = top + list.clientHeight;
-        const bounds = card.getBoundingClientRect();
-        if (bounds.top < top || bounds.height > list.clientHeight) list.scrollTop += bounds.top - top;
-        else if (bounds.bottom > bottom) list.scrollTop += bounds.bottom - bottom;
+      const recentStateListeners = new Set();
+
+      /** 广播「最近」状态变更，同步左侧顶部列表与底部会话行的一键固定按钮高亮。 */
+      function notifyRecentStateChanged() {
+        for (const listener of [...recentStateListeners]) {
+          try { listener(globalCachedCards); } catch {}
+        }
+        if (typeof window?.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+          window.dispatchEvent(new CustomEvent(RECENT_STATE_CHANGED_EVENT, { detail: { cards: globalCachedCards } }));
+        }
+      }
+
+      /** 判断某设备会话当前是否已「固定到最近」。 */
+      function isSessionPinnedToRecent(deviceId, sessionId) {
+        if (!sessionId) return false;
+        const targetLocal = !deviceId || deviceId === 'local' || (globalLocalDeviceId && deviceId === globalLocalDeviceId);
+        return globalCachedCards.some((card) =>
+          card?.sessionId === sessionId
+          && card.pinned === true
+          && (targetLocal ? isLocalCard(card, globalLocalDeviceId) : card.deviceId === deviceId)
+        );
+      }
+
+      /** 从底部原生会话行或顶部条目一键切换「固定到最近」，乐观生效并同步后端。 */
+      async function togglePinSessionToRecent(meta) {
+        if (!meta?.sessionId) return { ok: false, error: '缺少 sessionId' };
+        const effectiveLocalId = globalLocalDeviceId || window.__dshAuLastStateSnap?.self?.deviceId || 'local';
+        const isLocal = meta.isLocal === true || !meta.deviceId || meta.deviceId === 'local' || meta.deviceId === effectiveLocalId;
+        const targetDeviceId = isLocal ? effectiveLocalId : meta.deviceId;
+        const nextPinned = !isSessionPinnedToRecent(targetDeviceId, meta.sessionId);
+        const key = `${targetDeviceId}:${meta.sessionId}`;
+        if (nextPinned) {
+          completedTodoSessions.delete(key);
+          completedTodoSessions.delete(`local:${meta.sessionId}`);
+          todoCompletionRevision += 1;
+        }
+        let found = false;
+        const nextList = globalCachedCards.map((item) => {
+          const same = item.sessionId === meta.sessionId && (isLocal ? isLocalCard(item, effectiveLocalId) : item.deviceId === targetDeviceId);
+          if (!same) return item;
+          found = true;
+          return { ...item, pinned: nextPinned, hidden: false };
+        });
+        if (!found && nextPinned) {
+          nextList.push({
+            deviceId: targetDeviceId,
+            deviceName: meta.deviceName || (isLocal ? '本机' : targetDeviceId),
+            sessionId: meta.sessionId,
+            title: meta.title || '未命名对话',
+            summary: '',
+            workspace: meta.workspace || '默认工作区',
+            updatedAt: Number(meta.updatedAt) || Date.now(),
+            priority: 'P4',
+            sortOrder: -(Number(meta.updatedAt) || Date.now()),
+            todos: [],
+            pinned: true,
+            hidden: false,
+            status: meta.status || 'idle',
+            isLocal,
+          });
+        }
+        globalCachedCards = sortCardsForDisplay(nextList);
+        notifyRecentStateChanged();
+        try {
+          const res = await callApi('setPinned', { deviceId: isLocal ? 'local' : targetDeviceId, sessionId: meta.sessionId, pinned: nextPinned });
+          void syncGlobalCards().then(() => notifyRecentStateChanged());
+          return res;
+        } catch (error) {
+          void syncGlobalCards().then(() => notifyRecentStateChanged());
+          return { ok: false, error: error?.message || '固定状态保存失败' };
+        }
+      }
+
+      /** 同步根元素标记：当顶部「最近」分组已高亮当前对话时，仅从视觉层压制底部原生工作区树的重复选中底色。 */
+      function syncDocumentRecentSelectedAttr(active, doc = typeof document !== 'undefined' ? document : null) {
+        const root = doc?.documentElement;
+        if (!root) return;
+        if (active) root.setAttribute?.(RECENT_SELECTED_ATTR, 'true');
+        else root.removeAttribute?.(RECENT_SELECTED_ATTR);
+      }
+
+      /** 判断指定会话当前是否位于侧栏「最近」分组中（开关关闭或已被移出时返回 false）。 */
+      function findSessionInRecentGroup(sessionId, deviceId = '', cardsSource = globalCachedCards) {
+        if (!sessionId) return null;
+        const todoEnabled = typeof featuresStore === 'undefined'
+          || !featuresStore?.snapshot?.loaded
+          || featuresStore.snapshot.todo === true;
+        if (!todoEnabled) return null;
+        const { pinnedCards, dynamicCards } = partitionRecentCards(cardsSource);
+        const matchesDevice = (card) => {
+          if (!deviceId) return true;
+          const targetLocal = deviceId === 'local' || (globalLocalDeviceId && deviceId === globalLocalDeviceId);
+          return targetLocal ? isLocalCard(card, globalLocalDeviceId) : card.deviceId === deviceId;
+        };
+        const pinnedIdx = pinnedCards.findIndex((card) => card.sessionId === sessionId && matchesDevice(card));
+        if (pinnedIdx >= 0) return { card: pinnedCards[pinnedIdx], inDynamicOverflow: false, dynamicIndex: -1 };
+        const dynIdx = dynamicCards.findIndex((card) => card.sessionId === sessionId && matchesDevice(card));
+        if (dynIdx >= 0) return { card: dynamicCards[dynIdx], inDynamicOverflow: dynIdx >= RECENT_DYNAMIC_LIMIT, dynamicIndex: dynIdx };
+        return null;
+      }
+
+      function isSessionInRecentGroup(sessionId, deviceId = '', cardsSource = globalCachedCards) {
+        return Boolean(findSessionInRecentGroup(sessionId, deviceId, cardsSource));
+      }
+
+      /** 若目标会话位于「最近」分组中，则自动展开并平滑滚动到顶部对应条目，返回 true；否则返回 false。 */
+      function revealSessionInRecentGroup(sessionId, { deviceId = '', expand = true, doc = typeof document !== 'undefined' ? document : null } = {}) {
+        const matched = findSessionInRecentGroup(sessionId, deviceId);
+        if (!matched) return false;
+        if (expand && recentCollapsed) {
+          setRecentCollapsed(false);
+        }
+        const payload = {
+          sessionId: matched.card.sessionId,
+          deviceId: matched.card.deviceId || '',
+          expandOverflow: Boolean(expand && matched.inDynamicOverflow),
+          dynamicIndex: expand ? matched.dynamicIndex : -1,
+        };
+        for (const listener of [...recentRevealListeners]) {
+          try { listener(payload); } catch {}
+        }
+        const scrollToRecentRow = () => {
+          if (!doc?.querySelector) return false;
+          const recentRoot = doc.querySelector(`div.dsh-au-recent-root[${RECENT_ROOT_ATTR}="1"]`);
+          if (!recentRoot || recentRoot.hasAttribute?.('hidden')) return false;
+          const rows = Array.from(recentRoot.querySelectorAll?.('.dsh-au-recent-item') || []);
+          const targetRow = rows.find((el) => el.getAttribute?.('data-recent-session-id') === matched.card.sessionId) || null;
+          if (targetRow && typeof targetRow.scrollIntoView === 'function') {
+            try { targetRow.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch { try { targetRow.scrollIntoView(); } catch {} }
+            return true;
+          }
+          const scroller = recentRoot.closest?.('[class*="_treeBody"]') || recentRoot.parentElement;
+          if (scroller && typeof scroller.scrollTo === 'function') {
+            scroller.scrollTo({ top: 0, behavior: 'smooth' });
+            return true;
+          }
+          if (scroller) {
+            scroller.scrollTop = 0;
+            return true;
+          }
+          return false;
+        };
+        if (typeof window?.requestAnimationFrame === 'function') {
+          window.requestAnimationFrame(() => {
+            if (!scrollToRecentRow() && typeof window?.setTimeout === 'function') {
+              window.setTimeout(scrollToRecentRow, 80);
+            }
+          });
+        } else {
+          scrollToRecentRow();
+        }
         return true;
       }
 
-      function TodoDockInner({ openSession, useSelectedSession = () => '' }) {
-        const [panelOpen, setPanelOpen] = useTodoPanelOpen();
-        const panelAnchor = useTodoPanelAnchor();
+      /** 查找或创建位于原生工作区树正上方的独立挂载节点，绝不侵入 div[role="tree"] 或使用 data-row-key。 */
+      function ensureSidebarRecentMountNode(doc = typeof document !== 'undefined' ? document : null) {
+        if (!doc?.querySelector) return null;
+        const treeContainer = remoteWorkspacesClient?.helpers?.findNativeWorkspaceTreeContainer?.(doc)
+          || doc.querySelector('[class*="_treeBody"] div[role="tree"][class*="_list"]:not([class*="_searchTree"])')
+          || doc.querySelector('aside[data-slot="sidebar"] [data-slot="sidebar.workspaces"] div[role="tree"]:not([class*="_searchTree"])');
+        const parent = treeContainer?.parentElement;
+        if (!treeContainer || !parent) return null;
+        let mountNode = parent.querySelector(`:scope > div.dsh-au-recent-root[${RECENT_ROOT_ATTR}="1"]`)
+          || doc.querySelector(`div.dsh-au-recent-root[${RECENT_ROOT_ATTR}="1"]`);
+        if (!mountNode && typeof doc.createElement === 'function') {
+          mountNode = doc.createElement('div');
+          mountNode.className = 'dsh-au-recent-root';
+          mountNode.setAttribute(RECENT_ROOT_ATTR, '1');
+        }
+        if (mountNode && (mountNode.parentElement !== parent || mountNode.nextElementSibling !== treeContainer)) {
+          parent.insertBefore(mountNode, treeContainer);
+        }
+        const searchTree = parent.querySelector('[class*="_searchTree"]');
+        const searchActive = Boolean(searchTree && searchTree.offsetParent !== null);
+        if (mountNode) {
+          if (searchActive) mountNode.setAttribute('hidden', '');
+          else mountNode.removeAttribute('hidden');
+        }
+        return mountNode;
+      }
+
+      /** 侧栏「最近」分组内的紧凑双行对话条目，支持双击标题重命名、悬停快捷操作与右键菜单。 */
+      function SidebarRecentItem({
+        card, selected, isLocal, prioOpen, exporting, editing, editingDraft, renaming,
+        onTogglePrioOpen, onOpen, onContextMenu, onStartRename, onChangeRenameDraft, onCommitRename, onCancelRename,
+        onSetPriority, onTogglePinned, onExportContinue, onComplete,
+      }) {
+        const prio = normalizeRecentPriority(card.priority);
+        const status = card.status || 'idle';
+        const statusDot = resolveRecentNativeStatusDot(status);
+        const transport = isLocal ? '' : resolveDeviceConnectionTransport(card.deviceId);
+        const deviceLabel = isLocal ? '本机' : (card.deviceName || card.deviceId || '远端');
+        const deviceTitle = transport ? `${deviceLabel}（${transport}）` : deviceLabel;
+        const workspaceLabel = card.workspace || '默认工作区';
+        return h('div', {
+          className: 'dsh-au-recent-item',
+          role: 'button',
+          tabIndex: editing ? -1 : 0,
+          'data-recent-session-id': card.sessionId || '',
+          'data-recent-device-id': card.deviceId || '',
+          'data-selected': String(selected),
+          'data-status': status,
+          'data-pinned': String(card.pinned === true),
+          'data-prio-open': String(prioOpen),
+          'data-editing': String(Boolean(editing)),
+          'aria-current': selected ? 'page' : undefined,
+          title: editing ? undefined : `${card.title || '未命名对话'}\n${workspaceLabel} · ${deviceTitle}`,
+          onClick: () => { if (!editing) onOpen(card); },
+          onContextMenu: (ev) => {
+            if (editing) return;
+            ev.preventDefault();
+            ev.stopPropagation();
+            onContextMenu?.(card, isLocal, ev);
+          },
+          onKeyDown: (ev) => {
+            if (editing) return;
+            if (ev.key === 'Enter' || ev.key === ' ') {
+              ev.preventDefault();
+              onOpen(card);
+            }
+          },
+        }, [
+          h('div', { key: 'top', className: 'dsh-au-recent-top' }, [
+            // 复用 DSH 原生 StateDot（加载转圈 / 未读绿灯 / 待处理黄灯 / 报错红灯），未导出时自动走同色兜底圆点
+            statusDot ? h('span', {
+              key: 'dot',
+              className: 'dsh-au-recent-status',
+              'data-status-state': statusDot.state,
+              title: statusDot.label,
+              'aria-label': statusDot.label,
+            }, NativeStateDot
+              ? h(NativeStateDot, { state: statusDot.state })
+              : h('span', { className: 'dsh-au-recent-dot-fallback', 'data-state': statusDot.state, 'aria-hidden': true })) : null,
+            prio ? h('button', {
+              key: 'prio', type: 'button', className: 'dsh-au-recent-prio', 'data-priority': prio,
+              title: `当前优先级 ${prio}，点击调整`,
+              onClick: (ev) => { ev.stopPropagation(); onTogglePrioOpen(); },
+            }, prio) : null,
+            card.pinned === true ? h('span', { key: 'pin-mark', className: 'dsh-au-recent-pin-mark', title: '已固定到最近' }, h(RecentPinIcon, { size: 10 })) : null,
+            editing
+              ? h('input', {
+                  key: 'rename-input',
+                  type: 'text',
+                  className: 'dsh-au-recent-rename-input',
+                  value: editingDraft ?? '',
+                  disabled: Boolean(renaming),
+                  'aria-label': '重命名对话',
+                  ref: (node) => {
+                    if (node && node.dataset?.dshAuFocused !== '1') {
+                      if (node.dataset) node.dataset.dshAuFocused = '1';
+                      node.focus?.();
+                      node.select?.();
+                    }
+                  },
+                  onClick: (ev) => ev.stopPropagation(),
+                  onDoubleClick: (ev) => ev.stopPropagation(),
+                  onPointerDown: (ev) => ev.stopPropagation(),
+                  onChange: (ev) => onChangeRenameDraft?.(ev.target.value),
+                  onBlur: () => { if (!renaming) onCommitRename?.(card, isLocal); },
+                  onKeyDown: (ev) => {
+                    ev.stopPropagation();
+                    if (ev.nativeEvent?.isComposing || ev.isComposing || ev.keyCode === 229) return;
+                    if (ev.key === 'Enter') {
+                      ev.preventDefault();
+                      onCommitRename?.(card, isLocal);
+                    } else if (ev.key === 'Escape') {
+                      ev.preventDefault();
+                      onCancelRename?.();
+                    }
+                  },
+                })
+              : h('span', {
+                  key: 'title',
+                  className: 'dsh-au-recent-title',
+                  title: `${card.title || '未命名对话'}（双击重命名）`,
+                  onDoubleClick: (ev) => {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    onStartRename?.(card);
+                  },
+                }, card.title || '未命名对话'),
+            !editing ? h('span', { key: 'time', className: 'dsh-au-recent-time' }, formatCompactRecentTime(card.updatedAt)) : null,
+          ]),
+          h('div', { key: 'sub', className: 'dsh-au-recent-sub' }, [
+            h('span', { key: 'ws', className: 'dsh-au-recent-workspace', title: workspaceLabel }, workspaceLabel),
+            h('span', { key: 'sep', className: 'dsh-au-recent-sep', 'aria-hidden': true }, '·'),
+            h('span', { key: 'dev', className: 'dsh-au-recent-device', 'data-remote': String(!isLocal), title: deviceTitle },
+              !isLocal
+                ? [h(RemoteMonitorIcon, { key: 'ico' }), h('span', { key: 'txt' }, deviceLabel)]
+                : deviceLabel),
+            h('span', { key: 'actions', className: 'dsh-au-recent-actions', onClick: (ev) => ev.stopPropagation() }, [
+              h('button', {
+                key: 'act-prio', type: 'button', className: 'dsh-au-recent-action-btn',
+                'data-active': String(Boolean(prio) || prioOpen),
+                title: '设置优先级（P0/P1/P2）', 'aria-label': '设置优先级',
+                onClick: (ev) => { ev.stopPropagation(); onTogglePrioOpen(); },
+              }, h(RecentFlagIcon)),
+              h('button', {
+                key: 'act-pin', type: 'button', className: 'dsh-au-recent-action-btn',
+                'data-active': String(card.pinned === true),
+                title: card.pinned ? '取消固定' : '固定到最近', 'aria-label': card.pinned ? '取消固定' : '固定到最近',
+                onClick: (ev) => onTogglePinned(card, ev),
+              }, h(RecentPinIcon, { size: 11 })),
+              h('button', {
+                key: 'act-export', type: 'button', className: 'dsh-au-recent-action-btn is-export',
+                disabled: exporting,
+                title: exporting ? '正在导出日志并创建新对话…' : '导出日志并新开对话续接',
+                'aria-label': '导出日志并新开对话续接',
+                onClick: (ev) => onExportContinue(card, isLocal, ev),
+              }, h(RecentExportIcon)),
+              h('button', {
+                key: 'act-done', type: 'button', className: 'dsh-au-recent-action-btn is-remove',
+                title: '从最近移出（下次发新消息自动恢复）', 'aria-label': '从最近移出',
+                onClick: (ev) => onComplete(card, ev),
+              }, h(RecentCheckIcon)),
+            ]),
+          ]),
+          prioOpen ? h('div', { key: 'prio-pop', className: 'dsh-au-recent-prio-popover', onClick: (ev) => ev.stopPropagation() },
+            [
+              { val: 'P0', label: 'P0' },
+              { val: 'P1', label: 'P1' },
+              { val: 'P2', label: 'P2' },
+              { val: '', label: '清除' },
+            ].map((opt) => h('button', {
+              key: opt.val || 'none', type: 'button', className: 'dsh-au-recent-prio-opt',
+              'data-priority': opt.val, 'data-active': String(prio === opt.val),
+              onClick: (ev) => { ev.stopPropagation(); onSetPriority(card, opt.val || 'P4'); },
+            }, opt.label))
+          ) : null,
+        ]);
+      }
+
+      /** 侧边工作区顶部常驻「最近」置顶分组：双层排序、悬停快捷操作、原地切换不滚跳。 */
+      function SidebarRecentSection({ openSession, useSelectedSession = () => '' }) {
+        const [collapsed, setCollapsed] = useRecentCollapsed();
+        const [dynamicVisibleLimit, setDynamicVisibleLimit] = useState(RECENT_DYNAMIC_LIMIT);
+        const [focusFlash, setFocusFlash] = useState(false);
+        const [openPrioKey, setOpenPrioKey] = useState('');
+        const [exportingKey, setExportingKey] = useState('');
+        const [editingKey, setEditingKey] = useState('');
+        const [editingDraft, setEditingDraft] = useState('');
+        const [renamingKey, setRenamingKey] = useState('');
+        const [contextMenu, setContextMenu] = useState(null);
+        const renameSettledRef = useRef(false);
         const selectedSessionId = useSelectedSession((sessionId) => sessionId) || '';
         const [remoteSelection, setRemoteSelection] = useState(readTodoRemoteSelection);
+        const [cards, setCards] = useState(() => globalCachedCards);
+        const [localDeviceId, setLocalDeviceId] = useState(() => globalLocalDeviceId);
+        const [notice, setNotice] = useState('');
+        const [loading, setLoading] = useState(() => !globalCardsFetchedOnce);
+        const toggleBtnRef = useRef(null);
+        const sectionRef = useRef(null);
+        const refreshInFlightRef = useRef(false);
+        const previousNativeSelectionId = useRef(null);
+        const pendingNativeSelectionId = useRef('');
+        const lastSelfDigestRef = useRef('');
+        const cardKey = (card) => `${card.deviceId}:${card.sessionId}`;
+
         useEffect(() => {
-          const store = remoteWorkspacesClient.helpers.store;
+          const store = remoteWorkspacesClient?.helpers?.store;
+          if (!store?.listeners) return undefined;
           const syncSelection = () => {
             const next = readTodoRemoteSelection();
-            setRemoteSelection((current) => current.deviceId === next.deviceId && current.sessionId === next.sessionId ? current : next);
+            setRemoteSelection((cur) => (cur.deviceId === next.deviceId && cur.sessionId === next.sessionId ? cur : next));
           };
           store.listeners.add(syncSelection);
           syncSelection();
           return () => store.listeners.delete(syncSelection);
         }, []);
-        const [cards, setCards] = useState([]);
-        const [localDeviceId, setLocalDeviceId] = useState('');
-        const [notice, setNotice] = useState('');
-        // 首次拉取完成前为 true；列表为空时据此显示 loading 而不是“没有数据”。
-        const [loading, setLoading] = useState(true);
-        const [drafts, setDrafts] = useState({});
-        const [expandedCards, setExpandedCards] = useState(() => new Set());
-        const [dragging, setDragging] = useState('');
-        const [dropTarget, setDropTarget] = useState('');
-        const f11Cursor = useRef(-1);
-        // 首次挂载只记录宿主已有选中项；之后的原生切换才等同于用户已查看该会话。
-        const previousNativeSelectionId = useRef(null);
-        const pendingNativeSelectionId = useRef('');
-        const refreshInFlightRef = useRef(false);
-        const hasPreloadedRef = useRef(false);
-        const lastSelfDigestRef = useRef('');
-        const inputRefs = useRef(new Map());
-        const listRef = useRef(null);
-        const cardRefs = useRef(new Map());
-        const lastRevealedCardKey = useRef('');
-        const cardKey = (card) => `${card.deviceId}:${card.sessionId}`;
-        // 兼容 card.deviceId 可能是设备 ID 或路由 ID 的差异：当 sessionId 匹配且属于当前活动远端设备（非本机）时判定为选中
-        const rwStore = remoteWorkspacesClient.helpers.store;
-        const selectedCard = cards.find((card) => remoteSelection.deviceId
-          ? card.sessionId === remoteSelection.sessionId && (card.deviceId === remoteSelection.deviceId || card.deviceId === rwStore?.activeDeviceId || !isLocalCard(card, localDeviceId))
-          : isLocalCard(card, localDeviceId) && card.sessionId === selectedSessionId);
-        const selectedCardKey = selectedCard ? cardKey(selectedCard) : '';
+
         useEffect(() => {
-          if (!panelOpen || !selectedCardKey) { lastRevealedCardKey.current = ''; return; }
-          // 同一选中项的轮询重绘不反复拉回滚动位置；晚到的卡片和重新打开面板仍会定位。
-          if (lastRevealedCardKey.current === selectedCardKey) return;
-          if (revealTodoCard(listRef.current, cardRefs.current.get(selectedCardKey))) lastRevealedCardKey.current = selectedCardKey;
-        }, [cards, panelOpen, selectedCardKey]);
-        const collapseCard = (card) => setExpandedCards((current) => {
-          const key = cardKey(card);
-          if (!current.has(key)) return current;
-          const next = new Set(current);
-          next.delete(key);
-          return next;
-        });
+          const onRecentState = (nextCards) => {
+            if (Array.isArray(nextCards)) setCards(nextCards);
+            if (globalLocalDeviceId) setLocalDeviceId(globalLocalDeviceId);
+            if (globalCardsFetchedOnce) setLoading(false);
+          };
+          recentStateListeners.add(onRecentState);
+          return () => recentStateListeners.delete(onRecentState);
+        }, []);
+
+        // 响应 Shift+\ 快捷键：滚到侧栏顶部、聚焦分组头并闪烁一次视觉高亮
+        useEffect(() => {
+          let flashTimer = null;
+          const onFocusTrigger = () => {
+            window.requestAnimationFrame(() => {
+              const sec = sectionRef.current;
+              const scroller = sec?.closest?.('[class*="_treeBody"]') || sec?.parentElement?.parentElement;
+              if (scroller && typeof scroller.scrollTo === 'function') {
+                scroller.scrollTo({ top: 0, behavior: 'smooth' });
+              } else if (scroller) {
+                scroller.scrollTop = 0;
+              }
+              toggleBtnRef.current?.focus?.({ preventScroll: false });
+              setFocusFlash(true);
+              if (flashTimer) window.clearTimeout(flashTimer);
+              flashTimer = window.setTimeout(() => setFocusFlash(false), 900);
+            });
+          };
+          recentFocusListeners.add(onFocusTrigger);
+          return () => {
+            recentFocusListeners.delete(onFocusTrigger);
+            if (flashTimer) window.clearTimeout(flashTimer);
+          };
+        }, []);
 
         const refresh = useCallback(async () => {
           if (refreshInFlightRef.current) return;
@@ -18678,13 +19620,10 @@ window.__ModuleLoader__.load({
               callApi('getState'),
               !auSnap
                 ? fetch('/dsh-au/api', {
-                    method: 'POST',
-                    headers: { 'content-type': 'application/json' },
-                    body: JSON.stringify({ action: 'getState' }),
+                    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'getState' }),
                   }).then((r) => r.json()).catch(() => null)
                 : Promise.resolve(null),
             ]);
-            // 请求发出后若有完成操作，整份旧响应作废，下一轮再取完成后的权威状态。
             if (completionRevision !== todoCompletionRevision) return;
             if (fetchedSnap?.ok && typeof window !== 'undefined') {
               window.__dshAuLastStateSnap = fetchedSnap;
@@ -18692,47 +19631,48 @@ window.__ModuleLoader__.load({
             }
             if (Array.isArray(data.cards)) {
               const effectiveLocalId = (typeof data.localDeviceId === 'string' && data.localDeviceId) || localDeviceId;
-              if (typeof data.localDeviceId === 'string' && data.localDeviceId) {
-                setLocalDeviceId(data.localDeviceId);
+              if (effectiveLocalId) {
+                globalLocalDeviceId = effectiveLocalId;
+                setLocalDeviceId(effectiveLocalId);
               }
-              setCards(sortCardsForDisplay(reconcileCardsWithAuSnap(applyTodoCompletionState(data), auSnap, effectiveLocalId)));
-              hasPreloadedRef.current = true;
-              // 刷新成功只清除加载错误，不能把刚显示的操作失败原因立即擦掉。
-              setNotice((current) => current.startsWith('Todo 列表加载失败：') ? '' : current);
+              const nextCards = sortCardsForDisplay(reconcileCardsWithAuSnap(applyTodoCompletionState(data), auSnap, effectiveLocalId));
+              globalCachedCards = nextCards;
+              globalCardsFetchedOnce = true;
+              setCards(nextCards);
+              notifyRecentStateChanged();
+              setNotice((cur) => (cur.startsWith('最近对话加载失败：') ? '' : cur));
             }
           } catch (error) {
-            console.warn('[dsh-au-todo] getState failed:', error);
-            setNotice(`Todo 列表加载失败：${error?.message || '未知错误'}`);
+            console.warn('[dsh-au-recent] getState failed:', error);
+            setNotice(`最近对话加载失败：${error?.message || '未知错误'}`);
           } finally {
             setLoading(false);
             refreshInFlightRef.current = false;
           }
         }, [localDeviceId]);
+
+        // 展开时首次拉取 + 低频 6s 兜底轮询；折叠时停止定时扫盘，仅保留纯内存状态对账
         useEffect(() => {
           let timer = null;
-          if (panelOpen) {
-            // 面板展开时：首次展开且无预热缓存显示 Loading，立即拉取权威待办列表并启动 1 秒高频轮询
-            if (!hasPreloadedRef.current && cards.length === 0) {
-              setLoading(true);
-            }
+          if (!collapsed) {
             void refresh();
             timer = setInterval(() => {
-              void refresh();
-            }, 1000);
+              if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
+                void refresh();
+              }
+            }, RECENT_POLL_INTERVAL_MS);
           }
           const onSelfStateChange = (event) => {
             const detail = event?.detail || {};
             const auSnap = detail._auSnap || (typeof window !== 'undefined' ? window.__dshAuLastStateSnap : null);
-            if (!panelOpen) {
-              // 面板收起时：仅纯内存对账更新卡片灯色，不触发网络拉取或后台磁盘扫描
+            if (collapsed) {
               if (auSnap) {
-                setCards((current) => (current.length ? sortCardsForDisplay(reconcileCardsWithAuSnap(current, auSnap, localDeviceId)) : current));
+                setCards((cur) => (cur.length ? sortCardsForDisplay(reconcileCardsWithAuSnap(cur, auSnap, localDeviceId)) : cur));
               }
               return;
             }
-            const sessionsList = detail.sessions;
-            const selfPart = Array.isArray(sessionsList)
-              ? sessionsList.map((s) => `${s?.id}:${s?.statusV2 || s?.status}`).join('|')
+            const selfPart = Array.isArray(detail.sessions)
+              ? detail.sessions.map((s) => `${s?.id}:${s?.statusV2 || s?.status}`).join('|')
               : String(detail.statusV2 || '');
             const remotePart = Array.isArray(auSnap?.remotes)
               ? auSnap.remotes.map((r) => `${r?.id}:${r?.statusV2 || r?.status}:${JSON.stringify(r?.sessionStatesV2 || {})}`).join('|')
@@ -18741,7 +19681,7 @@ window.__ModuleLoader__.load({
             if (digest && digest !== lastSelfDigestRef.current) {
               lastSelfDigestRef.current = digest;
               if (auSnap) {
-                setCards((current) => sortCardsForDisplay(reconcileCardsWithAuSnap(current, auSnap, localDeviceId)));
+                setCards((cur) => sortCardsForDisplay(reconcileCardsWithAuSnap(cur, auSnap, localDeviceId)));
               }
               void refresh();
             }
@@ -18750,10 +19690,7 @@ window.__ModuleLoader__.load({
             if (event.data?.source === 'dsh-au' && event.data?.type === 'frame-ready') {
               const now = Date.now();
               for (const [devId, pending] of pendingRemoteSelections.entries()) {
-                if (now > pending.expiresAt) {
-                  pendingRemoteSelections.delete(devId);
-                  continue;
-                }
+                if (now > pending.expiresAt) { pendingRemoteSelections.delete(devId); continue; }
                 const targetFrame = document.querySelector(`iframe[name="${CONTROLLED_FRAME_PREFIX}${devId}"]`);
                 if (targetFrame?.contentWindow === event.source) {
                   try { event.source.postMessage(pending.message, '*'); } catch {}
@@ -18774,22 +19711,32 @@ window.__ModuleLoader__.load({
             }
             if (updatedMeta) {
               const auSnap = typeof window !== 'undefined' ? window.__dshAuLastStateSnap : null;
-              setCards((current) => sortCardsForDisplay(reconcileCardsWithAuSnap(current, auSnap, localDeviceId)));
+              setCards((cur) => sortCardsForDisplay(reconcileCardsWithAuSnap(cur, auSnap, localDeviceId)));
+            }
+          };
+          const onTodoCardNavigated = (event) => {
+            const navCard = event?.detail?.card;
+            if (!navCard?.sessionId) return;
+            if (navCard.status === 'done' || navCard.status === 'error') {
+              setCards((cur) => sortCardsForDisplay(cur.map((item) =>
+                item.deviceId === navCard.deviceId && item.sessionId === navCard.sessionId ? { ...item, status: 'idle' } : item)));
             }
           };
           window.addEventListener('dsh-au:self-state', onSelfStateChange);
           window.addEventListener('message', onRemoteMetaMessage);
+          window.addEventListener('dsh-au:todo-card-navigated', onTodoCardNavigated);
           return () => {
             if (timer) clearInterval(timer);
             window.removeEventListener('dsh-au:self-state', onSelfStateChange);
             window.removeEventListener('message', onRemoteMetaMessage);
+            window.removeEventListener('dsh-au:todo-card-navigated', onTodoCardNavigated);
           };
-        }, [localDeviceId, panelOpen, refresh]);
+        }, [collapsed, localDeviceId, refresh]);
 
+        // 原生侧栏切换本机会话时同步确认消除未读灯色
         useEffect(() => {
           const previous = previousNativeSelectionId.current;
           previousNativeSelectionId.current = selectedSessionId;
-          // 初始快照不是一次用户查看；数据稍后到达时保留本次切换，避免漏确认。
           if (previous === null) return;
           if (previous !== selectedSessionId) pendingNativeSelectionId.current = selectedSessionId;
           const sessionId = pendingNativeSelectionId.current;
@@ -18798,207 +19745,133 @@ window.__ModuleLoader__.load({
           if (!card) return;
           pendingNativeSelectionId.current = '';
           if (card.hidden === true || completedTodoSessions.has(todoCompletionKey(card))) {
-            setCards((current) => sortCardsForDisplay(current.filter((item) => item.sessionId !== sessionId)));
+            setCards((cur) => sortCardsForDisplay(cur.filter((item) => item.sessionId !== sessionId)));
             if (card.status === 'done' || card.status === 'error') {
               void callApi('confirmSession', { deviceId: card.deviceId, sessionId }).catch(() => {});
             }
             return;
           }
           if (card.status !== 'done' && card.status !== 'error') return;
-          setCards((current) => sortCardsForDisplay(current.map((item) =>
-            isLocalCard(item, localDeviceId) && item.sessionId === sessionId
-              ? { ...item, status: 'idle' }
-              : item)));
-          // 原生 DSH 侧栏切换同样视作已查看，复用 Todo 卡片跳转的确认协议。
-          void callApi('confirmSession', { deviceId: card.deviceId, sessionId }).then(() => {
-            void refresh();
-          }).catch(() => {});
+          setCards((cur) => sortCardsForDisplay(cur.map((item) =>
+            isLocalCard(item, localDeviceId) && item.sessionId === sessionId ? { ...item, status: 'idle' } : item)));
+          void callApi('confirmSession', { deviceId: card.deviceId, sessionId }).then(() => { void refresh(); }).catch(() => {});
         }, [cards, localDeviceId, refresh, selectedSessionId]);
 
-        const dispatchDeviceAndSession = useCallback((card) => {
-          const markVisited = (devId) => {
-            if (typeof window === 'undefined') return;
-            const set = window[INITIAL_FOCUS_VISITS_KEY] instanceof Set
-              ? window[INITIAL_FOCUS_VISITS_KEY]
-              : (window[INITIAL_FOCUS_VISITS_KEY] = new Set());
-            set.add(devId);
-          };
-          const isLocal = isLocalCard(card, localDeviceId);
-          // 同步侧边栏与远端 store 状态
-          syncSidebarSelectionFromTodo(card, isLocal);
-          if (!isLocal) {
-            markVisited(card.deviceId);
-            window.dispatchEvent(new CustomEvent(DEVICE_SELECT_EVENT, { detail: { deviceId: card.deviceId } }));
-            if (typeof remoteWorkspacesClient?.helpers?.syncExternalRemoteSelection === 'function') {
-              setNotice('');
-              return;
-            }
-            // 仅在侧边栏远端控制器不可用时降级使用局部 postMessage 重试。
-            const message = { source: 'dsh-au-todo', type: SELECT_SESSION_MESSAGE, sessionId: card.sessionId, deviceId: card.deviceId };
-            pendingRemoteSelections.set(card.deviceId, { message, expiresAt: Date.now() + 15000 });
-            const getTargetFrames = () => {
-              if (typeof document?.querySelectorAll !== 'function') return [];
-              const exact = document.querySelectorAll(`iframe[name="${CONTROLLED_FRAME_PREFIX}${card.deviceId}"]`);
-              if (exact.length) return exact;
-              return document.querySelectorAll('iframe[name^="dsh-au-controlled:"], .dsh-au-stage iframe');
-            };
-            const notifyFrame = () => {
-              for (const frame of getTargetFrames()) {
-                frame.contentWindow?.postMessage(message, '*');
-              }
-            };
-            notifyFrame();
-            window.setTimeout?.(() => {
-              notifyFrame();
-              for (const frame of getTargetFrames()) {
-                frame.addEventListener?.('load', () => {
-                  frame.contentWindow?.postMessage(message, '*');
-                  window.setTimeout?.(() => frame.contentWindow?.postMessage(message, '*'), 250);
-                  window.setTimeout?.(() => frame.contentWindow?.postMessage(message, '*'), 900);
-                  window.setTimeout?.(() => frame.contentWindow?.postMessage(message, '*'), 2200);
-                }, { once: true });
-              }
-            }, 80);
-            for (const delay of [350, 1100, 2200, 4000, 6500]) {
-              window.setTimeout?.(notifyFrame, delay);
-            }
-            setNotice('');
-            return;
-          }
-          markVisited('local');
-          // 若用户当前停留在远程设备标签页，先切回本机再调用原生 uiWorkspace.openSession。
-          window.dispatchEvent(new CustomEvent(DEVICE_SELECT_EVENT, { detail: { deviceId: 'local', reason: 'todo-open-local' } }));
-          const result = openNativeSession(card.sessionId, openSession);
-          setNotice(result.ok ? '' : (result.error || '切换会话失败'));
-        }, [localDeviceId, openSession]);
-
-        const openCard = useCallback(async (card, confirm = true) => {
-          collapseCard(card);
-          // 移动端面板近乎全屏，点击跳转时立即收起面板并同步发起导航，防止异步 confirm 阻塞手势或面板遮挡新会话。
-          if (isMobileOrTouchViewport()) {
-            setPanelOpen(false);
-          }
-          dispatchDeviceAndSession(card);
-          if (confirm && (card.status === 'done' || card.status === 'error')) {
-            if (!isLocalCard(card, localDeviceId)) {
-              locallyConfirmedRemoteSessions.set(`${card.deviceId}:${card.sessionId}`, Date.now());
-            }
-            setCards((current) => sortCardsForDisplay(current.map((item) =>
-              item.deviceId === card.deviceId && item.sessionId === card.sessionId
-                ? { ...item, status: 'idle' }
-                : item)));
-            try {
-              await callApi('confirmSession', { deviceId: card.deviceId, sessionId: card.sessionId });
-              if (!isLocalCard(card, localDeviceId) && card.deviceId) {
-                await fetch('/dsh-au/api', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ action: 'probeRemote', deviceId: card.deviceId }),
-                }).catch(() => {});
-              }
-              if (typeof window?.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
-                window.dispatchEvent(new CustomEvent('dsh-au:refresh-state'));
-              }
-            } catch {}
-          }
+        // 在「最近」区点击对话：原地切换本机或远端会话，禁止触发左侧栏向底部工作区滚跳
+        const openCard = useCallback(async (card) => {
+          setOpenPrioKey('');
+          await navigateToCardGlobal(card, { confirm: true, localDeviceId, openSession, scrollSidebar: false });
           void refresh();
-        }, [dispatchDeviceAndSession, localDeviceId, refresh, setPanelOpen]);
-
-        useEffect(() => {
-          // 统一交由 installGlobalWaitingSessionCycleService 处理快捷键与 TODO_CYCLE_EVENT，
-          // 避免受控 iframe 转发 TODO_CYCLE_EVENT 时触发双监听器连跳两次。
-          const onTodoCardNavigated = (event) => {
-            const navCard = event?.detail?.card;
-            if (!navCard?.sessionId) return;
-            collapseCard(navCard);
-            if (navCard.status === 'done' || navCard.status === 'error') {
-              setCards((current) => sortCardsForDisplay(current.map((item) =>
-                item.deviceId === navCard.deviceId && item.sessionId === navCard.sessionId
-                  ? { ...item, status: 'idle' }
-                  : item)));
-            }
-          };
-          window.addEventListener('dsh-au:todo-card-navigated', onTodoCardNavigated);
-          return () => {
-            window.removeEventListener('dsh-au:todo-card-navigated', onTodoCardNavigated);
-          };
-        }, []);
+        }, [localDeviceId, openSession, refresh]);
 
         const updatePriority = async (card, priority) => {
-          // 先本地重排，网络回写完成后再用权威状态对账，避免用户误以为优先级要等轮询才生效。
-          setCards((current) => sortCardsForDisplay(current.map((item) => item.sessionId === card.sessionId ? { ...item, priority } : item)));
-          const result = await callApi('setPriority', { deviceId: card.deviceId, sessionId: card.sessionId, priority });
-          if (!result?.ok) await refresh();
-        };
-        const addTodo = async (card) => {
-          const text = drafts[card.sessionId] || '';
-          if (!text.trim()) return;
-          const result = await callApi('appendTodo', { deviceId: card.deviceId, sessionId: card.sessionId, text });
-          if (result?.ok) {
-            completedTodoSessions.delete(todoCompletionKey(card));
+          setOpenPrioKey('');
+          const key = todoCompletionKey(card);
+          if (normalizeRecentPriority(priority)) {
+            completedTodoSessions.delete(key);
             todoCompletionRevision += 1;
-            setDrafts((old) => ({ ...old, [card.sessionId]: '' }));
-            window.requestAnimationFrame(() => {
-              const input = inputRefs.current.get(cardKey(card));
-              if (input instanceof HTMLTextAreaElement) input.style.height = '';
-            });
-            collapseCard(card);
           }
-          void refresh();
+          const nextList = sortCardsForDisplay(cards.map((item) =>
+            item.deviceId === card.deviceId && item.sessionId === card.sessionId ? { ...item, priority, hidden: false } : item));
+          globalCachedCards = nextList;
+          setCards(nextList);
+          notifyRecentStateChanged();
+          try {
+            const result = await callApi('setPriority', { deviceId: card.deviceId, sessionId: card.sessionId, priority });
+            if (!result?.ok) await refresh();
+          } catch (error) {
+            setNotice(error?.message || '优先级保存失败');
+            await refresh();
+          }
         };
+
         const togglePinned = async (card, event) => {
           event.stopPropagation();
           const pinned = card.pinned !== true;
-          // 暂存必须即时上浮；失败时由服务端权威状态恢复。
-          setCards((current) => sortCardsForDisplay(current.map((item) =>
-            item.deviceId === card.deviceId && item.sessionId === card.sessionId ? { ...item, pinned } : item)));
+          const key = todoCompletionKey(card);
+          if (pinned) {
+            completedTodoSessions.delete(key);
+            todoCompletionRevision += 1;
+          }
+          const nextList = sortCardsForDisplay(cards.map((item) =>
+            item.deviceId === card.deviceId && item.sessionId === card.sessionId ? { ...item, pinned, hidden: false } : item));
+          globalCachedCards = nextList;
+          setCards(nextList);
+          notifyRecentStateChanged();
           try {
             await callApi('setPinned', { deviceId: card.deviceId, sessionId: card.sessionId, pinned });
             setNotice('');
           } catch (error) {
-            setNotice(error?.message || '暂存状态保存失败');
+            setNotice(error?.message || '固定状态保存失败');
             await refresh();
           }
         };
-        const continueTodo = async (card, event) => {
-          event.stopPropagation();
-          const result = await callApi('sendNextTodo', { deviceId: card.deviceId, sessionId: card.sessionId });
-          if (result?.ok) {
-            collapseCard(card);
-            dispatchDeviceAndSession(card);
-          }
-          void refresh();
-        };
-        const interruptCard = async (card, event) => {
-          event.stopPropagation();
-          const result = await callApi('interruptSession', { deviceId: card.deviceId, sessionId: card.sessionId });
-          if (result?.ok) {
-            if (typeof window?.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
-              window.dispatchEvent(new CustomEvent('dsh-au:refresh-state'));
+
+        const exportAndContinueCard = async (card, isLocal, event) => {
+          event?.stopPropagation?.();
+          if (!card?.sessionId) return;
+          const key = cardKey(card);
+          if (exportingKey === key) return;
+          const cardLocal = typeof isLocal === 'boolean' ? isLocal : isLocalCard(card, localDeviceId);
+          setExportingKey(key);
+          setOpenPrioKey('');
+          setNotice('');
+          showTodoCycleNotice('正在导出日志并准备新对话…');
+          try {
+            const result = await callApi('exportAndContinueSession', {
+              deviceId: cardLocal ? 'local' : card.deviceId,
+              sessionId: card.sessionId,
+              workspaceId: card.workspaceId || '',
+              cwd: card.cwd || '',
+            });
+            const { exportPath, newSessionId, draftText, modelWarning } = result || {};
+            await copyExportPathToClipboard(exportPath || '');
+            if (!newSessionId) throw new Error(result?.error || '未返回新对话 ID');
+            const finalDraft = draftText || `请先读取以下历史会话日志压缩包，基于其中的完整上下文继续后续工作：\n${exportPath || ''}\n先告诉我目标，和预期执行的步骤，以及下一步是什么`;
+            if (cardLocal) {
+              writeConversationDraftToLocalStorage(newSessionId, finalDraft);
+              window.dispatchEvent?.(new CustomEvent(DEVICE_SELECT_EVENT, { detail: { deviceId: 'local', reason: 'recent-export-continue' } }));
+              const hostCtx = recentHostCtx || remoteWorkspacesClient?.helpers?.store?.hostCtx || null;
+              const sessionsSvc = hostCtx?.get?.('sessions') || hostCtx?.sessions || null;
+              if (typeof sessionsSvc?.refresh === 'function') {
+                try { await sessionsSvc.refresh(); } catch {}
+              }
+              openNativeSession(newSessionId, openSession);
+              window.dispatchEvent?.(new CustomEvent('dsh-au:refresh-state'));
+              void refresh();
+            } else {
+              remoteWorkspacesClient?.helpers?.syncExternalRemoteSelection?.(
+                { deviceId: card.deviceId, sessionId: newSessionId },
+                document,
+                { skipScroll: true, draftText: finalDraft },
+              );
+              window.dispatchEvent?.(new CustomEvent(DEVICE_SELECT_EVENT, { detail: { deviceId: card.deviceId } }));
             }
-            setNotice('');
-          } else {
-            setNotice(result?.error || '停止会话失败');
+            showTodoCycleNotice(modelWarning ? `已导出并复制路径，新对话已填入提示词（${modelWarning}）` : '已导出日志并复制路径，新对话已就绪');
+          } catch (error) {
+            setNotice(error?.message || '导出日志失败');
+            showTodoCycleNotice(`导出日志失败：${error?.message || '未知错误'}`);
+          } finally {
+            setExportingKey((cur) => (cur === key ? '' : cur));
           }
-          await refresh();
         };
+
         const completeCard = async (card, event) => {
           event.stopPropagation();
+          setOpenPrioKey('');
           const key = todoCompletionKey(card);
           const baselineAt = Math.max(Number(card.lastUserMessageAt) || 0, Number(card.updatedAt) || 0);
           const completed = {
-            deviceId: card.deviceId,
-            stateSeq: card.stateSeq,
-            updatedAt: card.updatedAt,
+            deviceId: card.deviceId, stateSeq: card.stateSeq, updatedAt: card.updatedAt,
             lastUserMessageAt: Number(card.lastUserMessageAt) || 0,
-            hiddenAt: baselineAt > 0 ? baselineAt : Date.now(),
-            pending: true,
+            hiddenAt: baselineAt > 0 ? baselineAt : Date.now(), pending: true,
           };
           completedTodoSessions.set(key, completed);
           todoCompletionRevision += 1;
-          // 乐观隐藏同步到全局快捷键；失败立即恢复，不依赖下一秒的轮询。
-          setCards((current) => current.filter((item) => todoCompletionKey(item) !== key));
+          const filtered = cards.filter((item) => todoCompletionKey(item) !== key);
+          setCards(filtered);
           globalCachedCards = globalCachedCards.filter((item) => todoCompletionKey(item) !== key);
+          notifyRecentStateChanged();
           setNotice('');
           try {
             const result = await callApi('hideSession', {
@@ -19007,148 +19880,371 @@ window.__ModuleLoader__.load({
               ...(Number.isFinite(card.lastUserMessageAt) ? { lastUserMessageAt: card.lastUserMessageAt } : {}),
               ...(Number.isFinite(card.updatedAt) ? { updatedAt: card.updatedAt } : {}),
             });
-            if (!result?.ok) throw new Error(result?.error || '完成状态保存失败');
+            if (!result?.ok) throw new Error(result?.error || '移出状态保存失败');
             completed.pending = false;
-            // 迟到的完成可能遇到新一轮活动；不能把新 busy/waiting 的序号当作已经完成。
-            if (result.confirmed === true && result.state?.status === 'idle'
-              && Number.isSafeInteger(result.state.endSeq) && result.state.endSeq >= 0) {
+            if (result.confirmed === true && result.state?.status === 'idle' && Number.isSafeInteger(result.state.endSeq) && result.state.endSeq >= 0) {
               completed.stateSeq = Math.max(Number.isSafeInteger(completed.stateSeq) ? completed.stateSeq : -1, result.state.endSeq);
             }
             todoCompletionRevision += 1;
-            if (typeof window?.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
-              window.dispatchEvent(new CustomEvent('dsh-au:refresh-state'));
-            }
+            window.dispatchEvent?.(new CustomEvent('dsh-au:refresh-state'));
           } catch (error) {
             if (completedTodoSessions.get(key) !== completed) return;
             completedTodoSessions.delete(key);
             todoCompletionRevision += 1;
-            const restore = (current) => sortCardsForDisplay(current.some((item) => todoCompletionKey(item) === key) ? current : [...current, card]);
+            const restore = (cur) => sortCardsForDisplay(cur.some((item) => todoCompletionKey(item) === key) ? cur : [...cur, card]);
             setCards(restore);
             globalCachedCards = restore(globalCachedCards);
-            setNotice(error?.message || '完成状态保存失败，卡片仍在列表中');
+            notifyRecentStateChanged();
+            setNotice(error?.message || '移出失败，会话仍在列表中');
             await refresh();
           }
         };
-        const dropCard = async (target, event) => {
-          event.preventDefault();
-          const moving = cards.find((card) => card.sessionId === dragging);
-          if (!moving || moving.sessionId === target.sessionId) return;
-          const samePriority = cards.filter((card) => card.sessionId !== moving.sessionId && card.priority === target.priority);
-          const targetIndex = samePriority.findIndex((card) => card.sessionId === target.sessionId);
-          const targetRect = event.currentTarget.getBoundingClientRect();
-          const insertAfter = event.clientY > targetRect.top + targetRect.height / 2;
-          const before = samePriority[insertAfter ? targetIndex : targetIndex - 1];
-          const after = samePriority[insertAfter ? targetIndex + 1 : targetIndex];
-          const sortOrder = before && after ? (Number(before.sortOrder) + Number(after.sortOrder)) / 2
-            : before ? Number(before.sortOrder) + 1 : after ? Number(after.sortOrder) - 1 : -Date.now();
-          await callApi('setSortOrder', { deviceId: moving.deviceId, sessionId: moving.sessionId, priority: target.priority, sortOrder });
-          setDragging(''); setDropTarget(''); void refresh();
+
+        const rwStore = remoteWorkspacesClient?.helpers?.store;
+        const { pinnedCards, dynamicCards } = partitionRecentCards(cards);
+        const recentVisiblePool = [...pinnedCards, ...dynamicCards];
+        const selectedCard = recentVisiblePool.find((card) => (remoteSelection.deviceId
+          ? card.sessionId === remoteSelection.sessionId && (card.deviceId === remoteSelection.deviceId || card.deviceId === rwStore?.activeDeviceId || !isLocalCard(card, localDeviceId))
+          : isLocalCard(card, localDeviceId) && card.sessionId === selectedSessionId));
+        const selectedCardKey = selectedCard ? cardKey(selectedCard) : '';
+        const prevSelectedKeyRef = useRef(null);
+
+        // 响应外部滚动聚焦指令（如底部点击、快捷键切换）：目标在折叠区时按 5 条步长展开到刚好覆盖该条
+        useEffect(() => {
+          const onReveal = (payload) => {
+            if (Number.isInteger(payload?.dynamicIndex) && payload.dynamicIndex >= 0) {
+              setDynamicVisibleLimit((cur) => getRevealRecentDynamicLimit(cur, payload.dynamicIndex));
+            } else if (payload?.expandOverflow) {
+              setDynamicVisibleLimit((cur) => getNextRecentDynamicLimit(cur, cur + RECENT_DYNAMIC_STEP));
+            }
+          };
+          recentRevealListeners.add(onReveal);
+          return () => recentRevealListeners.delete(onReveal);
+        }, []);
+
+        // 顶部「最近」处于展开态且命中当前对话时，压制底部工作区树的重复选中底色；未命中/折叠/卸载时自动还原
+        useEffect(() => {
+          const active = !collapsed && Boolean(selectedCardKey);
+          syncDocumentRecentSelectedAttr(active);
+          return () => syncDocumentRecentSelectedAttr(false);
+        }, [collapsed, selectedCardKey]);
+
+        // 选中对话发生切换且命中「最近」分组时，自动展开并平滑滚动到顶部对应条目
+        useEffect(() => {
+          const prevKey = prevSelectedKeyRef.current;
+          prevSelectedKeyRef.current = selectedCardKey;
+          if (prevKey === null || !selectedCardKey || prevKey === selectedCardKey || !selectedCard) return;
+          revealSessionInRecentGroup(selectedCard.sessionId, { deviceId: selectedCard.deviceId, expand: true });
+        }, [selectedCardKey]);
+
+        const totalCount = pinnedCards.length + dynamicCards.length;
+        const effectiveDynamicLimit = Math.max(RECENT_DYNAMIC_LIMIT, dynamicVisibleLimit);
+        const visibleDynamic = dynamicCards.slice(0, effectiveDynamicLimit);
+        const hiddenDynamicCount = Math.max(0, dynamicCards.length - visibleDynamic.length);
+        // 只要动态区已展开超过默认 5 条，无论是否全部展开，都允许一键收回到默认 5 条。
+        const canCollapseDynamic = effectiveDynamicLimit > RECENT_DYNAMIC_LIMIT && dynamicCards.length > RECENT_DYNAMIC_LIMIT;
+
+        // 菜单打开时：点击外部、按 Esc、滚动或改变窗口大小时自动关闭
+        useEffect(() => {
+          if (!contextMenu) return undefined;
+          const onPointerDown = (ev) => {
+            if (ev?.target?.closest?.('.dsh-au-recent-ctx-menu')) return;
+            setContextMenu(null);
+          };
+          const onKeyDown = (ev) => {
+            if (ev?.key === 'Escape') setContextMenu(null);
+          };
+          const close = () => setContextMenu(null);
+          window.addEventListener('pointerdown', onPointerDown, true);
+          window.addEventListener('keydown', onKeyDown, true);
+          window.addEventListener('resize', close);
+          window.addEventListener('blur', close);
+          window.addEventListener('scroll', close, true);
+          return () => {
+            window.removeEventListener('pointerdown', onPointerDown, true);
+            window.removeEventListener('keydown', onKeyDown, true);
+            window.removeEventListener('resize', close);
+            window.removeEventListener('blur', close);
+            window.removeEventListener('scroll', close, true);
+          };
+        }, [contextMenu]);
+
+        const startRenameCard = (card) => {
+          if (!card?.sessionId) return;
+          renameSettledRef.current = false;
+          setContextMenu(null);
+          setOpenPrioKey('');
+          setEditingKey(cardKey(card));
+          setEditingDraft(String(card.title || '').trim());
         };
 
-        if (!panelOpen) return null;
-        return h('aside', { className: 'dsh-au-todo-dock', style: panelAnchor, 'aria-label': '跨设备 Todo 列表' },
-          h('section', { className: 'dsh-au-todo-panel' }, [
-            h('header', { key: 'head', className: 'dsh-au-todo-head' }, [
-              h('span', { key: 'title', className: 'dsh-au-todo-title' }, `跨设备 Todo · ${cards.length}`),
-              h('span', { key: 'actions', className: 'dsh-au-todo-actions' }, [
-                h('button', { key: 'refresh', type: 'button', className: 'dsh-au-todo-icon', onClick: () => void refresh(), title: '刷新列表', 'aria-label': '刷新 Todo 列表' }, h(TodoRefreshIcon)),
-                h('button', { key: 'close', type: 'button', className: 'dsh-au-todo-icon', onClick: () => setPanelOpen(false), title: '收起跨设备 Todo', 'aria-label': '收起跨设备 Todo' }, h(TodoPanelIcon, { open: true })),
+        const cancelRenameCard = () => {
+          renameSettledRef.current = true;
+          setEditingKey('');
+          setEditingDraft('');
+        };
+
+        const commitRenameCard = async (card, isLocal) => {
+          if (renameSettledRef.current) return;
+          renameSettledRef.current = true;
+          const key = cardKey(card);
+          const cleanTitle = String(editingDraft || '').trim();
+          const prevTitle = String(card.title || '').trim();
+          setEditingKey('');
+          setEditingDraft('');
+          if (!cleanTitle || cleanTitle === prevTitle) return;
+
+          // 乐观更新顶部「最近」展示，失败时自动回滚
+          const applyLocalTitle = (titleVal) => {
+            const patch = (list) => list.map((item) => (cardKey(item) === key ? { ...item, title: titleVal } : item));
+            globalCachedCards = patch(globalCachedCards);
+            setCards((cur) => patch(cur));
+            notifyRecentStateChanged();
+          };
+          setRenamingKey(key);
+          applyLocalTitle(cleanTitle);
+          try {
+            const result = await renameRecentSession(card, cleanTitle, { isLocal });
+            if (!result?.ok) throw new Error(result?.error || '重命名失败');
+            setNotice('');
+            window.dispatchEvent?.(new CustomEvent('dsh-au:refresh-state'));
+          } catch (error) {
+            applyLocalTitle(prevTitle || '未命名对话');
+            setNotice(error?.message || '重命名失败');
+            showTodoCycleNotice(`重命名失败：${error?.message || '未知错误'}`);
+          } finally {
+            setRenamingKey((cur) => (cur === key ? '' : cur));
+          }
+        };
+
+        const openContextMenu = (card, isLocal, ev) => {
+          setOpenPrioKey('');
+          setContextMenu({
+            card,
+            isLocal,
+            x: Math.round(Number(ev?.clientX) || 120),
+            y: Math.round(Number(ev?.clientY) || 120),
+          });
+        };
+
+        const startNewInCardDir = async (card, isLocal) => {
+          setContextMenu(null);
+          const result = await startNewSessionForRecentCard(card, { isLocal });
+          if (!result?.ok) {
+            setNotice(result?.error || '新建对话失败');
+          } else {
+            setNotice('');
+          }
+        };
+
+        const renderContextMenu = () => {
+          if (!contextMenu || typeof document === 'undefined' || typeof ReactDOM?.createPortal !== 'function') return null;
+          const { card, isLocal, x, y } = contextMenu;
+          const liveCard = recentVisiblePool.find((c) => cardKey(c) === cardKey(card)) || card;
+          const prio = normalizeRecentPriority(liveCard.priority);
+          const dirLabel = liveCard.workspace || workspaceNameFromCwd(liveCard.cwd || '') || '默认工作区';
+          const dirTitle = liveCard.cwd ? `${dirLabel}（${liveCard.cwd}）` : dirLabel;
+          const estHeight = 270;
+          const vw = Number(window.innerWidth) || 1200;
+          const vh = Number(window.innerHeight) || 800;
+          const below = y + estHeight <= vh - 8;
+          const style = {
+            '--dsh-au-row-menu-top': below ? `${Math.max(8, y)}px` : 'auto',
+            '--dsh-au-row-menu-bottom': below ? 'auto' : `${Math.max(8, vh - y)}px`,
+            '--dsh-au-row-menu-left': `${Math.max(8, Math.min(x, vw - 228))}px`,
+          };
+          return ReactDOM.createPortal(
+            h('div', {
+              className: 'dsh-au-ext-row-menu dsh-au-recent-ctx-menu',
+              role: 'menu',
+              'aria-label': '最近对话操作菜单',
+              style,
+              onContextMenu: (ev) => ev.preventDefault(),
+            }, [
+              h('button', {
+                key: 'new-session', type: 'button', role: 'menuitem',
+                className: 'dsh-au-ext-row-menu-item',
+                title: `在目录 ${dirTitle} 新开对话`,
+                onClick: (ev) => { ev.stopPropagation(); void startNewInCardDir(liveCard, isLocal); },
+              }, [
+                h('span', { key: 'i', className: 'dsh-au-ext-row-menu-icon' }, h(RecentPlusIcon)),
+                h('span', { key: 'l', className: 'dsh-au-ext-row-menu-label dsh-au-recent-ctx-new-label' }, [
+                  h('span', { key: 't' }, '开新对话'),
+                  h('span', { key: 'd', className: 'dsh-au-recent-ctx-dir' }, dirLabel),
+                ]),
+              ]),
+              h('button', {
+                key: 'export-continue', type: 'button', role: 'menuitem',
+                className: 'dsh-au-ext-row-menu-item',
+                disabled: exportingKey === cardKey(liveCard),
+                title: '导出日志压缩包、复制路径并新开对话填入续接提示词',
+                onClick: (ev) => { ev.stopPropagation(); setContextMenu(null); void exportAndContinueCard(liveCard, isLocal, ev); },
+              }, [
+                h('span', { key: 'i', className: 'dsh-au-ext-row-menu-icon' }, h(RecentExportIcon, { size: 14 })),
+                h('span', { key: 'l', className: 'dsh-au-ext-row-menu-label dsh-au-recent-ctx-new-label' }, [
+                  h('span', { key: 't' }, '导出日志并续接'),
+                  h('span', { key: 'd', className: 'dsh-au-recent-ctx-dir' }, '复制路径'),
+                ]),
+              ]),
+              h('div', { key: 'sep1', className: 'dsh-au-ext-row-menu-sep', role: 'separator' }),
+              h('button', {
+                key: 'rename', type: 'button', role: 'menuitem',
+                className: 'dsh-au-ext-row-menu-item',
+                onClick: (ev) => { ev.stopPropagation(); startRenameCard(liveCard); },
+              }, [
+                h('span', { key: 'i', className: 'dsh-au-ext-row-menu-icon' }, h(RecentEditIcon)),
+                h('span', { key: 'l', className: 'dsh-au-ext-row-menu-label' }, '重命名'),
+              ]),
+              h('button', {
+                key: 'pin', type: 'button', role: 'menuitem',
+                className: 'dsh-au-ext-row-menu-item',
+                onClick: (ev) => { setContextMenu(null); void togglePinned(liveCard, ev); },
+              }, [
+                h('span', { key: 'i', className: 'dsh-au-ext-row-menu-icon' }, h(RecentPinIcon, { size: 14 })),
+                h('span', { key: 'l', className: 'dsh-au-ext-row-menu-label' }, liveCard.pinned ? '取消固定' : '固定到最近'),
+              ]),
+              h('div', { key: 'prio-row', className: 'dsh-au-recent-ctx-prio-row', role: 'group', 'aria-label': '设置优先级' }, [
+                h('span', { key: 'lbl', className: 'dsh-au-recent-ctx-prio-label' }, '优先级'),
+                ...[
+                  { val: 'P0', label: 'P0' },
+                  { val: 'P1', label: 'P1' },
+                  { val: 'P2', label: 'P2' },
+                  { val: '', label: '清除' },
+                ].map((opt) => h('button', {
+                  key: opt.val || 'none', type: 'button', className: 'dsh-au-recent-prio-opt',
+                  'data-priority': opt.val, 'data-active': String(prio === opt.val),
+                  onClick: (ev) => { ev.stopPropagation(); setContextMenu(null); void updatePriority(liveCard, opt.val || 'P4'); },
+                }, opt.label)),
+              ]),
+              h('div', { key: 'sep2', className: 'dsh-au-ext-row-menu-sep', role: 'separator' }),
+              h('button', {
+                key: 'remove', type: 'button', role: 'menuitem',
+                className: 'dsh-au-ext-row-menu-item',
+                onClick: (ev) => { setContextMenu(null); void completeCard(liveCard, ev); },
+              }, [
+                h('span', { key: 'i', className: 'dsh-au-ext-row-menu-icon' }, h(RecentCheckIcon)),
+                h('span', { key: 'l', className: 'dsh-au-ext-row-menu-label' }, '从「最近」移出'),
               ]),
             ]),
-            notice ? h('div', { key: 'notice', className: 'dsh-au-todo-notice', role: 'status' }, notice) : null,
-            h('div', { key: 'list', ref: listRef, className: 'dsh-au-todo-list' }, cards.length ? cards.map((card) => {
-              const key = cardKey(card);
-              const expanded = expandedCards.has(key);
-              const selected = key === selectedCardKey;
-              const touchMode = isMobileOrTouchViewport();
-              const transport = isLocalCard(card, localDeviceId) ? '' : resolveDeviceConnectionTransport(card.deviceId);
-              return h('article', {
-                key, ref: (node) => { if (node) cardRefs.current.set(key, node); else cardRefs.current.delete(key); },
-                className: 'dsh-au-todo-card', draggable: !touchMode, 'data-status': card.status,
-                'data-pinned': String(card.pinned === true),
-                'data-selected': String(selected),
-                'aria-current': selected ? 'page' : undefined,
-                'data-expanded': String(expanded),
-                'data-drop-target': String(dropTarget === card.sessionId),
-                onDragStart: () => { if (!touchMode) setDragging(card.sessionId); }, onDragEnd: () => { setDragging(''); setDropTarget(''); },
-                onDragOver: (event) => { event.preventDefault(); setDropTarget(card.sessionId); }, onDrop: (event) => void dropCard(card, event),
-                onClick: () => void openCard(card), title: '点击切换到此对话；蓝灯会确认消除',
-              }, [
-                h('div', { key: 'top', className: 'dsh-au-todo-card-top' }, [
-                  h('div', { key: 'name', className: 'dsh-au-todo-name' }, card.title),
-                  card.pinned === true ? h('span', { key: 'pinned', className: 'dsh-au-todo-pinned-label' }, '置顶') : null,
-                  h('button', {
-                    key: 'jump',
-                    type: 'button',
-                    className: 'dsh-au-todo-jump',
-                    onClick: (event) => {
-                      event.stopPropagation();
-                      void openCard(card);
-                    },
-                    title: '跳转到此对话',
-                    'aria-label': `跳转到对话 ${card.title || ''}`.trim(),
-                  }, '跳转'),
-                ]),
-                h('button', {
-                  key: 'summary', type: 'button', className: 'dsh-au-todo-summary', 'aria-expanded': expanded,
-                  onClick: (event) => {
-                    event.stopPropagation();
-                    setExpandedCards((current) => {
-                      const next = new Set(current);
-                      if (next.has(key)) next.delete(key); else next.add(key);
-                      return next;
-                    });
-                  },
-                  title: expanded ? '收起对话内容' : '展开对话内容',
-                }, card.summary || '暂无可用摘要'),
-                h('div', { key: 'meta', className: 'dsh-au-todo-meta' }, [
-                  h('span', { key: 'dot', className: `dsh-au-todo-dot ${card.status || 'idle'}`, title: card.status || 'idle' }),
-                  card.workspace ? h('span', { key: 'workspace', className: 'dsh-au-todo-workspace-tag', title: card.workspace }, card.workspace) : null,
-                  h('span', {
-                    key: 'device-badge',
-                    className: 'dsh-au-remote-ws-badge dsh-au-todo-device-badge',
-                    title: transport ? `设备：${card.deviceName}（连接方式：${transport}）` : `设备：${card.deviceName}`,
-                  }, [
-                    h(RemoteMonitorIcon, { key: 'icon' }),
-                    h('span', { key: 'name', className: 'dsh-au-remote-ws-badge-name' }, card.deviceName),
-                    transport ? h('span', { key: 'sep', className: 'dsh-au-remote-ws-badge-sep' }, '·') : null,
-                    transport ? h('span', { key: 'transport', className: 'dsh-au-remote-ws-badge-transport' }, transport) : null,
-                  ]),
-                  h('span', { key: 'time', className: 'dsh-au-todo-time' }, relativeTime(card.updatedAt)),
-                ]),
-                h('div', { key: 'priority-row', className: 'dsh-au-todo-priority-row', onClick: (event) => event.stopPropagation() },
-                  ['P0', 'P1', 'P2', 'P3', 'P4', 'P5', 'P6', 'P7', 'P8'].map((p) => h('button', {
-                    key: p,
-                    type: 'button',
-                    className: `dsh-au-todo-priority-pill${(card.priority || 'P4') === p ? ' selected' : ''}`,
-                    'data-priority': p,
-                    onClick: (event) => {
-                      event.stopPropagation();
-                      if (card.priority !== p) void updatePriority(card, p);
-                    },
-                    title: `切换为 ${p} 优先级`,
-                    'aria-label': `${p} 优先级`,
-                  }, p))
-                ),
-                visibleTodos(card.todos).length ? h('div', { key: 'queue', className: 'dsh-au-todo-queue', onClick: (event) => event.stopPropagation() }, [
-                  h('span', { key: 'label', className: 'dsh-au-todo-queue-label' }, `待办内容${card.todos.length > 1 ? ` · ${card.todos.length} 项` : ''}`),
-                  ...visibleTodos(card.todos).map((todo) => h('span', { key: todo.id, className: 'dsh-au-todo-queue-item', title: todo.text }, todo.text)),
-                  card.todos.length > 2 ? h('span', { key: 'more', className: 'dsh-au-todo-queue-more' }, `另有 ${card.todos.length - 2} 项待办`) : null,
-                ]) : null,
-                h('div', { key: 'actions', className: 'dsh-au-todo-card-actions', onClick: (event) => event.stopPropagation() }, [
-                  h('button', { key: 'stash', type: 'button', className: 'dsh-au-todo-btn stash', onClick: (event) => void togglePinned(card, event), title: card.pinned ? '取消置顶，回到常规排序' : '置顶到 Todo 列表最上方' }, card.pinned ? '取消置顶' : '置顶'),
-                  (card.status === 'busy' || card.status === 'waiting') ? h('button', { key: 'interrupt', type: 'button', className: 'dsh-au-todo-btn interrupt', onClick: (event) => void interruptCard(card, event), title: '停止此对话当前正在执行的回合' }, '停止') : null,
-                  card.status === 'done' && card.todos?.length ? h('button', { key: 'send', type: 'button', className: 'dsh-au-todo-btn', onClick: (event) => void continueTodo(card, event) }, '续跑') : null,
-                  h('button', { key: 'complete', type: 'button', className: 'dsh-au-todo-btn complete', onClick: (event) => void completeCard(card, event), title: '仅从 Todo 列表隐藏，不删除对话或待办内容' }, '完成'),
-                ]),
-              ]);
-            }) : loading
-              ? h('div', { className: 'dsh-au-todo-loading', role: 'status', 'aria-live': 'polite' }, [
-                h('span', { key: 'spinner', className: 'dsh-au-todo-spinner', 'aria-hidden': true }),
-                h('span', { key: 'text' }, '正在加载 Todo…'),
-              ])
-              : h('div', { className: 'dsh-au-todo-empty' }, '没有可展示的顶层对话'))])
-        );
+            document.body,
+          );
+        };
+
+        const renderRow = (card) => {
+          const key = cardKey(card);
+          return h(SidebarRecentItem, {
+            key, card, selected: key === selectedCardKey, isLocal: isLocalCard(card, localDeviceId),
+            prioOpen: openPrioKey === key,
+            exporting: exportingKey === key,
+            editing: editingKey === key,
+            editingDraft: editingKey === key ? editingDraft : '',
+            renaming: renamingKey === key,
+            onTogglePrioOpen: () => setOpenPrioKey((cur) => (cur === key ? '' : key)),
+            onOpen: (c) => { setContextMenu(null); void openCard(c); },
+            onContextMenu: openContextMenu,
+            onStartRename: startRenameCard,
+            onChangeRenameDraft: setEditingDraft,
+            onCommitRename: (c, localFlag) => { void commitRenameCard(c, localFlag); },
+            onCancelRename: cancelRenameCard,
+            onSetPriority: (c, p) => { void updatePriority(c, p); },
+            onTogglePinned: (c, ev) => { void togglePinned(c, ev); },
+            onExportContinue: (c, localFlag, ev) => { void exportAndContinueCard(c, localFlag, ev); },
+            onComplete: (c, ev) => { void completeCard(c, ev); },
+          });
+        };
+
+        return h('section', {
+          ref: sectionRef, className: 'dsh-au-recent-section',
+          'data-focus-flash': String(focusFlash), 'aria-label': '最近对话分组',
+        }, [
+          h('div', { key: 'head', className: 'dsh-au-recent-header' }, [
+            h('button', {
+              key: 'toggle', ref: toggleBtnRef, type: 'button', className: 'dsh-au-recent-toggle',
+              'aria-expanded': String(!collapsed),
+              onClick: () => setCollapsed(!collapsed),
+              title: collapsed ? '展开「最近」分组（Shift+\\）' : '折叠「最近」分组（Shift+\\）',
+            }, [
+              h('span', { key: 'chev', className: 'dsh-au-recent-chevron' }, h(RecentChevronIcon)),
+              h('span', { key: 'icon', className: 'dsh-au-recent-icon' }, h(RecentClockIcon)),
+              h('span', { key: 'lbl', className: 'dsh-au-recent-heading' }, '最近'),
+              totalCount > 0 ? h('span', { key: 'cnt', className: 'dsh-au-recent-count' }, String(totalCount)) : null,
+            ]),
+            h('button', {
+              key: 'refresh', type: 'button', className: 'dsh-au-recent-refresh',
+              title: '刷新最近对话', 'aria-label': '刷新最近对话',
+              onClick: (ev) => { ev.stopPropagation(); void refresh(); },
+            }, h(TodoRefreshIcon)),
+          ]),
+          !collapsed && notice ? h('div', { key: 'notice', className: 'dsh-au-recent-notice', role: 'status' }, notice) : null,
+          !collapsed ? h('div', { key: 'list', className: 'dsh-au-recent-list' },
+            totalCount > 0 ? [
+              ...pinnedCards.map(renderRow),
+              pinnedCards.length > 0 && visibleDynamic.length > 0
+                ? h('div', { key: 'divider', className: 'dsh-au-recent-divider', role: 'separator' })
+                : null,
+              ...visibleDynamic.map(renderRow),
+              (hiddenDynamicCount > 0 || canCollapseDynamic)
+                ? h('div', { key: 'more-row', className: 'dsh-au-recent-more-row' }, [
+                    hiddenDynamicCount > 0
+                      ? h('button', {
+                          key: 'more',
+                          type: 'button',
+                          className: 'dsh-au-recent-more-btn',
+                          onClick: () => setDynamicVisibleLimit((cur) => getNextRecentDynamicLimit(cur, dynamicCards.length)),
+                        }, `展开其余 ${hiddenDynamicCount} 条`)
+                      : null,
+                    canCollapseDynamic
+                      ? h('button', {
+                          key: 'less',
+                          type: 'button',
+                          className: `dsh-au-recent-more-btn${hiddenDynamicCount > 0 ? ' is-collapse-inline' : ''}`,
+                          title: `收起多余对话，只保留前 ${RECENT_DYNAMIC_LIMIT} 条`,
+                          onClick: () => setDynamicVisibleLimit(RECENT_DYNAMIC_LIMIT),
+                        }, hiddenDynamicCount > 0 ? '收起' : '收起多余对话')
+                      : null,
+                  ])
+                : null,
+            ] : (loading
+              ? h('div', { className: 'dsh-au-recent-loading', role: 'status' }, '正在加载最近对话…')
+              : h('div', { className: 'dsh-au-recent-empty' }, '暂无近期活跃或固定对话'))
+          ) : null,
+          renderContextMenu(),
+        ]);
+      }
+
+      /** 通过 Portal 将「最近」置顶分组挂载到左侧原生工作区树正上方，并监听 DOM 变化自动自愈。 */
+      function SidebarRecentPortal(props) {
+        const [mountNode, setMountNode] = useState(() => ensureSidebarRecentMountNode());
+        useEffect(() => {
+          let rafId = 0;
+          const syncMount = () => {
+            rafId = 0;
+            const node = ensureSidebarRecentMountNode();
+            setMountNode((prev) => (prev === node ? prev : node));
+          };
+          const scheduleSync = () => {
+            if (!rafId) rafId = window.requestAnimationFrame(syncMount);
+          };
+          syncMount();
+          notifyRecentStateChanged();
+          const observer = typeof MutationObserver === 'function' ? new MutationObserver(scheduleSync) : null;
+          const observeRoot = document.querySelector('aside[data-slot="sidebar"], [class*="_sidebarCol"]') || document.body;
+          if (observer && observeRoot) {
+            observer.observe(observeRoot, { childList: true, subtree: true });
+          }
+          const rwStore = remoteWorkspacesClient?.helpers?.store;
+          rwStore?.listeners?.add?.(scheduleSync);
+          return () => {
+            if (rafId) window.cancelAnimationFrame(rafId);
+            observer?.disconnect();
+            rwStore?.listeners?.delete?.(scheduleSync);
+            const stale = document.querySelector(`div.dsh-au-recent-root[${RECENT_ROOT_ATTR}="1"]`);
+            stale?.remove?.();
+            notifyRecentStateChanged();
+          };
+        }, []);
+        if (!mountNode || typeof ReactDOM?.createPortal !== 'function') return null;
+        return ReactDOM.createPortal(h(SidebarRecentSection, props), mountNode);
       }
 
       function apply(ctx) {
@@ -19160,8 +20256,12 @@ window.__ModuleLoader__.load({
             : null;
         };
         openWorkspaceSession = resolveOpenSession();
+        recentHostCtx = ctx;
         if (!openWorkspaceSession) console.warn('[dsh-au-todo] uiWorkspace.openSession is unavailable at apply time');
-        ctx.effect(() => () => { openWorkspaceSession = null; }, 'dsh-au-todo: ui workspace bridge');
+        ctx.effect(() => () => {
+          openWorkspaceSession = null;
+          if (recentHostCtx === ctx) recentHostCtx = null;
+        }, 'dsh-au-todo: ui workspace bridge');
         const sessions = ctx.get?.('sessions') || ctx.sessions;
         const currentSession = selectedSessionSource(sessions);
         ctx.effect(() => installNativeSessionConfirmBridge(sessions), 'dsh-au-todo: native session confirm bridge');
@@ -19173,11 +20273,11 @@ window.__ModuleLoader__.load({
         window[CLIENT_LOCK] = true;
         ctx.effect(() => () => { if (window[CLIENT_LOCK]) delete window[CLIENT_LOCK]; }, 'dsh-au-todo: singleton');
         ctx.effect(() => ensureStyles(), 'dsh-au-todo: styles');
-        // 展开 / 收起待办面板：键盘快捷键（默认 Alt+T，可在设置页修改）与受控 iframe 转发的事件共用同一入口。
+        // 折叠 / 展开侧栏「最近」分组并自动滚顶聚焦：快捷键（默认 Shift+\）与受控 iframe 转发事件共用同一入口。
         ctx.effect(() => {
           const toggleIfEnabled = () => {
             if (!(featuresStore.snapshot.loaded && featuresStore.snapshot.todo)) return false;
-            setTodoPanelOpen(!todoPanelOpen);
+            toggleRecentGroupCollapsedAndFocus();
             return true;
           };
           const onKeyDown = (event) => {
@@ -19192,7 +20292,7 @@ window.__ModuleLoader__.load({
             window.removeEventListener(TODO_TOGGLE_EVENT, onToggleEvent);
           };
         }, 'dsh-au-todo: toggle shortcut');
-        // 全局常驻快捷键监听：轮流跳转待处理/未读对话（默认 Ctrl+Delete），独立于待办面板开闭状态
+        // 全局常驻快捷键监听：轮流跳转待处理/未读对话（默认 Ctrl+Delete），独立于最近分组折叠状态
         ctx.effect(() => installGlobalWaitingSessionCycleService(ctx), 'dsh-au-todo: global waiting session cycle');
         ctx.slots.inject('shell.overlay', () => ctx.slots.register({
           name: 'shell.overlay',
@@ -19207,26 +20307,14 @@ window.__ModuleLoader__.load({
             },
           }),
         }, TodoDock));
-        // 右侧工具组 conversation.session.header.utilities 中 open-in-app（文件夹）order 为 -10；设为 -20 使其紧贴文件夹按钮左侧。
-        ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register({
-          name: 'conversation.session.header.utilities',
-          id: 'dsh-au-todo-toggle',
-          order: -20,
-        }, TodoHeaderAction));
       }
 
-
-      /** 功能开关关闭（或尚未读到开关）时不渲染任何待办界面；服务端路由由宿主按同一开关回 404。 */
-      function TodoHeaderAction(props) {
-        const features = useFeatures();
-        return features.loaded && features.todo ? h(TodoHeaderActionInner, props) : null;
-      }
-
+      /** 功能开关关闭（或尚未读到开关）时不渲染侧栏「最近」分组；保留 Ctrl+Delete 全局 Toast。 */
       function TodoDock(props) {
         const features = useFeatures();
         return h(React.Fragment, null,
           h(TodoCycleNotice),
-          features.loaded && features.todo ? h(TodoDockInner, props) : null,
+          features.loaded && features.todo ? h(SidebarRecentPortal, props) : null,
         );
       }
 
@@ -19237,6 +20325,24 @@ window.__ModuleLoader__.load({
           cycleWaitingSessionGlobal,
           syncGlobalCards,
           getGlobalCachedCards: () => globalCachedCards,
+          normalizeRecentPriority,
+          isPinnedOrHighPriority,
+          isEligibleRecentCard,
+          partitionRecentCards,
+          resolveRecentNativeStatusDot,
+          getNextRecentDynamicLimit,
+          getRevealRecentDynamicLimit,
+          RECENT_DYNAMIC_LIMIT,
+          RECENT_DYNAMIC_STEP,
+          isSessionPinnedToRecent,
+          togglePinSessionToRecent,
+          toggleRecentGroupCollapsedAndFocus,
+          ensureSidebarRecentMountNode,
+          isSessionInRecentGroup,
+          revealSessionInRecentGroup,
+          startNewSessionForRecentCard,
+          renameRecentSession,
+          writeConversationDraftToLocalStorage,
         },
       };
     })();
@@ -20835,6 +21941,7 @@ window.__ModuleLoader__.load({
         if (activeAttr !== 'true') return false;
         if (!target.closest('[class*="_sidebarCol"], [class*="_regionArea"], [class*="_settingsArea"], [data-sidebar-header-controls], aside[data-slot="sidebar"]')) return false;
         if (target.closest(`[${MOUNT_ATTR}="1"]`)) return false;
+        if (target.closest('[data-dsh-au-recent-group="1"]')) return false;
         if (target.closest('[data-dsh-au-ext-sidebar="1"]')) return false;
         if (target.closest(`[data-row-key^="workspace:${NATIVE_REMOTE_WS_PREFIX}"]`)) return false;
         if (target.closest(`[data-row-key^="workspace:${NATIVE_EXT_WS_PREFIX}"]`)) return false;
@@ -21926,6 +23033,13 @@ window.__ModuleLoader__.load({
        */
       function scrollSidebarToSession(sessionId, options = {}, doc = typeof document !== 'undefined' ? document : null) {
         if (!sessionId) return;
+        // 若目标对话位于顶部「最近」分组中，优先滚动到顶部「最近」并选中，不再滚到底部或撑开折叠工作区
+        if (options?.preferBottomTree !== true && typeof todoClient !== 'undefined' && typeof todoClient?.helpers?.revealSessionInRecentGroup === 'function') {
+          const targetDeviceId = options?.deviceId || (options?.isLocal ? 'local' : '');
+          if (todoClient.helpers.revealSessionInRecentGroup(sessionId, { deviceId: targetDeviceId, expand: options?.expand !== false, doc })) {
+            return;
+          }
+        }
         // 仅用户主动点击/跳转时默认展开对应分组与工作区；被动轮询/切设备同步传 expand: false，严格尊重用户折叠
         const shouldExpand = options?.expand !== false;
         const ensureExpanded = () => {
@@ -21999,7 +23113,7 @@ window.__ModuleLoader__.load({
        * 更新 store 选中映射、推进 latestNavigationByDevice 导航序号并下发 open-remote-session，
        * 同时不重复发送 HTTP confirmSession（由 Todo 自身负责），避免单测或实机产生双倍确认请求。
        */
-      function syncExternalRemoteSelection(card, doc = typeof document !== 'undefined' ? document : null) {
+      function syncExternalRemoteSelection(card, doc = typeof document !== 'undefined' ? document : null, options = {}) {
         if (!card?.sessionId || !card?.deviceId) return;
         rebuildNativeRemoteRegistry();
         const entry = store.nativeSessionById?.get(card.sessionId);
@@ -22030,6 +23144,9 @@ window.__ModuleLoader__.load({
           doc,
         });
         const commandId = nextRemoteCommandId();
+        const draftExtra = (typeof options?.draftText === 'string' && options.draftText)
+          ? { draftText: options.draftText }
+          : {};
         sendOrQueueRemoteCommand(resolvedDevId, [
           {
             source: 'dsh-au',
@@ -22037,16 +23154,20 @@ window.__ModuleLoader__.load({
             commandId,
             deviceId: resolvedDevId,
             sessionId: card.sessionId,
+            ...draftExtra,
           },
           {
             source: 'dsh-au-todo',
             type: 'dsh-au-todo:select-session',
             deviceId: resolvedDevId,
             sessionId: card.sessionId,
+            ...draftExtra,
           },
         ], doc);
         notifyStoreListeners();
-        scrollSidebarToSession(card.sessionId, { isLocal: false, deviceId: resolvedDevId }, doc);
+        if (!options?.skipScroll) {
+          scrollSidebarToSession(card.sessionId, { isLocal: false, deviceId: resolvedDevId }, doc);
+        }
       }
 
       /** 将远端会话/工作区操作（置顶、归档、重命名等）同步穿透到远端受控 iframe 与服务端 RPC。 */
@@ -22261,6 +23382,116 @@ window.__ModuleLoader__.load({
 
         // 4. 在原生工作区树中按设备（本机 / 各远端电脑）渲染二级分组标题并缩进子工作区
         decorateSidebarDeviceGroups(doc);
+
+        // 5. 为本机与远端原生会话行注入一键「固定到最近」按钮（排除私人扩展会话）
+        decorateSessionRecentPinButtons(doc);
+      }
+
+      /** 为原生本机/远端 DSH 会话行注入紧凑「固定到最近」按钮，支持点击一键固定/取消固定而不误触切换会话。 */
+      function decorateSessionRecentPinButtons(doc = typeof document !== 'undefined' ? document : null) {
+        if (!doc?.querySelectorAll) return;
+        const todoEnabled = typeof featuresStore !== 'undefined' && featuresStore?.snapshot?.loaded && featuresStore?.snapshot?.todo === true;
+        const helpers = typeof todoClient !== 'undefined' ? todoClient?.helpers : null;
+        if (!todoEnabled || typeof helpers?.togglePinSessionToRecent !== 'function') {
+          for (const stale of Array.from(doc.querySelectorAll('.dsh-au-recent-pin-btn') || [])) {
+            stale.remove?.();
+          }
+          return;
+        }
+        const pinSvg = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>';
+        const uiWorkspace = safeReadCtxService(store.hostCtx, 'uiWorkspace');
+        const sessionsSvc = safeReadCtxService(store.hostCtx, 'sessions') || uiWorkspace?.sessions;
+        const workspacesSvc = safeReadCtxService(store.hostCtx, 'workspaces') || uiWorkspace?.workspaces;
+        const rawSessionsById = sessionsSvc?.list?.getSnapshot?.()?.byId || {};
+        const rawWorkspaces = workspacesSvc?.list?.getSnapshot?.()?.items || [];
+        const localWsTitleBySid = new Map();
+        for (const ws of Array.isArray(rawWorkspaces) ? rawWorkspaces : []) {
+          if (!ws || isNativeRemoteWorkspaceId(ws.workspaceId) || isNativeExtWorkspaceId(ws.workspaceId)) continue;
+          const wsTitle = normalizeWorkspaceTitle(ws.title, ws.path || '');
+          for (const sid of Array.isArray(ws.sessionIds) ? ws.sessionIds : []) {
+            if (sid && !localWsTitleBySid.has(sid)) localWsTitleBySid.set(sid, wsTitle);
+          }
+        }
+        const sessRows = doc.querySelectorAll('[data-row-key^="session:"]');
+        for (const rowEl of sessRows) {
+          const rowKey = rowEl?.getAttribute?.('data-row-key') || '';
+          const sid = rowKey.startsWith('session:') ? rowKey.slice('session:'.length) : '';
+          const existing = rowEl.querySelector?.('.dsh-au-recent-pin-btn');
+          // 排除私人扩展会话及桥接虚拟会话
+          if (!sid || isNativeExtSessionId(sid) || store.nativeExtSessionById.has(sid) || /^0000e870-/i.test(sid)) {
+            existing?.remove?.();
+            continue;
+          }
+          const remoteEntry = store.nativeSessionById.get(sid);
+          const isLocal = !remoteEntry;
+          const deviceId = isLocal ? (store.localDeviceId || 'local') : (remoteEntry.ws?.deviceId || '');
+          if (!deviceId) {
+            existing?.remove?.();
+            continue;
+          }
+          const pinned = Boolean(helpers.isSessionPinnedToRecent?.(deviceId, sid));
+          let btn = existing;
+          if (!btn && typeof doc.createElement === 'function') {
+            btn = doc.createElement('button');
+            btn.type = 'button';
+            btn.className = 'dsh-au-recent-pin-btn';
+            btn.innerHTML = pinSvg;
+            const stopOnly = (ev) => { ev.stopPropagation(); };
+            btn.addEventListener('pointerdown', stopOnly);
+            btn.addEventListener('mousedown', stopOnly);
+            btn.addEventListener('click', (ev) => {
+              ev.preventDefault();
+              ev.stopPropagation();
+              const curSid = btn.getAttribute('data-session-id') || '';
+              const curDevId = btn.getAttribute('data-device-id') || 'local';
+              const curIsLocal = btn.getAttribute('data-is-local') === 'true';
+              const rEntry = !curIsLocal ? store.nativeSessionById.get(curSid) : null;
+              const lRow = curIsLocal ? (sessionsSvc?.list?.getSnapshot?.()?.byId?.[curSid] || null) : null;
+              const lVals = lRow?.projections?.values || {};
+              const rowTitleEl = rowEl.querySelector?.('[class*="_sessionTitle"], [class*="_title"]');
+              const metaTitle = rEntry?.session?.title
+                || (typeof lVals.title === 'string' && lVals.title.trim())
+                || (typeof lRow?.title === 'string' && lRow.title.trim())
+                || rowTitleEl?.textContent?.trim()
+                || '未命名对话';
+              const metaWorkspace = rEntry
+                ? (rEntry.session?.workspace || rEntry.ws?.title || '')
+                : (localWsTitleBySid.get(curSid) || workspaceLeafFromPath(lRow?.cwd || lVals.workingDirectory || '') || '默认工作区');
+              const metaDeviceName = rEntry
+                ? (rEntry.ws?.deviceName || curDevId)
+                : (window.__dshAuLastStateSnap?.self?.hostname || '本机');
+              const metaUpdatedAt = Number(rEntry?.session?.updatedAt || lVals.sessionListMetadata?.lastPromptAt || lRow?.updatedAt || Date.now());
+              const metaStatus = rEntry?.session?.status || 'idle';
+              void todoClient?.helpers?.togglePinSessionToRecent?.({
+                deviceId: curDevId,
+                deviceName: metaDeviceName,
+                sessionId: curSid,
+                title: metaTitle,
+                workspace: metaWorkspace,
+                updatedAt: metaUpdatedAt,
+                isLocal: curIsLocal,
+                status: metaStatus,
+              });
+            });
+            const actionsSlot = rowEl.querySelector?.('[class*="_rowActions"]');
+            const openBtn = rowEl.querySelector?.('[class*="_sessionOpen"]') || rowEl;
+            if (actionsSlot && typeof actionsSlot.insertBefore === 'function') {
+              actionsSlot.insertBefore(btn, actionsSlot.firstChild || null);
+            } else if (openBtn && typeof openBtn.appendChild === 'function') {
+              openBtn.appendChild(btn);
+            }
+          }
+          if (btn) {
+            btn.setAttribute('data-session-id', sid);
+            btn.setAttribute('data-device-id', deviceId);
+            btn.setAttribute('data-is-local', String(isLocal));
+            btn.setAttribute('data-pinned', String(pinned));
+            btn.setAttribute('aria-pressed', String(pinned));
+            const label = pinned ? '从「最近」取消固定' : '固定到「最近」';
+            btn.setAttribute('title', label);
+            btn.setAttribute('aria-label', label);
+          }
+        }
       }
 
       /** 识别某个设备分组（'local'、'remote:<deviceId>' 或 'ext:<extId>'）下归属的全部工作区 ID（合并 DOM 与数据快照）。 */
@@ -23153,7 +24384,11 @@ window.__ModuleLoader__.load({
           const hasExtVirtualTarget = Boolean(!isRemoteActive && activeExtVirtualSid && store.nativeExtSessionById.has(activeExtVirtualSid));
           const isExtVirtualActive = Boolean(
             hasExtVirtualTarget
-            && (!rawMainSid || (/^0000e870-/i.test(rawMainSid) && (!activeExtDshSid || rawMainSid === activeExtDshSid)))
+            && (
+              store.activeExtNativeSession?.loading === true
+              || !rawMainSid
+              || (/^0000e870-/i.test(rawMainSid) && (!activeExtDshSid || rawMainSid === activeExtDshSid))
+            )
           );
           const nextById = {};
           for (const [sid, s] of Object.entries(rawById)) {
@@ -24941,7 +26176,11 @@ window.__ModuleLoader__.load({
           window.addEventListener('dsh-au:active-ext-native-session-change', onActiveExtNativeSessionChange);
           window.addEventListener('dsh-au:refresh-state', onRefreshAll);
           window.addEventListener('dsh-au:self-state', onSelfState);
+          const onRecentStateChanged = () => {
+            decorateSessionRecentPinButtons(document);
+          };
           window.addEventListener('dsh-au:todo-state-data', onTodoStateData);
+          window.addEventListener('dsh-au:recent-state-changed', onRecentStateChanged);
           const onMobileNewSession = (event) => {
             const activeDevId = store.activeDeviceId;
             if (!activeDevId || activeDevId === 'local') return;
@@ -24997,6 +26236,7 @@ window.__ModuleLoader__.load({
             window.removeEventListener('dsh-au:refresh-state', onRefreshAll);
             window.removeEventListener('dsh-au:self-state', onSelfState);
             window.removeEventListener('dsh-au:todo-state-data', onTodoStateData);
+            window.removeEventListener('dsh-au:recent-state-changed', onRecentStateChanged);
             window.removeEventListener('dsh-au:mobile-new-session', onMobileNewSession);
             window.removeEventListener('dsh-au:remote-frame-loaded', onRemoteFrameLoaded);
              window.removeEventListener('message', onMessage);
@@ -27230,7 +28470,7 @@ window.__ModuleLoader__.load({
                     border-bottom: 1px solid var(--dsw-alias-border-l1, rgba(148, 163, 184, 0.16));
                     background: var(--dsw-alias-bg-layer-2, rgba(148, 163, 184, 0.06));
                   }
-                  .dsh-au-pr-head-left { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1 1 auto; }
+                  .dsh-au-pr-head-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; flex: 1 1 auto; }
                   .dsh-au-pr-badge {
                     display: inline-flex; align-items: center; padding: 0.12em 0.6em; border-radius: 999px;
                     font-size: 0.78em; font-weight: 600; flex-shrink: 0; line-height: 1.4;
@@ -27240,6 +28480,18 @@ window.__ModuleLoader__.load({
                   .dsh-au-pr-badge.is-readonly {
                     background: color-mix(in srgb, var(--dsw-alias-state-business-primary, #3b82f6) 14%, transparent);
                     color: var(--dsw-alias-state-business-primary, #2563eb);
+                  }
+                  .dsh-au-pr-q-summary {
+                    display: inline-flex; align-items: center; padding: 0.12em 0.6em; border-radius: 999px;
+                    font-size: 0.78em; font-weight: 600; flex-shrink: 0; line-height: 1.4;
+                    background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #f59e0b) 15%, transparent);
+                    color: var(--dsw-alias-state-warn-primary, #b45309);
+                    border: 1px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary, #f59e0b) 28%, transparent);
+                  }
+                  body[data-ds-dark-theme] .dsh-au-pr-q-summary {
+                    background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #f59e0b) 18%, transparent);
+                    color: #fcd34d;
+                    border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #f59e0b) 34%, transparent);
                   }
                   .dsh-au-pr-title {
                     font-size: 1em; font-weight: 600; color: var(--dsw-alias-label-primary, inherit);
@@ -27268,6 +28520,24 @@ window.__ModuleLoader__.load({
                     padding: 10px 14px; box-sizing: border-box; text-align: left;
                     user-select: text;
                   }
+                  .dsh-au-pr-row.is-clickable {
+                    cursor: pointer;
+                    transition: background-color .14s ease;
+                  }
+                  .dsh-au-pr-row.is-clickable:hover {
+                    background: var(--dsw-alias-interactive-bg-hover-solid, rgba(148, 163, 184, 0.08));
+                  }
+                  body[data-ds-dark-theme] .dsh-au-pr-row.is-clickable:hover {
+                    background: rgba(148, 163, 184, 0.09);
+                  }
+                  .dsh-au-pr-row.is-clickable:hover .dsh-au-pr-toggle-btn {
+                    background: var(--dsw-alias-interactive-bg-hover-solid, rgba(148, 163, 184, 0.16));
+                    border-color: var(--dsw-alias-state-business-primary, #3b82f6);
+                    color: var(--dsw-alias-label-primary, #111827);
+                  }
+                  body[data-ds-dark-theme] .dsh-au-pr-row.is-clickable:hover .dsh-au-pr-toggle-btn {
+                    color: #f8fafc;
+                  }
                   .dsh-au-pr-row-head {
                     display: flex; align-items: flex-start; justify-content: space-between; gap: 10px;
                     width: 100%; min-width: 0;
@@ -27281,22 +28551,33 @@ window.__ModuleLoader__.load({
                     color: var(--dsw-alias-label-primary, inherit); overflow-wrap: anywhere;
                   }
                   .dsh-au-pr-toggle-btn {
-                    flex: 0 0 auto; display: inline-flex; align-items: center; gap: 4px;
-                    padding: 0.16em 0.56em; border-radius: 6px; font: inherit; font-size: 0.82em;
-                    line-height: 1.5; cursor: pointer; user-select: none;
+                    flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
+                    width: 1.65em; height: 1.65em; padding: 0; border-radius: 6px;
+                    cursor: pointer; user-select: none; box-sizing: border-box;
                     border: 1px solid var(--dsw-alias-border-l2, rgba(148, 163, 184, 0.24));
                     background: var(--dsw-alias-bg-layer-2, rgba(148, 163, 184, 0.08));
                     color: var(--dsw-alias-label-secondary, #475569);
                     transition: background-color .14s ease, border-color .14s ease, color .14s ease;
+                  }
+                  body[data-ds-dark-theme] .dsh-au-pr-toggle-btn {
+                    color: var(--dsw-alias-label-secondary, #94a3b8);
+                    background: rgba(148, 163, 184, 0.1);
+                    border-color: rgba(148, 163, 184, 0.24);
                   }
                   .dsh-au-pr-toggle-btn:hover {
                     background: var(--dsw-alias-interactive-bg-hover-solid, rgba(148, 163, 184, 0.16));
                     border-color: var(--dsw-alias-state-business-primary, #3b82f6);
                     color: var(--dsw-alias-label-primary, #111827);
                   }
+                  body[data-ds-dark-theme] .dsh-au-pr-toggle-btn:hover {
+                    color: #f8fafc;
+                  }
                   .dsh-au-pr-toggle-btn[aria-expanded="true"] {
                     border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary, #3b82f6) 45%, transparent);
                     color: var(--dsw-alias-state-business-primary, #2563eb);
+                  }
+                  body[data-ds-dark-theme] .dsh-au-pr-toggle-btn[aria-expanded="true"] {
+                    color: #60a5fa;
                   }
                   .dsh-au-pr-toggle-btn:focus-visible, .dsh-au-pr-toggle-all:focus-visible, .dsh-au-pr-file-link:focus-visible {
                     outline: 2px solid var(--dsw-alias-state-business-primary, #3b82f6);
@@ -27304,7 +28585,7 @@ window.__ModuleLoader__.load({
                   }
                   .dsh-au-pr-chevron {
                     display: inline-flex; align-items: center; justify-content: center;
-                    width: 1em; height: 1em; flex: 0 0 1em;
+                    width: 14px; height: 14px; flex: 0 0 14px;
                     color: currentColor; transition: transform .16s ease;
                   }
                   .dsh-au-pr-toggle-btn[aria-expanded="true"] .dsh-au-pr-chevron { transform: rotate(90deg); }
@@ -27316,12 +28597,382 @@ window.__ModuleLoader__.load({
                     font-size: var(--dsh-content-font-size-secondary, 0.93em); line-height: 1.65;
                     user-select: text;
                   }
+                  body[data-ds-dark-theme] .dsh-au-pr-details {
+                    color: var(--dsw-alias-label-secondary, #cbd5e1);
+                  }
                   .dsh-au-pr-detail-list {
                     margin: 0; padding-left: 14px; display: flex; flex-direction: column; gap: 5px;
                     border-left: 2px solid color-mix(in srgb, var(--dsw-alias-state-business-primary, #3b82f6) 32%, transparent);
                     list-style: none;
                   }
                   .dsh-au-pr-detail-item { overflow-wrap: anywhere; }
+                  .dsh-au-pr-detail-item.is-warn {
+                    padding: 4px 8px;
+                    margin: 1px 0;
+                    border-radius: 6px;
+                    background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #f59e0b) 7%, transparent);
+                  }
+                  body[data-ds-dark-theme] .dsh-au-pr-detail-item.is-warn {
+                    background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #f59e0b) 10%, transparent);
+                  }
+                  .dsh-au-pr-detail-item.is-danger {
+                    padding: 4px 8px;
+                    margin: 1px 0;
+                    border-radius: 6px;
+                    background: color-mix(in srgb, var(--dsw-alias-state-error-primary, #ef4444) 7%, transparent);
+                  }
+                  body[data-ds-dark-theme] .dsh-au-pr-detail-item.is-danger {
+                    background: color-mix(in srgb, var(--dsw-alias-state-error-primary, #ef4444) 11%, transparent);
+                  }
+                  .dsh-au-pr-detail-tag {
+                    flex: 0 0 auto; display: inline-flex; align-items: center;
+                    white-space: nowrap;
+                    margin-right: 6px; padding: 0.06em 0.52em; border-radius: 999px;
+                    font-size: 0.84em; font-weight: 600; line-height: 1.45;
+                    vertical-align: baseline; user-select: text;
+                    border: 1px solid transparent;
+                  }
+                  .dsh-au-pr-detail-tag.is-neutral {
+                    background: color-mix(in srgb, var(--dsw-alias-state-business-primary, #3b82f6) 11%, transparent);
+                    color: var(--dsw-alias-state-business-primary, #2563eb);
+                    border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary, #3b82f6) 22%, transparent);
+                  }
+                  body[data-ds-dark-theme] .dsh-au-pr-detail-tag.is-neutral {
+                    background: color-mix(in srgb, var(--dsw-alias-state-business-primary, #60a5fa) 16%, transparent);
+                    color: #93c5fd;
+                    border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary, #60a5fa) 28%, transparent);
+                  }
+                  .dsh-au-pr-detail-tag.is-warn {
+                    background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #f59e0b) 15%, transparent);
+                    color: var(--dsw-alias-state-warn-primary, #b45309);
+                    border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #f59e0b) 30%, transparent);
+                  }
+                  body[data-ds-dark-theme] .dsh-au-pr-detail-tag.is-warn {
+                    background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #f59e0b) 20%, transparent);
+                    color: #fcd34d;
+                    border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #f59e0b) 34%, transparent);
+                  }
+                  .dsh-au-pr-detail-tag.is-danger {
+                    background: color-mix(in srgb, var(--dsw-alias-state-error-primary, #ef4444) 13%, transparent);
+                    color: var(--dsw-alias-state-error-primary, #dc2626);
+                    border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary, #ef4444) 28%, transparent);
+                  }
+                  body[data-ds-dark-theme] .dsh-au-pr-detail-tag.is-danger {
+                    background: color-mix(in srgb, var(--dsw-alias-state-error-primary, #ef4444) 20%, transparent);
+                    color: #fca5a5;
+                    border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary, #ef4444) 34%, transparent);
+                  }
+                  .dsh-au-pr-detail-tag.is-ok {
+                    background: color-mix(in srgb, var(--dsw-alias-state-success-primary, #10b981) 13%, transparent);
+                    color: var(--dsw-alias-state-success-primary, #059669);
+                    border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary, #10b981) 28%, transparent);
+                  }
+                  body[data-ds-dark-theme] .dsh-au-pr-detail-tag.is-ok {
+                    background: color-mix(in srgb, var(--dsw-alias-state-success-primary, #10b981) 18%, transparent);
+                    color: #34d399;
+                    border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary, #10b981) 32%, transparent);
+                  }
+                  .dsh-au-pr-sublist {
+                    margin: 4px 0 0;
+                    padding-left: 16px;
+                    display: flex;
+                    flex-direction: column;
+                    gap: 3px;
+                    list-style: none;
+                  }
+                  .dsh-au-pr-subitem {
+                    position: relative;
+                    padding-left: 11px;
+                    overflow-wrap: anywhere;
+                  }
+                  .dsh-au-pr-subitem::before {
+                    content: "";
+                    position: absolute;
+                    left: 0;
+                    top: 0.68em;
+                    width: 4px;
+                    height: 4px;
+                    border-radius: 50%;
+                    background: var(--dsw-alias-label-tertiary, rgba(100, 116, 139, 0.65));
+                  }
+                  body[data-ds-dark-theme] .dsh-au-pr-subitem::before {
+                    background: var(--dsw-alias-label-tertiary, rgba(148, 163, 184, 0.7));
+                  }
+                  .dsh-au-pr-q-badge {
+                    display: inline-flex; align-items: center; padding: 0.1em 0.52em; border-radius: 999px;
+                    font-size: 0.76em; font-weight: 600; line-height: 1.35; vertical-align: 0.1em;
+                    margin-left: 6px; flex-shrink: 0;
+                    background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #f59e0b) 14%, transparent);
+                    color: var(--dsw-alias-state-warn-primary, #b45309);
+                    border: 1px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary, #f59e0b) 26%, transparent);
+                  }
+                  body[data-ds-dark-theme] .dsh-au-pr-q-badge {
+                    background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #f59e0b) 18%, transparent);
+                    color: #fcd34d;
+                    border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #f59e0b) 32%, transparent);
+                  }
+                  .dsh-au-pr-row-head > .dsh-au-pr-q-badge {
+                    margin-left: 0;
+                    align-self: flex-start;
+                  }
+                  .dsh-au-pr-qbox {
+                    margin: 2px 14px 12px;
+                    padding: 9px 12px;
+                    border-radius: 8px;
+                    background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #f59e0b) 8%, var(--dsw-alias-bg-layer-1, #ffffff));
+                    border: 1px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary, #f59e0b) 28%, transparent);
+                    color: var(--dsw-alias-label-primary, #111827);
+                    font-size: var(--dsh-content-font-size-secondary, 0.94em);
+                    line-height: 1.6;
+                    display: flex;
+                    flex-direction: column;
+                    gap: 8px;
+                    user-select: text;
+                  }
+                  .dsh-au-pr-details + .dsh-au-pr-qbox {
+                    margin-top: 10px;
+                  }
+                  body[data-ds-dark-theme] .dsh-au-pr-qbox {
+                    background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #f59e0b) 10%, var(--dsw-alias-bg-layer-2, #1e2433));
+                    border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #f59e0b) 32%, transparent);
+                    color: var(--dsw-alias-label-primary, #f1f5f9);
+                  }
+                  .dsh-au-pr-q-group {
+                    display: flex;
+                    flex-direction: column;
+                    gap: 8px;
+                  }
+                  .dsh-au-pr-q-item + .dsh-au-pr-q-item {
+                    padding-top: 7px;
+                    border-top: 1px dashed color-mix(in srgb, var(--dsw-alias-state-warn-primary, #f59e0b) 24%, transparent);
+                  }
+                  .dsh-au-pr-q-prompt {
+                    font-weight: 600;
+                    color: var(--dsw-alias-label-primary, inherit);
+                    overflow-wrap: anywhere;
+                    user-select: text;
+                  }
+                  .dsh-au-pr-q-tag {
+                    display: inline-flex;
+                    align-items: center;
+                    justify-content: center;
+                    min-width: 1.45em;
+                    margin-right: 6px;
+                    padding: 0.02em 0.44em;
+                    border-radius: 999px;
+                    font-size: 0.84em;
+                    font-weight: 700;
+                    background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #f59e0b) 18%, transparent);
+                    color: var(--dsw-alias-state-warn-primary, #b45309);
+                  }
+                  body[data-ds-dark-theme] .dsh-au-pr-q-tag {
+                    color: #fcd34d;
+                  }
+                  .dsh-au-pr-q-options {
+                    margin: 6px 0 0;
+                    padding-left: 0;
+                    display: flex;
+                    flex-direction: column;
+                    gap: 5px;
+                    list-style: none;
+                  }
+                  .dsh-au-pr-q-option {
+                    position: relative;
+                    overflow: hidden;
+                    display: flex;
+                    align-items: flex-start;
+                    gap: 8px;
+                    padding: 6px 10px;
+                    border-radius: 7px;
+                    border: 1px solid var(--dsw-alias-border-l1, rgba(148, 163, 184, 0.16));
+                    background: var(--dsw-alias-bg-layer-1, rgba(255, 255, 255, 0.65));
+                    cursor: pointer;
+                    overflow-wrap: anywhere;
+                    color: var(--dsw-alias-label-secondary, #334155);
+                    transition: background-color .14s ease, border-color .14s ease;
+                  }
+                  .dsh-au-pr-q-option:hover {
+                    background: var(--dsw-alias-interactive-bg-hover-solid, rgba(148, 163, 184, 0.12));
+                    border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary, #3b82f6) 38%, transparent);
+                  }
+                  body[data-ds-dark-theme] .dsh-au-pr-q-option {
+                    background: rgba(15, 23, 42, 0.36);
+                    border-color: var(--dsw-alias-border-l1, rgba(148, 163, 184, 0.18));
+                    color: var(--dsw-alias-label-secondary, #cbd5e1);
+                  }
+                  body[data-ds-dark-theme] .dsh-au-pr-q-option:hover {
+                    background: var(--dsw-alias-interactive-bg-hover-solid, rgba(148, 163, 184, 0.14));
+                    border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary, #60a5fa) 45%, transparent);
+                  }
+                  .dsh-au-pr-q-option.is-recommended {
+                    background: color-mix(in srgb, var(--dsw-alias-state-success-primary, #10b981) 7%, var(--dsw-alias-bg-layer-1, #ffffff));
+                    border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary, #10b981) 34%, transparent);
+                  }
+                  .dsh-au-pr-q-option.has-rec-corner {
+                    padding-right: 52px;
+                  }
+                  .dsh-au-pr-q-option.is-recommended:hover {
+                    border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary, #10b981) 52%, transparent);
+                  }
+                  body[data-ds-dark-theme] .dsh-au-pr-q-option.is-recommended {
+                    background: color-mix(in srgb, var(--dsw-alias-state-success-primary, #10b981) 10%, rgba(15, 23, 42, 0.44));
+                    border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary, #10b981) 38%, transparent);
+                  }
+                  .dsh-au-pr-q-option.is-inserted {
+                    border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary, #10b981) 58%, transparent);
+                  }
+                  .dsh-au-pr-opt-code {
+                    flex: 0 0 auto;
+                    display: inline-flex;
+                    align-items: center;
+                    justify-content: center;
+                    margin-top: 0.1em;
+                    min-width: 2.35em;
+                    padding: 0.08em 0.52em;
+                    border-radius: 999px;
+                    font: inherit;
+                    font-size: 0.84em;
+                    font-weight: 700;
+                    line-height: 1.45;
+                    cursor: pointer;
+                    user-select: none;
+                    border: 1px solid var(--dsw-alias-border-l2, rgba(148, 163, 184, 0.34));
+                    background: var(--dsw-alias-bg-layer-2, rgba(148, 163, 184, 0.12));
+                    color: var(--dsw-alias-label-primary, #0f172a);
+                    transition: background-color .14s ease, border-color .14s ease, color .14s ease;
+                  }
+                  .dsh-au-pr-opt-code:hover {
+                    border-color: var(--dsw-alias-state-business-primary, #3b82f6);
+                    color: var(--dsw-alias-state-business-primary, #2563eb);
+                    background: color-mix(in srgb, var(--dsw-alias-state-business-primary, #3b82f6) 12%, transparent);
+                  }
+                  .dsh-au-pr-opt-code:focus-visible {
+                    outline: 2px solid var(--dsw-alias-state-business-primary, #3b82f6);
+                    outline-offset: 1px;
+                  }
+                  body[data-ds-dark-theme] .dsh-au-pr-opt-code {
+                    background: rgba(148, 163, 184, 0.16);
+                    border-color: rgba(148, 163, 184, 0.28);
+                    color: #f1f5f9;
+                  }
+                  .dsh-au-pr-q-option.is-recommended .dsh-au-pr-opt-code {
+                    background: color-mix(in srgb, var(--dsw-alias-state-success-primary, #10b981) 16%, transparent);
+                    border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary, #10b981) 42%, transparent);
+                    color: var(--dsw-alias-state-success-primary, #059669);
+                  }
+                  .dsh-au-pr-q-option.is-recommended .dsh-au-pr-opt-code:hover {
+                    border-color: var(--dsw-alias-state-success-primary, #059669);
+                    background: color-mix(in srgb, var(--dsw-alias-state-success-primary, #10b981) 24%, transparent);
+                    color: var(--dsw-alias-state-success-primary, #047857);
+                  }
+                  body[data-ds-dark-theme] .dsh-au-pr-q-option.is-recommended .dsh-au-pr-opt-code {
+                    background: color-mix(in srgb, var(--dsw-alias-state-success-primary, #10b981) 22%, transparent);
+                    border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary, #10b981) 46%, transparent);
+                    color: #34d399;
+                  }
+                  .dsh-au-pr-opt-rec {
+                    position: absolute;
+                    top: 0;
+                    right: 0;
+                    display: inline-flex;
+                    align-items: center;
+                    padding: 1px 8px 2px;
+                    border-radius: 0 6px 0 8px;
+                    font-size: 0.72em;
+                    font-weight: 600;
+                    line-height: 1.35;
+                    letter-spacing: 0.02em;
+                    pointer-events: none;
+                    user-select: none;
+                    background: color-mix(in srgb, var(--dsw-alias-state-success-primary, #10b981) 16%, var(--dsw-alias-bg-layer-1, #ffffff));
+                    color: var(--dsw-alias-state-success-primary, #059669);
+                    border-left: 1px solid color-mix(in srgb, var(--dsw-alias-state-success-primary, #10b981) 28%, transparent);
+                    border-bottom: 1px solid color-mix(in srgb, var(--dsw-alias-state-success-primary, #10b981) 28%, transparent);
+                  }
+                  body[data-ds-dark-theme] .dsh-au-pr-opt-rec {
+                    background: color-mix(in srgb, var(--dsw-alias-state-success-primary, #10b981) 22%, rgba(15, 23, 42, 0.85));
+                    color: #34d399;
+                    border-left-color: color-mix(in srgb, var(--dsw-alias-state-success-primary, #10b981) 34%, transparent);
+                    border-bottom-color: color-mix(in srgb, var(--dsw-alias-state-success-primary, #10b981) 34%, transparent);
+                  }
+                  .dsh-au-pr-opt-body {
+                    flex: 1 1 auto;
+                    min-width: 0;
+                    overflow-wrap: anywhere;
+                    user-select: text;
+                    color: var(--dsw-alias-label-secondary, #334155);
+                  }
+                  body[data-ds-dark-theme] .dsh-au-pr-opt-body {
+                    color: var(--dsw-alias-label-secondary, #cbd5e1);
+                  }
+                  .dsh-au-pr-opt-body strong {
+                    font-weight: 600;
+                    color: var(--dsw-alias-label-primary, #111827);
+                  }
+                  body[data-ds-dark-theme] .dsh-au-pr-opt-body strong {
+                    color: var(--dsw-alias-label-primary, #f8fafc);
+                  }
+                  .dsh-au-pr-opt-feedback {
+                    flex: 0 0 auto;
+                    margin-left: auto;
+                    align-self: center;
+                    font-size: 0.8em;
+                    font-weight: 600;
+                    color: var(--dsw-alias-state-success-primary, #059669);
+                    white-space: nowrap;
+                    user-select: none;
+                  }
+                  body[data-ds-dark-theme] .dsh-au-pr-opt-feedback {
+                    color: #34d399;
+                  }
+                  .dsh-au-po-card {
+                    margin: 0;
+                    border: 1px solid var(--dsw-alias-border-l1, rgba(148, 163, 184, 0.24));
+                    border-radius: 12px;
+                    background: var(--dsw-alias-bg-layer-1, #ffffff);
+                    color: var(--dsw-alias-label-primary, #111827);
+                    box-shadow: 0 2px 10px -2px rgba(15, 23, 42, 0.08), 0 1px 3px rgba(15, 23, 42, 0.04);
+                    overflow: hidden;
+                    font-size: var(--dsh-content-font-size, 15px);
+                    line-height: 1.65;
+                    user-select: text;
+                  }
+                  body[data-ds-dark-theme] .dsh-au-po-card {
+                    background: var(--dsw-alias-bg-layer-1, #161b26);
+                    color: var(--dsw-alias-label-primary, #f1f5f9);
+                    border-color: var(--dsw-alias-border-l1, rgba(148, 163, 184, 0.18));
+                    box-shadow: 0 4px 16px -4px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+                  }
+                  .dsh-au-po-head {
+                    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+                    padding: 9px 14px;
+                    border-bottom: 1px solid var(--dsw-alias-border-l1, rgba(148, 163, 184, 0.16));
+                    background: var(--dsw-alias-bg-layer-2, rgba(148, 163, 184, 0.06));
+                  }
+                  .dsh-au-po-head-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; flex: 1 1 auto; }
+                  .dsh-au-po-badge {
+                    display: inline-flex; align-items: center; padding: 0.1em 0.56em; border-radius: 999px;
+                    font-size: 0.78em; font-weight: 600; flex-shrink: 0; line-height: 1.4;
+                    background: color-mix(in srgb, var(--dsw-alias-state-business-primary, #3b82f6) 14%, transparent);
+                    color: var(--dsw-alias-state-business-primary, #2563eb);
+                  }
+                  .dsh-au-po-title {
+                    font-size: 0.98em; font-weight: 600; color: var(--dsw-alias-label-primary, inherit);
+                    overflow-wrap: anywhere;
+                  }
+                  .dsh-au-po-body {
+                    padding: 10px 14px;
+                  }
+                  .dsh-au-po-hint {
+                    padding: 8px 14px 10px;
+                    border-top: 1px dashed var(--dsw-alias-border-l1, rgba(148, 163, 184, 0.18));
+                    font-size: var(--dsh-content-font-size-secondary, 0.88em);
+                    color: var(--dsw-alias-label-tertiary, #64748b);
+                    user-select: text;
+                  }
+                  body[data-ds-dark-theme] .dsh-au-po-hint {
+                    color: var(--dsw-alias-label-tertiary, #94a3b8);
+                  }
                   .dsh-au-pr-code {
                     padding: 1px 5px; border-radius: 4px;
                     background: var(--dsw-alias-bg-layer-2, rgba(148, 163, 184, 0.16));
@@ -27338,6 +28989,9 @@ window.__ModuleLoader__.load({
                     color: var(--dsw-alias-state-business-primary, #2563eb);
                     text-decoration: underline; text-underline-offset: 2px;
                   }
+                  body[data-ds-dark-theme] .dsh-au-pr-link, body[data-ds-dark-theme] .dsh-au-pr-file-link {
+                    color: var(--dsw-alias-state-business-primary, #60a5fa);
+                  }
                   .dsh-au-pr-file-link {
                     padding: 0; border: 0; background: transparent; font: inherit; cursor: pointer;
                   }
@@ -27352,6 +29006,31 @@ window.__ModuleLoader__.load({
                     font-size: var(--dsh-content-font-size, 15px);
                     line-height: 1.65;
                     user-select: text;
+                  }
+                  .dsh-au-sn-list {
+                    margin: 0;
+                    padding: 2px 0;
+                    display: flex;
+                    flex-direction: column;
+                    gap: 4px;
+                    font-size: var(--dsh-content-font-size, 15px);
+                    line-height: 1.6;
+                    user-select: text;
+                  }
+                  .dsh-au-sn-row {
+                    display: flex;
+                    align-items: baseline;
+                    gap: 2px;
+                    color: var(--dsw-alias-label-secondary, #475569);
+                    overflow-wrap: anywhere;
+                  }
+                  body[data-ds-dark-theme] .dsh-au-sn-row {
+                    color: var(--dsw-alias-label-secondary, #cbd5e1);
+                  }
+                  .dsh-au-sn-body {
+                    flex: 1 1 auto;
+                    min-width: 0;
+                    overflow-wrap: anywhere;
                   }
                   .dsh-au-ps-head {
                     display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap;
@@ -27393,7 +29072,7 @@ window.__ModuleLoader__.load({
                     color: var(--dsw-alias-label-tertiary, #94a3b8);
                   }
                   @media (prefers-reduced-motion: reduce) {
-                    .dsh-au-pr-chevron, .dsh-au-pr-toggle-btn, .dsh-au-pr-toggle-all { transition: none !important; }
+                    .dsh-au-pr-chevron, .dsh-au-pr-row.is-clickable, .dsh-au-pr-toggle-btn, .dsh-au-pr-toggle-all, .dsh-au-pr-q-option, .dsh-au-pr-opt-code { transition: none !important; }
                   }
                 `;
             }
@@ -27427,12 +29106,17 @@ window.__ModuleLoader__.load({
                 const closeIdx = content.indexOf('**', 2);
                 if (closeIdx > 2) {
                     const label = content.slice(2, closeIdx).trim();
-                    const rest = content.slice(closeIdx + 2).trimStart();
+                    const afterBold = content.slice(closeIdx + 2);
+                    const rest = afterBold.trimStart();
+                    if (!rest) return { label, summary: '' };
                     if (rest.startsWith('：') || rest.startsWith(':')) {
                         return { label, summary: rest.slice(1).trim() };
                     }
-                    if (!rest) return { label, summary: '' };
-                    return { label, summary: rest };
+                    if (/^(?:—|–|-{1,2})\s+/.test(rest)) {
+                        return { label, summary: rest.replace(/^(?:—|–|-{1,2})\s+/, '').trim() };
+                    }
+                    // 加粗后紧跟逗号/句号/续句文字（如「**已完成**，核心改动见…」），属于同一句自然排版，不硬拆为两行。
+                    return { label: '', summary: content };
                 }
             }
             const cnIdx = content.indexOf('：');
@@ -27466,6 +29150,113 @@ window.__ModuleLoader__.load({
             return trimmed;
         }
 
+        function extractQuestionInfo(rawPrompt) {
+            const prompt = String(rawPrompt || '').trim();
+            if (!prompt) return null;
+            const plain = prompt.replace(/\*\*/g, '').trim();
+            if (!plain) return null;
+            const numMatch = plain.match(/^(\d+)(?:[、：:）)]|\.(?!\d))/);
+            if (numMatch) {
+                return {
+                    explicitTag: true,
+                    tag: numMatch[1].replace(/^0+(?=\d)/, ''),
+                    prompt,
+                };
+            }
+            const qMatch = plain.match(/^Q(\d+)(?=$|[^A-Za-z0-9_])/i);
+            return {
+                explicitTag: Boolean(qMatch),
+                tag: qMatch ? qMatch[1].replace(/^0+(?=\d)/, '') : '',
+                prompt,
+            };
+        }
+
+        function stripLegacyQuestionPrefix(rawPrompt) {
+            return String(rawPrompt || '')
+                .trim()
+                .replace(/^(\*{0,2})\s*q(?=\d+(?:$|[.、：:）)\s]))/i, '$1');
+        }
+
+        function stripInlineMarkdownToPlain(text) {
+            return String(text || '')
+                .replace(/\[([^\]]+)\]\((?:[^)]+)\)/g, '$1')
+                .replace(/\*\*/g, '')
+                .replace(/`/g, '')
+                .replace(/\s+/g, ' ')
+                .trim();
+        }
+
+        function parseQuestionOption(rawOption, questionTag = '') {
+            const source = String(rawOption || '').trim().replace(/^[-*]\s+/, '').trim();
+            const isRecommended = /（推荐）|\(推荐\)|\(recommended\)/i.test(source)
+                || /\*\*[^*]*(?:推荐|recommended)[^*]*\*\*/i.test(source);
+            const normalizedTag = String(questionTag || '').trim();
+
+            let letter = '';
+            let body = source;
+            let strippedRecommend = false;
+
+            const boldPrefixMatch = source.match(/^\*\*([^*]+)\*\*\s*(.*)$/);
+            if (boldPrefixMatch) {
+                const boldInner = boldPrefixMatch[1].trim();
+                const afterBold = boldPrefixMatch[2].trim();
+                const innerMatch = boldInner.match(/^([A-Za-z])(?:\s*(?:（([^）]*)）|\(([^)]*)\)))?\s*[：:、.）)]?$/);
+                if (innerMatch) {
+                    letter = innerMatch[1].toUpperCase();
+                    const parenText = (innerMatch[2] || innerMatch[3] || '').trim();
+                    if (/推荐|recommended/i.test(parenText)) strippedRecommend = true;
+                    body = afterBold.replace(/^[：:、.]\s*/, '').trim();
+                }
+            }
+
+            if (!letter) {
+                const recPrefixMatch = source.match(/^([A-Za-z])\s*(?:（([^）]*)）|\(([^)]*)\))\s*(?:[：:、.]\s*)?(.*)$/);
+                if (recPrefixMatch && /推荐|recommended/i.test(recPrefixMatch[2] || recPrefixMatch[3] || '')) {
+                    letter = recPrefixMatch[1].toUpperCase();
+                    strippedRecommend = true;
+                    body = String(recPrefixMatch[4] || '').trim();
+                }
+            }
+
+            if (!letter) {
+                const plainPrefixMatch = source.match(/^([A-Za-z])\s*[：:、.）)]\s*(.*)$/);
+                if (plainPrefixMatch) {
+                    letter = plainPrefixMatch[1].toUpperCase();
+                    body = String(plainPrefixMatch[2] || '').trim();
+                    const bodyRecMatch = body.match(/^(?:（(?:推荐|recommended)）|\((?:推荐|recommended)\))\s*(?:[：:、.]\s*)?(.*)$/i);
+                    if (bodyRecMatch) {
+                        strippedRecommend = true;
+                        body = String(bodyRecMatch[1] || '').trim();
+                    }
+                }
+            }
+
+            const code = letter ? (normalizedTag ? `${normalizedTag}${letter}` : letter) : '';
+            const token = code || stripInlineMarkdownToPlain(source);
+            return {
+                raw: source,
+                letter,
+                code,
+                token,
+                body,
+                isRecommended,
+                strippedRecommend,
+            };
+        }
+
+        function formatOptionInsertPayload(token, draft = '', span = null) {
+            const clean = String(token || '').trim();
+            if (!clean) return '';
+            const current = typeof draft === 'string' ? draft : '';
+            if (span && typeof span.start === 'number' && span.start >= 0 && span.start <= current.length) {
+                const before = current.slice(0, span.start);
+                if (!before || /\s$/.test(before)) return clean;
+                return ` ${clean}`;
+            }
+            if (!current || /\s$/.test(current)) return clean;
+            return ` ${clean}`;
+        }
+
         function parsePlainReport(code) {
             const normalized = String(code ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
             const lines = normalized.split('\n');
@@ -27473,6 +29264,28 @@ window.__ModuleLoader__.load({
             let mode = 'done';
             const items = [];
             let currentItem = null;
+            let currentQuestion = null;
+            let totalQuestions = 0;
+            const usedQuestionTags = new Set();
+
+            const appendQuestion = (qInfo) => {
+                totalQuestions += 1;
+                let tag = qInfo.tag;
+                if (!qInfo.explicitTag) {
+                    let seq = totalQuestions;
+                    while (usedQuestionTags.has(String(seq))) seq += 1;
+                    tag = String(seq);
+                }
+                usedQuestionTags.add(tag);
+                const question = {
+                    id: `q-${totalQuestions - 1}`,
+                    tag,
+                    prompt: qInfo.prompt,
+                    options: [],
+                };
+                currentItem.questions.push(question);
+                currentQuestion = question;
+            };
 
             for (const rawLine of lines) {
                 if (!rawLine || !rawLine.trim()) continue;
@@ -27481,18 +29294,49 @@ window.__ModuleLoader__.load({
                 if (!trimmed) continue;
 
                 if (currentItem && (indent >= 2 || (rawLine[0] === '\t' && indent >= 1))) {
+                    if (trimmed.startsWith('>')) {
+                        currentQuestion = null;
+                        const detailText = trimmed.slice(1).trim();
+                        if (detailText) currentItem.details.push(detailText);
+                        continue;
+                    }
+                    if (trimmed === '?') continue;
+                    if (trimmed.startsWith('? ')) {
+                        const qInfo = extractQuestionInfo(trimmed.slice(2));
+                        if (!qInfo) continue;
+                        appendQuestion(qInfo);
+                        continue;
+                    }
+                    if (trimmed.startsWith('- ') || trimmed.startsWith('* ')) {
+                        const listBody = trimmed.slice(2).trim();
+                        if (!listBody) continue;
+                        const qInfo = extractQuestionInfo(listBody);
+                        if (qInfo && qInfo.explicitTag) {
+                            appendQuestion(qInfo);
+                            continue;
+                        }
+                        if (currentQuestion) {
+                            currentQuestion.options.push(listBody);
+                            continue;
+                        }
+                        currentItem.details.push(listBody);
+                        continue;
+                    }
+                    currentQuestion = null;
                     const detailText = stripDetailPrefix(trimmed);
                     if (detailText) currentItem.details.push(detailText);
                     continue;
                 }
 
                 if (currentItem && trimmed.startsWith('>')) {
+                    currentQuestion = null;
                     const detailText = trimmed.slice(1).trim();
                     if (detailText) currentItem.details.push(detailText);
                     continue;
                 }
 
                 if (trimmed.startsWith('- ') || trimmed.startsWith('* ')) {
+                    currentQuestion = null;
                     const { label, summary } = splitItemContent(trimmed.slice(2));
                     if (!label && !summary) continue;
                     currentItem = {
@@ -27500,6 +29344,7 @@ window.__ModuleLoader__.load({
                         label,
                         summary,
                         details: [],
+                        questions: [],
                     };
                     items.push(currentItem);
                     continue;
@@ -27512,12 +29357,15 @@ window.__ModuleLoader__.load({
                 }
             }
 
+            const questionCount = items.reduce((sum, item) => sum + item.questions.length, 0);
             return {
                 valid: items.length > 0,
                 title,
                 mode,
                 items,
                 hasAnyDetails: items.some((item) => item.details.length > 0),
+                questionCount,
+                hasAnyQuestions: questionCount > 0,
             };
         }
 
@@ -27718,6 +29566,9 @@ window.__ModuleLoader__.load({
                                     href: target,
                                     target: '_blank',
                                     rel: 'noopener noreferrer',
+                                    onClick: (ev) => {
+                                        ev?.stopPropagation?.();
+                                    },
                                 }, label));
                             } else if (isUnsafeHref(target) || !target) {
                                 pushText(label);
@@ -27750,6 +29601,30 @@ window.__ModuleLoader__.load({
             return nodes;
         }
 
+        function resolveDetailTagTone(tag) {
+            const text = String(tag || '');
+            if (/(?:盲区|未覆盖|局限|留意|注意)/.test(text)) return 'is-warn';
+            if (/(?:风险|副作用|回退|警告)/.test(text)) return 'is-danger';
+            if (/(?:实测|验证|通过|结果)/.test(text)) return 'is-ok';
+            return 'is-neutral';
+        }
+
+        function parseDetailTagLine(line) {
+            const text = String(line || '').trim();
+            if (!text.startsWith('**')) return null;
+            const closeIdx = text.indexOf('**', 2);
+            if (closeIdx <= 2) return null;
+            const tag = text.slice(2, closeIdx).trim();
+            if (!tag) return null;
+            const rest = text.slice(closeIdx + 2).trimStart();
+            if (!rest.startsWith('：') && !rest.startsWith(':')) return null;
+            return {
+                tag,
+                body: rest.slice(1).trim(),
+                tone: resolveDetailTagTone(tag),
+            };
+        }
+
         function renderDetailLines(details, handlers) {
             const linkOpts = typeof handlers === 'function'
                 ? { onCopyPath: handlers }
@@ -27757,6 +29632,43 @@ window.__ModuleLoader__.load({
             const segments = [];
             let listBuffer = [];
             let codeBuffer = null;
+
+            const renderDetailEntry = (entry, idx) => {
+                const parsedTag = entry.text ? parseDetailTagLine(entry.text) : null;
+                const itemToneClass = parsedTag && (parsedTag.tone === 'is-warn' || parsedTag.tone === 'is-danger')
+                    ? parsedTag.tone
+                    : '';
+                const itemClass = [
+                    'dsh-au-pr-detail-item',
+                    itemToneClass,
+                    !entry.text && entry.subitems.length > 0 ? 'is-sublist-only' : '',
+                ].filter(Boolean).join(' ');
+                const contentNodes = [];
+                if (parsedTag) {
+                    contentNodes.push(
+                        h('span', { key: 'tag', className: `dsh-au-pr-detail-tag ${parsedTag.tone}` }, parsedTag.tag)
+                    );
+                    if (parsedTag.body) {
+                        contentNodes.push(...renderInlineRichText(parsedTag.body, linkOpts));
+                    }
+                } else if (entry.text) {
+                    contentNodes.push(...renderInlineRichText(entry.text, linkOpts));
+                }
+                if (entry.subitems.length > 0) {
+                    contentNodes.push(
+                        h(
+                            'ul',
+                            { key: 'sublist', className: 'dsh-au-pr-sublist' },
+                            entry.subitems.map((sub, sIdx) => h(
+                                'li',
+                                { key: `sub-${sIdx}`, className: 'dsh-au-pr-subitem' },
+                                ...renderInlineRichText(sub, linkOpts)
+                            ))
+                        )
+                    );
+                }
+                return h('li', { key: `li-${idx}`, className: itemClass }, ...contentNodes);
+            };
 
             const flushList = () => {
                 if (listBuffer.length === 0) return;
@@ -27766,11 +29678,7 @@ window.__ModuleLoader__.load({
                     h(
                         'ul',
                         { key: `ul-${segments.length}`, className: 'dsh-au-pr-detail-list' },
-                        items.map((line, idx) => h(
-                            'li',
-                            { key: `li-${idx}`, className: 'dsh-au-pr-detail-item' },
-                            ...renderInlineRichText(line, linkOpts)
-                        ))
+                        items.map((entry, idx) => renderDetailEntry(entry, idx))
                     )
                 );
             };
@@ -27788,7 +29696,8 @@ window.__ModuleLoader__.load({
                 );
             };
 
-            for (const line of details) {
+            for (const rawLine of (Array.isArray(details) ? details : [])) {
+                const line = String(rawLine ?? '');
                 if (line.startsWith('```')) {
                     if (codeBuffer === null) {
                         flushList();
@@ -27800,8 +29709,16 @@ window.__ModuleLoader__.load({
                 }
                 if (codeBuffer !== null) {
                     codeBuffer.push(line);
+                } else if (line.startsWith('- ') || line.startsWith('* ')) {
+                    const subText = line.slice(2).trim();
+                    if (!subText) continue;
+                    if (listBuffer.length === 0) {
+                        listBuffer.push({ text: '', subitems: [subText] });
+                    } else {
+                        listBuffer[listBuffer.length - 1].subitems.push(subText);
+                    }
                 } else {
-                    listBuffer.push(line);
+                    listBuffer.push({ text: line, subitems: [] });
                 }
             }
             flushCode();
@@ -27812,7 +29729,7 @@ window.__ModuleLoader__.load({
         function ChevronIcon() {
             return h(
                 'svg',
-                { viewBox: '0 0 16 16', width: 12, height: 12, fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, 'aria-hidden': 'true' },
+                { viewBox: '0 0 16 16', width: 14, height: 14, fill: 'none', stroke: 'currentColor', strokeWidth: 1.9, 'aria-hidden': 'true' },
                 h('path', { d: 'M6 4l4 4-4 4', strokeLinecap: 'round', strokeLinejoin: 'round' })
             );
         }
@@ -27852,8 +29769,281 @@ window.__ModuleLoader__.load({
             return { copyFeedback, handleCopyPath };
         }
 
+        function isInteractiveLinkEvent(ev) {
+            const target = ev?.target;
+            if (!target || typeof target.closest !== 'function') return false;
+            return Boolean(target.closest('a, button, input, textarea, select, .dsh-au-pr-file-link'));
+        }
+
+        function hasActiveTextSelection() {
+            const win = typeof window !== 'undefined' ? window : globalThis.window;
+            try {
+                return Boolean(String(win?.getSelection?.()?.toString?.() || '').trim());
+            } catch {
+                return false;
+            }
+        }
+
+        function OptionChoiceGroup(props = {}) {
+            const {
+                questions = [],
+                onOpenFile = null,
+                onCopyPath = null,
+                insertOptionText = null,
+                submitComposer = null,
+                inputActions = null,
+                focusComposer = null,
+                onOptionFeedback = null,
+                confirmSendWindowMs = 0,
+                now = () => Date.now(),
+                className = '',
+            } = props || {};
+
+            const [insertedKey, setInsertedKey] = useState('');
+            const [feedbackText, setFeedbackText] = useState('');
+            const feedbackTimerRef = useRef(null);
+            const armedOptionRef = useRef(null);
+
+            useEffect(() => {
+                ensureStyles();
+                return () => {
+                    armedOptionRef.current = null;
+                    if (feedbackTimerRef.current && typeof clearTimeout === 'function') {
+                        clearTimeout(feedbackTimerRef.current);
+                        feedbackTimerRef.current = null;
+                    }
+                };
+            }, []);
+
+            const scheduleClearFeedback = (durationMs = 1400) => {
+                if (feedbackTimerRef.current && typeof clearTimeout === 'function') {
+                    clearTimeout(feedbackTimerRef.current);
+                    feedbackTimerRef.current = null;
+                }
+                if (typeof setTimeout === 'function') {
+                    feedbackTimerRef.current = setTimeout(() => {
+                        feedbackTimerRef.current = null;
+                        armedOptionRef.current = null;
+                        setInsertedKey('');
+                        setFeedbackText('');
+                    }, durationMs);
+                    if (typeof feedbackTimerRef.current?.unref === 'function') {
+                        feedbackTimerRef.current.unref();
+                    }
+                }
+            };
+
+            const triggerFeedback = (optKey, text, durationMs = 1400) => {
+                setInsertedKey(optKey);
+                setFeedbackText(text);
+                scheduleClearFeedback(durationMs);
+            };
+
+            const canDoubleClickSend = Number(confirmSendWindowMs) > 0
+                && (typeof submitComposer === 'function' || typeof inputActions?.submit === 'function');
+
+            const markInserted = (optKey, token) => {
+                if (canDoubleClickSend) {
+                    const windowMs = Number(confirmSendWindowMs);
+                    armedOptionRef.current = {
+                        key: optKey,
+                        token,
+                        expiresAt: now() + windowMs,
+                    };
+                    triggerFeedback(optKey, '已上屏 · 再点发送', windowMs);
+                } else {
+                    armedOptionRef.current = null;
+                    triggerFeedback(optKey, '已上屏 ✓', 1400);
+                }
+            };
+
+            const trySubmitArmed = (optKey) => {
+                if (typeof submitComposer === 'function') {
+                    try {
+                        const res = submitComposer(inputActions);
+                        if (res && res.ok) {
+                            armedOptionRef.current = null;
+                            triggerFeedback(optKey, '已发送 ✓', 1400);
+                            return 'submitted';
+                        }
+                        if (res && res.mode === 'empty-draft') {
+                            armedOptionRef.current = null;
+                            return 'empty-draft';
+                        }
+                    } catch {}
+                }
+                if (inputActions && typeof inputActions.submit === 'function') {
+                    try {
+                        inputActions.submit();
+                        armedOptionRef.current = null;
+                        triggerFeedback(optKey, '已发送 ✓', 1400);
+                        return 'submitted';
+                    } catch {}
+                }
+                armedOptionRef.current = null;
+                return 'unavailable';
+            };
+
+            const fallbackCopyOption = (optKey, token) => {
+                armedOptionRef.current = null;
+                void copyPathSafely(token);
+                const msg = `已复制 ${token}`;
+                triggerFeedback(optKey, msg, 1400);
+                if (typeof onOptionFeedback === 'function') onOptionFeedback(msg);
+            };
+
+            const handlePickOption = (optKey, token) => {
+                if (!token || hasActiveTextSelection()) return;
+
+                // 若在 5 秒确认窗口内再次点击同一选项，直接触发发送，不再重复插入选项文本。
+                const armed = armedOptionRef.current;
+                if (canDoubleClickSend && armed && armed.key === optKey && now() <= armed.expiresAt) {
+                    const submitOutcome = trySubmitArmed(optKey);
+                    if (submitOutcome === 'submitted') return;
+                    if (submitOutcome === 'unavailable') {
+                        triggerFeedback(optKey, '请按回车发送', 1400);
+                        return;
+                    }
+                    // 草稿已被用户清空（empty-draft）：回落为重新上屏并开启新一轮 5 秒窗口。
+                }
+
+                armedOptionRef.current = null;
+
+                if (typeof insertOptionText === 'function') {
+                    let result;
+                    try {
+                        result = insertOptionText(token, inputActions);
+                    } catch {
+                        result = { ok: false };
+                    }
+                    if (result && typeof result.then === 'function') {
+                        void result.then((resolved) => {
+                            if (resolved && resolved.ok) {
+                                markInserted(optKey, token);
+                            } else {
+                                fallbackCopyOption(optKey, token);
+                            }
+                        }, () => {
+                            fallbackCopyOption(optKey, token);
+                        });
+                        return;
+                    }
+                    if (result && result.ok) {
+                        markInserted(optKey, token);
+                        return;
+                    }
+                }
+
+                if (inputActions && typeof inputActions.captureInsertion === 'function' && typeof inputActions.insertText === 'function') {
+                    try {
+                        const span = inputActions.captureInsertion();
+                        const draft = typeof inputActions.getDraft === 'function' ? inputActions.getDraft() : '';
+                        const payload = formatOptionInsertPayload(token, draft, span);
+                        const applied = inputActions.insertText(payload, span);
+                        if (applied !== false) {
+                            if (typeof focusComposer === 'function') {
+                                try { focusComposer(); } catch {}
+                            }
+                            markInserted(optKey, token);
+                            return;
+                        }
+                    } catch {}
+                }
+
+                fallbackCopyOption(optKey, token);
+            };
+
+            if (!Array.isArray(questions) || questions.length === 0) return null;
+
+            const groupClass = className ? `dsh-au-pr-q-group ${className}` : 'dsh-au-pr-q-group';
+            return h(
+                'div',
+                { className: groupClass },
+                questions.map((q) => {
+                    const displayPrompt = stripLegacyQuestionPrefix(q.prompt);
+                    const plainPrompt = displayPrompt.replace(/\*\*/g, '').trim();
+                    const hasExplicitNum = /^\d+(?:[、：:）)]|\.(?!\d))/.test(plainPrompt);
+                    const hasOptions = Array.isArray(q.options) && q.options.length > 0;
+                    return h(
+                        'div',
+                        { key: q.id, className: 'dsh-au-pr-q-item' },
+                        (displayPrompt || q.tag)
+                            ? h(
+                                'div',
+                                { className: 'dsh-au-pr-q-prompt' },
+                                (!hasExplicitNum && q.tag)
+                                    ? h('span', { className: 'dsh-au-pr-q-tag' }, q.tag)
+                                    : null,
+                                displayPrompt
+                                    ? renderInlineRichText(displayPrompt, { onOpenFile, onCopyPath })
+                                    : null
+                            )
+                            : null,
+                        hasOptions
+                            ? h(
+                                'ul',
+                                { className: 'dsh-au-pr-q-options' },
+                                q.options.map((opt, optIdx) => {
+                                    const optKey = `${q.id}-opt-${optIdx}`;
+                                    const parsedOpt = parseQuestionOption(opt, q.tag);
+                                    const isInserted = insertedKey === optKey && Boolean(feedbackText);
+                                    const bodyText = parsedOpt.body || (parsedOpt.code ? '' : parsedOpt.raw);
+                                    const showRecCorner = Boolean(parsedOpt.strippedRecommend || parsedOpt.isRecommended);
+                                    const itemClass = [
+                                        'dsh-au-pr-q-option',
+                                        parsedOpt.isRecommended ? 'is-recommended' : '',
+                                        showRecCorner ? 'has-rec-corner' : '',
+                                        isInserted ? 'is-inserted' : '',
+                                    ].filter(Boolean).join(' ');
+                                    const pillLabel = parsedOpt.code || '填入';
+                                    return h(
+                                        'li',
+                                        {
+                                            key: optKey,
+                                            className: itemClass,
+                                            'data-option-code': parsedOpt.code || undefined,
+                                            onClick: (ev) => {
+                                                if (isInteractiveLinkEvent(ev)) return;
+                                                handlePickOption(optKey, parsedOpt.token);
+                                            },
+                                        },
+                                        h(
+                                            'button',
+                                            {
+                                                type: 'button',
+                                                className: 'dsh-au-pr-opt-code',
+                                                title: `点击上屏：${parsedOpt.token}`,
+                                                onClick: (ev) => {
+                                                    ev?.stopPropagation?.();
+                                                    handlePickOption(optKey, parsedOpt.token);
+                                                },
+                                            },
+                                            pillLabel
+                                        ),
+                                        bodyText
+                                            ? h(
+                                                'span',
+                                                { className: 'dsh-au-pr-opt-body' },
+                                                ...renderInlineRichText(bodyText, { onOpenFile, onCopyPath })
+                                            )
+                                            : null,
+                                        isInserted
+                                            ? h('span', { className: 'dsh-au-pr-opt-feedback', role: 'status' }, feedbackText)
+                                            : null,
+                                        showRecCorner
+                                            ? h('span', { className: 'dsh-au-pr-opt-rec' }, '推荐')
+                                            : null
+                                    );
+                                })
+                            )
+                            : null
+                    );
+                })
+            );
+        }
+
         function FenceLayer(props = {}) {
-            const { code, streaming, children, openFile } = props || {};
+            const { code, streaming, children, openFile, insertOptionText, inputActions, focusComposer } = props || {};
             const features = typeof useFeatures === 'function' ? useFeatures() : { plainReportCard: false };
             const enabled = features?.plainReportCard === true;
 
@@ -27907,7 +30097,10 @@ window.__ModuleLoader__.load({
                         'div',
                         { className: 'dsh-au-pr-head-left' },
                         h('span', { className: `dsh-au-pr-badge${parsed.mode === 'readonly' ? ' is-readonly' : ''}` }, badgeText),
-                        h('span', { className: 'dsh-au-pr-title' }, cardTitle)
+                        h('span', { className: 'dsh-au-pr-title' }, cardTitle),
+                        parsed.questionCount > 0
+                            ? h('span', { className: 'dsh-au-pr-q-summary' }, `含 ${parsed.questionCount} 项待拍板`)
+                            : null
                     ),
                     (copyFeedback || parsed.hasAnyDetails)
                         ? h(
@@ -27935,8 +30128,9 @@ window.__ModuleLoader__.load({
                     { className: 'dsh-au-pr-list' },
                     parsed.items.map((item) => {
                         const hasDetails = item.details.length > 0;
+                        const hasQuestions = item.questions.length > 0;
                         const isExpanded = hasDetails && expandedIds.has(item.id);
-                        // 仅把折叠按钮做成 button，整行标题与大白话正文保留为普通 div，确保未展开时也能自由划词。
+                        // 保持整行标题与正文为普通 div（而非 button），有细节时支持整行单击展开/收起，同时保留自由划词与文件链接点击。
                         const toggleBtn = hasDetails
                             ? h(
                                 'button',
@@ -27944,40 +30138,74 @@ window.__ModuleLoader__.load({
                                     type: 'button',
                                     className: 'dsh-au-pr-toggle-btn',
                                     'aria-expanded': isExpanded,
-                                    onClick: () => toggleItem(item.id),
+                                    'aria-label': isExpanded ? '收起细节' : '展开细节',
+                                    title: isExpanded ? '收起细节' : '展开细节',
+                                    onClick: (ev) => {
+                                        ev?.stopPropagation?.();
+                                        toggleItem(item.id);
+                                    },
                                 },
-                                h('span', null, isExpanded ? '收起细节' : '展开细节'),
                                 h('span', { className: 'dsh-au-pr-chevron' }, h(ChevronIcon))
                             )
                             : null;
+                        const qBadgeNode = hasQuestions
+                            ? h('span', { className: 'dsh-au-pr-q-badge' }, `待拍板 ${item.questions.map((q) => q.tag).join('/')}`)
+                            : null;
+                        const labelNodes = item.label
+                            ? renderInlineRichText(item.label, { onOpenFile, onCopyPath: handleCopyPath })
+                            : [];
                         const summaryNode = item.summary
                             ? h('div', { className: 'dsh-au-pr-summary' }, ...renderInlineRichText(item.summary, { onOpenFile, onCopyPath: handleCopyPath }))
+                            : null;
+                        const detailsNode = isExpanded
+                            ? h(
+                                'div',
+                                { className: 'dsh-au-pr-details' },
+                                ...renderDetailLines(item.details, { onOpenFile, onCopyPath: handleCopyPath })
+                            )
+                            : null;
+                        const qboxNode = hasQuestions
+                            ? h(
+                                'div',
+                                { className: 'dsh-au-pr-qbox' },
+                                h(OptionChoiceGroup, {
+                                    questions: item.questions,
+                                    onOpenFile,
+                                    onCopyPath: handleCopyPath,
+                                    insertOptionText,
+                                    inputActions,
+                                    focusComposer,
+                                })
+                            )
                             : null;
                         return h(
                             'div',
                             { key: item.id, className: 'dsh-au-pr-item' },
                             h(
                                 'div',
-                                { className: `dsh-au-pr-row${hasDetails ? '' : ' is-static'}` },
+                                {
+                                    className: `dsh-au-pr-row${hasDetails ? ' is-clickable' : ' is-static'}`,
+                                    onClick: hasDetails
+                                        ? (ev) => {
+                                            if (hasActiveTextSelection() || isInteractiveLinkEvent(ev)) return;
+                                            toggleItem(item.id);
+                                        }
+                                        : undefined,
+                                },
                                 item.label
                                     ? h(
                                         'div',
                                         { className: 'dsh-au-pr-row-head' },
-                                        h('div', { className: 'dsh-au-pr-label' }, item.label),
+                                        h('div', { className: 'dsh-au-pr-label' }, ...labelNodes, qBadgeNode),
                                         toggleBtn
                                     )
-                                    : (hasDetails
-                                        ? h('div', { className: 'dsh-au-pr-row-head' }, summaryNode, toggleBtn)
+                                    : ((hasDetails || hasQuestions)
+                                        ? h('div', { className: 'dsh-au-pr-row-head' }, summaryNode, qBadgeNode, toggleBtn)
                                         : null),
-                                item.label ? summaryNode : (hasDetails ? null : summaryNode)
+                                item.label ? summaryNode : ((hasDetails || hasQuestions) ? null : summaryNode)
                             ),
-                            isExpanded
-                                ? h(
-                                    'div',
-                                    { className: 'dsh-au-pr-details' },
-                                    ...renderDetailLines(item.details, { onOpenFile, onCopyPath: handleCopyPath })
-                                )
-                                : null
+                            detailsNode,
+                            qboxNode
                         );
                     })
                 )
@@ -28179,24 +30407,299 @@ window.__ModuleLoader__.load({
             );
         }
 
+        function parsePlainOptions(code) {
+            const normalized = String(code ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+            const lines = normalized.split('\n');
+            let title = '';
+            const questions = [];
+            const hints = [];
+            let currentQuestion = null;
+            const usedTags = new Set();
+
+            const appendQuestion = (qInfo) => {
+                const bodyAfterTag = qInfo.prompt
+                    .replace(/\*\*/g, '')
+                    .replace(/^(?:Q?\d+)\s*[.、：:）)]?\s*/i, '')
+                    .trim();
+                if (!bodyAfterTag) return;
+                let tag = qInfo.tag;
+                if (!qInfo.explicitTag) {
+                    let seq = questions.length + 1;
+                    while (usedTags.has(String(seq))) seq += 1;
+                    tag = String(seq);
+                }
+                usedTags.add(tag);
+                const question = {
+                    id: `opt-q-${questions.length}`,
+                    tag,
+                    prompt: qInfo.prompt,
+                    options: [],
+                };
+                questions.push(question);
+                currentQuestion = question;
+            };
+
+            for (const rawLine of lines) {
+                if (!rawLine || !rawLine.trim()) continue;
+                const trimmed = rawLine.trim();
+
+                if (trimmed.startsWith('>')) {
+                    currentQuestion = null;
+                    const hintText = trimmed.slice(1).trim();
+                    if (hintText) hints.push(hintText);
+                    continue;
+                }
+
+                if (trimmed === '?') continue;
+                if (trimmed.startsWith('? ')) {
+                    const qInfo = extractQuestionInfo(trimmed.slice(2));
+                    if (qInfo) appendQuestion(qInfo);
+                    continue;
+                }
+
+                if (trimmed.startsWith('- ') || trimmed.startsWith('* ')) {
+                    const body = trimmed.slice(2).trim();
+                    if (!body || !body.replace(/\*/g, '').trim()) continue;
+                    const qInfo = extractQuestionInfo(body);
+                    if (qInfo && qInfo.explicitTag) {
+                        appendQuestion(qInfo);
+                        continue;
+                    }
+                    if (!currentQuestion) {
+                        const fallbackTag = usedTags.has('1') ? '' : '1';
+                        if (fallbackTag) usedTags.add(fallbackTag);
+                        currentQuestion = {
+                            id: `opt-q-${questions.length}`,
+                            tag: fallbackTag,
+                            prompt: '',
+                            options: [],
+                        };
+                        questions.push(currentQuestion);
+                    }
+                    currentQuestion.options.push(body);
+                    continue;
+                }
+
+                if (questions.length === 0) {
+                    const header = parseHeaderField(trimmed);
+                    if (header?.field === 'title') {
+                        title = header.value;
+                        continue;
+                    }
+                }
+
+                const qInfo = extractQuestionInfo(trimmed);
+                if (qInfo && qInfo.explicitTag) {
+                    appendQuestion(qInfo);
+                }
+            }
+
+            return {
+                valid: questions.length > 0,
+                title,
+                questions,
+                hints,
+            };
+        }
+
+        function OptionsFenceLayer(props = {}) {
+            const { code, streaming, children, openFile, insertOptionText, submitComposer, inputActions, focusComposer, now } = props || {};
+            const features = typeof useFeatures === 'function' ? useFeatures() : { plainReportCard: false };
+            const enabled = features?.plainReportCard === true;
+            const { copyFeedback, handleCopyPath } = useCopyFeedback();
+
+            const parsed = useMemo(() => parsePlainOptions(code), [code]);
+
+            if (!enabled || !parsed.valid) {
+                return children !== undefined ? children : null;
+            }
+
+            const onOpenFile = typeof openFile === 'function' ? openFile : null;
+            const cardTitle = parsed.title || '下一步';
+
+            return h(
+                'section',
+                {
+                    className: 'dsh-au-po-card',
+                    'data-au-options': '1',
+                    'data-streaming': streaming ? 'true' : 'false',
+                },
+                h(
+                    'header',
+                    { className: 'dsh-au-po-head' },
+                    h(
+                        'div',
+                        { className: 'dsh-au-po-head-left' },
+                        h('span', { className: 'dsh-au-po-badge' }, '下一步'),
+                        cardTitle !== '下一步'
+                            ? h('span', { className: 'dsh-au-po-title' }, cardTitle)
+                            : null
+                    ),
+                    copyFeedback
+                        ? h('span', { className: 'dsh-au-pr-toast', role: 'status' }, copyFeedback)
+                        : null
+                ),
+                h(
+                    'div',
+                    { className: 'dsh-au-po-body' },
+                    h(OptionChoiceGroup, {
+                        questions: parsed.questions,
+                        onOpenFile,
+                        onCopyPath: handleCopyPath,
+                        insertOptionText,
+                        submitComposer,
+                        inputActions,
+                        focusComposer,
+                        confirmSendWindowMs: 5000,
+                        now,
+                    })
+                ),
+                parsed.hints.length > 0
+                    ? h(
+                        'div',
+                        { className: 'dsh-au-po-hint' },
+                        parsed.hints.map((hint, idx) => h(
+                            'div',
+                            { key: `hint-${idx}` },
+                            ...renderInlineRichText(hint, { onOpenFile, onCopyPath: handleCopyPath })
+                        ))
+                    )
+                    : null
+            );
+        }
+
+        function resolveStepNoteTone(tag, body) {
+            const t = String(tag || '').trim();
+            const b = String(body || '').trim();
+            if (/失败|异常|阻塞|错误|报错|\[!\]/i.test(t)) return 'danger';
+            if (/微调|调整|变更|改道|注意|\[~\]/i.test(t) || /微调为|后续步骤调整/i.test(b)) return 'warn';
+            if (/完成|通过|就绪|搞定|\[x\]/i.test(t)) return 'ok';
+            return 'neutral';
+        }
+
+        function parsePlainStepNote(code) {
+            const normalized = String(code ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+            const lines = normalized.split('\n');
+            const entries = [];
+
+            for (const rawLine of lines) {
+                const trimmed = rawLine.trim();
+                if (!trimmed) continue;
+                const cleaned = trimmed.replace(/^[-*]\s+/, '').trim();
+                if (!cleaned) continue;
+
+                let tag = '';
+                let body = '';
+                const sepMatch = cleaned.match(/^(.{1,24}?)\s*(?:\||：|:(?=\s|$)|—|–)\s*(.*)$/);
+                if (sepMatch) {
+                    tag = sepMatch[1].replace(/\*\*/g, '').trim();
+                    body = sepMatch[2].trim();
+                } else {
+                    const boldMatch = cleaned.match(/^\*\*(.{1,24}?)\*\*\s*(.*)$/);
+                    if (boldMatch) {
+                        tag = boldMatch[1].trim();
+                        body = boldMatch[2].trim();
+                    } else {
+                        const stepPrefix = cleaned.match(/^(第\s*\d+\s*步(?:已完成|完成|微调|调整|异常|失败)?|步骤\s*\d+)(?:\s*[，,]\s*|\s+)(.*)$/);
+                        if (stepPrefix) {
+                            tag = stepPrefix[1].replace(/\s+/g, '');
+                            body = stepPrefix[2].trim();
+                        } else {
+                            tag = cleaned.length <= 16 ? cleaned : '进度';
+                            body = cleaned.length <= 16 ? '' : cleaned;
+                        }
+                    }
+                }
+
+                if (!tag && !body) continue;
+                entries.push({
+                    id: `sn-${entries.length}`,
+                    tag: tag || '进度',
+                    body,
+                    tone: resolveStepNoteTone(tag, body),
+                });
+            }
+
+            return {
+                valid: entries.length > 0,
+                entries,
+            };
+        }
+
+        function StepNoteFenceLayer(props = {}) {
+            const { code, streaming, children, openFile } = props || {};
+            const features = typeof useFeatures === 'function' ? useFeatures() : { plainReportCard: false };
+            const enabled = features?.plainReportCard === true;
+            const { copyFeedback, handleCopyPath } = useCopyFeedback();
+
+            if (!enabled) return children ?? null;
+
+            const parsed = parsePlainStepNote(code);
+            if (!parsed.valid) {
+                if (streaming) return null;
+                return children ?? null;
+            }
+
+            const onOpenFile = typeof openFile === 'function' ? openFile : null;
+            return h(
+                'div',
+                {
+                    className: 'dsh-au-sn-list',
+                    'data-au-step-note': '1',
+                    'data-streaming': streaming ? '1' : '0',
+                },
+                parsed.entries.map((entry) => h(
+                    'div',
+                    { key: entry.id, className: 'dsh-au-sn-row' },
+                    h('span', { className: `dsh-au-pr-detail-tag is-${entry.tone}` }, entry.tag),
+                    entry.body
+                        ? h(
+                            'span',
+                            { className: 'dsh-au-sn-body' },
+                            ...renderInlineRichText(entry.body, { onOpenFile, onCopyPath: handleCopyPath })
+                        )
+                        : null
+                )),
+                copyFeedback
+                    ? h('span', { className: 'dsh-au-pr-toast', role: 'status' }, copyFeedback)
+                    : null
+            );
+        }
+
         return {
             ensureStyles,
             parsePlainReport,
             parsePlainSteps,
+            parsePlainStepNote,
+            parsePlainOptions,
+            parseQuestionOption,
+            formatOptionInsertPayload,
             parseFileLinkTarget,
             buildSessionFileResourceUrl,
             renderInlineRichText,
+            renderDetailLines,
+            OptionChoiceGroup,
             FenceLayer,
             StepsFenceLayer,
+            StepNoteFenceLayer,
+            OptionsFenceLayer,
             helpers: {
                 ensureStyles,
                 parsePlainReport,
                 parsePlainSteps,
+                parsePlainStepNote,
+                parsePlainOptions,
+                parseQuestionOption,
+                formatOptionInsertPayload,
                 parseFileLinkTarget,
                 buildSessionFileResourceUrl,
                 renderInlineRichText,
+                renderDetailLines,
+                OptionChoiceGroup,
                 FenceLayer,
                 StepsFenceLayer,
+                StepNoteFenceLayer,
+                OptionsFenceLayer,
             },
         };
     })();
@@ -30142,6 +32645,125 @@ window.__ModuleLoader__.load({
       };
     }
 
+    function resolveSessionInput(ctx, slotSessionId) {
+      try {
+        let sessionId = typeof slotSessionId === 'string' ? slotSessionId.trim() : '';
+        if (!sessionId) {
+          sessionId = String(readNativeSelectedSessionId(ctx) || '').trim();
+        }
+        if (!sessionId) return null;
+        const sessions = safeCtxService(ctx, 'sessions');
+        if (!sessions || typeof sessions.scope !== 'function') return null;
+        const scoped = sessions.scope(sessionId);
+        if (!scoped || typeof scoped.get !== 'function') return null;
+        const conversation = scoped.get('conversation');
+        const inputSvc = safeProp(conversation, 'input');
+        if (inputSvc && typeof inputSvc.for === 'function') {
+          return inputSvc.for(scoped) || null;
+        }
+        return inputSvc || null;
+      } catch {
+        return null;
+      }
+    }
+
+    function readSessionInputDraft(input) {
+      try {
+        const snap = typeof input?.state?.getSnapshot === 'function' ? input.state.getSnapshot() : null;
+        if (typeof snap?.draft === 'string') return snap.draft;
+      } catch {}
+      try {
+        if (typeof input?.projection?.detectText === 'string') return input.projection.detectText;
+      } catch {}
+      return '';
+    }
+
+    function createInsertOptionHandler(ctx, slotSessionId) {
+      return (rawToken, propInputActions) => {
+        const token = String(rawToken || '').trim();
+        if (!token) return { ok: false, mode: 'empty', text: '' };
+        const input = resolveSessionInput(ctx, slotSessionId);
+        const draft = readSessionInputDraft(input);
+
+        // 优先级 1：组件通过 fence slot 收到的标准 props.inputActions
+        if (
+          propInputActions
+          && typeof propInputActions.captureInsertion === 'function'
+          && typeof propInputActions.insertText === 'function'
+        ) {
+          try {
+            const span = propInputActions.captureInsertion();
+            const payload = plainReportClient.formatOptionInsertPayload(token, draft, span);
+            const applied = propInputActions.insertText(payload, span);
+            if (applied !== false) {
+              try { input?.focus?.(); } catch {}
+              return { ok: true, mode: 'inserted', text: token, payload };
+            }
+          } catch {}
+        }
+
+        // 优先级 2：通过 SessionInput 增量 insertText 或 paste（严禁调用 setDraft）
+        if (input) {
+          const actions = safeProp(input, 'actions');
+          const capture = typeof actions?.captureInsertion === 'function'
+            ? () => actions.captureInsertion()
+            : (typeof input.captureInsertion === 'function' ? () => input.captureInsertion() : null);
+          const insertFn = typeof input.insertText === 'function'
+            ? (payload, span) => input.insertText(payload, span)
+            : (typeof actions?.insertText === 'function' ? (payload, span) => actions.insertText(payload, span) : null);
+
+          if (capture && insertFn) {
+            try {
+              const span = capture();
+              const payload = plainReportClient.formatOptionInsertPayload(token, draft, span);
+              const applied = insertFn(payload, span);
+              if (applied !== false) {
+                try { input?.focus?.(); } catch {}
+                return { ok: true, mode: 'inserted', text: token, payload };
+              }
+            } catch {}
+          }
+
+          if (typeof input.paste === 'function') {
+            try {
+              const payload = plainReportClient.formatOptionInsertPayload(token, draft);
+              input.paste(payload);
+              try { input?.focus?.(); } catch {}
+              return { ok: true, mode: 'pasted', text: token, payload };
+            } catch {}
+          }
+        }
+
+        // 优先级 3：交由组件侧兜底复制到剪贴板并提示
+        return { ok: false, mode: 'unavailable', text: token };
+      };
+    }
+
+    function createSubmitComposerHandler(ctx, slotSessionId) {
+      return (propInputActions) => {
+        const input = resolveSessionInput(ctx, slotSessionId);
+        const draft = readSessionInputDraft(input);
+        if (input && !String(draft || '').trim()) {
+          return { ok: false, mode: 'empty-draft' };
+        }
+        // 优先级 1：组件通过 fence slot 收到的标准 props.inputActions.submit
+        if (propInputActions && typeof propInputActions.submit === 'function') {
+          try {
+            propInputActions.submit();
+            return { ok: true, mode: 'submitted' };
+          } catch {}
+        }
+        // 优先级 2：通过 SessionInput.submit 触发标准提交
+        if (input && typeof input.submit === 'function') {
+          try {
+            input.submit('queue', 'click');
+            return { ok: true, mode: 'submitted' };
+          } catch {}
+        }
+        return { ok: false, mode: 'unavailable' };
+      };
+    }
+
     function registerPlainReportFences(ctx) {
       ctx.effect(() => plainReportClient.ensureStyles(), 'dsh-au: plain report styles');
       ctx.slots.inject('conversation.chat.markdown.fence', () => ctx.slots.register(
@@ -30149,7 +32771,10 @@ window.__ModuleLoader__.load({
           name: 'conversation.chat.markdown.fence',
           key: 'au-report',
           id: 'dsh-au/fence/au-report',
-          inject: (sessionId) => ({ openFile: createOpenFileHandler(ctx, sessionId) }),
+          inject: (sessionId) => ({
+            openFile: createOpenFileHandler(ctx, sessionId),
+            insertOptionText: createInsertOptionHandler(ctx, sessionId),
+          }),
         },
         plainReportClient.FenceLayer
       ));
@@ -30161,6 +32786,28 @@ window.__ModuleLoader__.load({
           inject: (sessionId) => ({ openFile: createOpenFileHandler(ctx, sessionId) }),
         },
         plainReportClient.StepsFenceLayer
+      ));
+      ctx.slots.inject('conversation.chat.markdown.fence', () => ctx.slots.register(
+        {
+          name: 'conversation.chat.markdown.fence',
+          key: 'au-step',
+          id: 'dsh-au/fence/au-step',
+          inject: (sessionId) => ({ openFile: createOpenFileHandler(ctx, sessionId) }),
+        },
+        plainReportClient.StepNoteFenceLayer
+      ));
+      ctx.slots.inject('conversation.chat.markdown.fence', () => ctx.slots.register(
+        {
+          name: 'conversation.chat.markdown.fence',
+          key: 'au-options',
+          id: 'dsh-au/fence/au-options',
+          inject: (sessionId) => ({
+            openFile: createOpenFileHandler(ctx, sessionId),
+            insertOptionText: createInsertOptionHandler(ctx, sessionId),
+            submitComposer: createSubmitComposerHandler(ctx, sessionId),
+          }),
+        },
+        plainReportClient.OptionsFenceLayer
       ));
     }
 
@@ -30390,6 +33037,26 @@ window.__ModuleLoader__.load({
           ? sessList.__dshAuOrigGetSnapshot()
           : sessList?.getSnapshot?.()) || {};
       };
+      const readLocalSessionModel = async () => {
+        try {
+          const sid = readNativeSelectedSessionId(ctx);
+          if (!sid) return null;
+          const uiWs = safeCtxService(ctx, 'uiWorkspace');
+          const dirs = safeCtxService(ctx, 'modelDirectories') || safeProp(uiWs, 'modelDirectories');
+          const dir = typeof dirs?.directoryFor === 'function' ? dirs.directoryFor(sid) : null;
+          const snap = typeof dir?.load === 'function' ? await dir.load() : null;
+          const cur = snap?.current || null;
+          if (cur && (cur.provider || cur.providerId) && (cur.model || cur.modelId)) {
+            const effort = cur.reasoningEffort || cur.reasoning?.effort || cur.reasoning?.default || '';
+            return {
+              provider: String(cur.provider || cur.providerId).trim(),
+              model: String(cur.model || cur.modelId).trim(),
+              ...(effort ? { reasoningEffort: String(effort).trim() } : {}),
+            };
+          }
+        } catch {}
+        return null;
+      };
       ctx.slots.inject('shell.overlay', () =>
         ctx.slots.register(
           {
@@ -30453,26 +33120,7 @@ window.__ModuleLoader__.load({
                 } catch {}
                 return '';
               },
-              readLocalSessionModel: async () => {
-                try {
-                  const sid = readNativeSelectedSessionId(ctx);
-                  if (!sid) return null;
-                  const uiWs = safeCtxService(ctx, 'uiWorkspace');
-                  const dirs = safeCtxService(ctx, 'modelDirectories') || safeProp(uiWs, 'modelDirectories');
-                  const dir = typeof dirs?.directoryFor === 'function' ? dirs.directoryFor(sid) : null;
-                  const snap = typeof dir?.load === 'function' ? await dir.load() : null;
-                  const cur = snap?.current || null;
-                  if (cur && (cur.provider || cur.providerId) && (cur.model || cur.modelId)) {
-                    const effort = cur.reasoningEffort || cur.reasoning?.effort || cur.reasoning?.default || '';
-                    return {
-                      provider: String(cur.provider || cur.providerId).trim(),
-                      model: String(cur.model || cur.modelId).trim(),
-                      ...(effort ? { reasoningEffort: String(effort).trim() } : {}),
-                    };
-                  }
-                } catch {}
-                return null;
-              },
+              readLocalSessionModel,
             }),
           },
           sessionHandoffClient.Overlay
@@ -30492,7 +33140,7 @@ window.__ModuleLoader__.load({
                 workspace.openSession(sessionId);
                 return true;
               },
-              openBridgedLocalSession: async (sessionId) => {
+              openBridgedLocalSession: async (sessionId, opts = {}) => {
                 const workspace = ctx.get?.('uiWorkspace') || ctx.uiWorkspace;
                 if (typeof workspace?.openSession !== 'function') {
                   throw new Error('uiWorkspace.openSession 未就绪');
@@ -30502,13 +33150,14 @@ window.__ModuleLoader__.load({
                   ? sessions.list.__dshAuOrigGetSnapshot()
                   : sessions?.list?.getSnapshot?.();
                 const known = Boolean(origSnap?.byId?.[sessionId] || sessions?.list?.getSnapshot?.()?.byId?.[sessionId]);
-                if (!known && typeof sessions?.refresh === 'function') {
+                if ((!known || opts?.forceRefresh) && typeof sessions?.refresh === 'function') {
                   await sessions.refresh();
                 }
                 workspace.openSession(sessionId);
                 return true;
               },
               readLocalSessionId: () => readNativeSelectedSessionId(ctx),
+              readLocalSessionModel,
               // layout 仅公开 toggle 动作；以宿主稳定 data 属性避免将已折叠的栏误打开。
               collapseSidebar: () => {
                 if (!document.querySelector('[data-sidebar-collapsed]')) ctx.layout.toggleSidebar();

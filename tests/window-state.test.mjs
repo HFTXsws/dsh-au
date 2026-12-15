@@ -272,28 +272,35 @@ test('saveMachineSettingsBackup 重复写入仅 savedAt 不同或未变更内容
   }, machineId);
   assert.equal(first.ok, true);
 
-  // 固定一个旧 updatedAt 在磁盘上，确保后续同毫秒执行也能明确验证未发生覆写
+  // 单机备份进 Git，不写入易变的 updatedAt 与 windowGeometry.savedAt
   const filePath = machineFilePath(machineId);
-  const pinned = JSON.parse(readFileSync(filePath, 'utf8'));
-  pinned.updatedAt = '2020-01-01T00:00:00.000Z';
-  const pinnedRaw = `${JSON.stringify(pinned, null, 2)}\n`;
-  writeFileSync(filePath, pinnedRaw, 'utf8');
+  const firstWritten = JSON.parse(readFileSync(filePath, 'utf8'));
+  assert.equal(Object.hasOwn(firstWritten, 'updatedAt'), false);
+  assert.equal(Object.hasOwn(firstWritten.windowGeometry, 'savedAt'), false);
+  const firstRaw = readFileSync(filePath, 'utf8');
 
-  // 1. 仅 windowGeometry.savedAt 变化：不写盘，不刷新 updatedAt 与 savedAt
+  // 兼容历史遗留含 updatedAt/savedAt 的文件：仅时间戳不同时仍跳过写盘
+  const legacy = {
+    ...firstWritten,
+    updatedAt: '2020-01-01T00:00:00.000Z',
+    windowGeometry: { ...firstWritten.windowGeometry, savedAt: '2026-01-01T00:00:00.000Z' },
+  };
+  const legacyRaw = `${JSON.stringify(legacy, null, 2)}\n`;
+  writeFileSync(filePath, legacyRaw, 'utf8');
+
+  // 1. 仅 windowGeometry.savedAt 变化：不写盘
   const sameGeomNewTs = saveMachineSettingsBackup({
     windowGeometry: { ...initialGeom, savedAt: '2026-11-28T12:00:00.000Z' },
   }, machineId);
   assert.equal(sameGeomNewTs.ok, true);
-  assert.equal(readFileSync(filePath, 'utf8'), pinnedRaw);
-  assert.equal(sameGeomNewTs.payload.updatedAt, '2020-01-01T00:00:00.000Z');
-  assert.equal(sameGeomNewTs.payload.windowGeometry.savedAt, '2026-01-01T00:00:00.000Z');
+  assert.equal(readFileSync(filePath, 'utf8'), legacyRaw);
 
   // 2. 传入其他未变更字段：同样跳过写盘
   const sameFlag = saveMachineSettingsBackup({ disconnectRemotesOnLock: false }, machineId);
   assert.equal(sameFlag.ok, true);
-  assert.equal(readFileSync(filePath, 'utf8'), pinnedRaw);
+  assert.equal(readFileSync(filePath, 'utf8'), legacyRaw);
 
-  // 3. 发生真实窗口尺寸变化：正常写盘并刷新 updatedAt 与 windowGeometry.savedAt
+  // 3. 发生真实窗口尺寸变化（A→B）：正常写盘并剥离旧时间戳；再变回原尺寸（B→A）：字节级零 diff
   const movedGeom = {
     ...initialGeom,
     bounds: { ...initialGeom.bounds, width: 1360 },
@@ -303,8 +310,14 @@ test('saveMachineSettingsBackup 重复写入仅 savedAt 不同或未变更内容
   assert.equal(updated.ok, true);
   const after = JSON.parse(readFileSync(filePath, 'utf8'));
   assert.equal(after.windowGeometry.bounds.width, 1360);
-  assert.equal(after.windowGeometry.savedAt, '2026-11-28T12:05:00.000Z');
-  assert.notEqual(after.updatedAt, '2020-01-01T00:00:00.000Z');
+  assert.equal(Object.hasOwn(after, 'updatedAt'), false);
+  assert.equal(Object.hasOwn(after.windowGeometry, 'savedAt'), false);
+
+  const reverted = saveMachineSettingsBackup({
+    windowGeometry: { ...initialGeom, savedAt: '2026-12-15T02:44:40.096Z' },
+  }, machineId);
+  assert.equal(reverted.ok, true);
+  assert.equal(readFileSync(filePath, 'utf8'), firstRaw);
 
   // 4. 最大化态下同屏出现 Windows 边框 1~8px 坐标抖动：isSameWindowGeometry 判为一致，且备份写盘跳过
   const maxGeomA = {
@@ -325,15 +338,11 @@ test('saveMachineSettingsBackup 重复写入仅 savedAt 不同或未变更内容
   assert.equal(isSameWindowGeometry(maxGeomA, { ...maxGeomJitter, display: SECOND_DISPLAY }), false);
 
   saveMachineSettingsBackup({ windowGeometry: maxGeomA }, machineId);
-  const pinnedMax = JSON.parse(readFileSync(filePath, 'utf8'));
-  pinnedMax.updatedAt = '2020-02-02T00:00:00.000Z';
-  const pinnedMaxRaw = `${JSON.stringify(pinnedMax, null, 2)}\n`;
-  writeFileSync(filePath, pinnedMaxRaw, 'utf8');
+  const pinnedMaxRaw = readFileSync(filePath, 'utf8');
 
   const jitterRes = saveMachineSettingsBackup({ windowGeometry: maxGeomJitter }, machineId);
   assert.equal(jitterRes.ok, true);
   assert.equal(readFileSync(filePath, 'utf8'), pinnedMaxRaw);
-  assert.equal(jitterRes.payload.updatedAt, '2020-02-02T00:00:00.000Z');
 
   // 5. 最大化切换到另一块显示器：真实变化，正常写盘
   const movedDisplayRes = saveMachineSettingsBackup({
