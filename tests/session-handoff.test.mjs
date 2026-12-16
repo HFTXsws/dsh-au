@@ -271,8 +271,15 @@ test('getModelCatalog 读取本机与远程目录、过滤 dsh-au-ext-bridge 并
       if (deviceId === 'demo-remote-1') {
         assert.equal(path, '/api');
         assert.equal(body.type, 'client-request');
-        assert.equal(body.method, 'session/modelCatalog');
+        assert.ok(body.method === 'models/catalog' || body.method === 'session/modelCatalog');
         assert.deepEqual(body.payload, { args: {} });
+        if (body.method === 'models/catalog') {
+          return {
+            type: 'server-response',
+            rpcId: body.rpcId,
+            result: { ok: false, error: { code: 'METHOD_NOT_FOUND', message: 'unknown method models/catalog' } },
+          };
+        }
         return {
           type: 'server-response',
           rpcId: body.rpcId,
@@ -1103,4 +1110,34 @@ test('本机新对话优先调用官方 sessionController.prompt(request, signal
   assert.equal(promptCalls[0].request.sessionId, 'sess-titled-1');
   assert.equal(promptCalls[0].request.mode, 'queue');
   assert.deepEqual(promptCalls[0].request.content, [{ type: 'text', text: '目标：测试新对话自动起标题' }]);
+});
+
+test('DSH 0.3+ 本机优先通过 modelController.catalog() 读取模型目录且不依赖旧 sessionController.modelCatalog', async () => {
+  let modelCtrlCalls = 0;
+  const service = createSessionHandoffService({
+    ctx: {
+      get: (name) => {
+        if (name === 'modelController') {
+          return {
+            catalog: async () => {
+              modelCtrlCalls += 1;
+              return createBaseCatalog();
+            },
+          };
+        }
+        if (name === 'sessionController') {
+          return {};
+        }
+        return null;
+      },
+    },
+    runtimeBridge: {
+      getLocalDevice: () => ({ deviceId: 'dev-local', name: '本机' }),
+    },
+  });
+
+  const res = await service.getModelCatalog({ deviceId: 'local' });
+  assert.equal(res.ok, true);
+  assert.equal(modelCtrlCalls, 1);
+  assert.equal(res.catalog.groups[0].id, 'provider-a');
 });

@@ -204,9 +204,9 @@
 
         // 本机对话：优先匹配真实 workspaceId / 会话归属工作区 / 同目录工作区，再调用原生 uiWorkspace.startSession
         const hostCtx = ctx || rwHelpers?.store?.hostCtx || null;
-        const uiWorkspace = hostCtx?.get?.('uiWorkspace') || hostCtx?.uiWorkspace || null;
-        const workspacesSvc = hostCtx?.get?.('workspaces') || hostCtx?.workspaces || uiWorkspace?.workspaces || null;
-        const sessionsSvc = hostCtx?.get?.('sessions') || hostCtx?.sessions || uiWorkspace?.sessions || null;
+        const uiWorkspace = safeReadCtxService(hostCtx, 'uiWorkspace');
+        const workspacesSvc = safeReadCtxService(hostCtx, 'workspaces') || uiWorkspace?.workspaces || null;
+        const sessionsSvc = safeReadCtxService(hostCtx, 'sessions') || uiWorkspace?.sessions || null;
         const wsList = workspacesSvc?.list || workspacesSvc || null;
         const rawWsSnap = (typeof wsList?.__dshAuOrigGetSnapshot === 'function'
           ? wsList.__dshAuOrigGetSnapshot()

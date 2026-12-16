@@ -135,15 +135,58 @@ window.__ModuleLoader__.load({
 
     const CONTROLLED_FRAME_STYLE_ID = 'dsh-au-controlled-frame-style';
 
+    /** 安全读取 Cordis 服务（优先 ctx.get 免 inject 强校验，兼容单测桩对象直接挂属性）。 */
+    function safeReadCtxService(targetCtx, name) {
+      if (!targetCtx) return null;
+      try {
+        if (typeof targetCtx.get === 'function') {
+          const svc = targetCtx.get(name);
+          if (svc) return svc;
+        }
+      } catch {}
+      try {
+        return targetCtx[name] || null;
+      } catch {
+        return null;
+      }
+    }
+
+    /**
+     * 双向兼容读取 DSH 会话状态表（HostObservable）：
+     * - DSH 0.3+ 由独立插件 @deepseek-ai/dsh-client-ui-session-status 注册为子服务 "uiSession.sessionStatus"；
+     * - DSH 0.2.x 直接挂在 ctx.uiSession.sessionStatus 属性上。
+     */
+    function safeReadSessionStatusStore(targetCtx) {
+      const direct = safeReadCtxService(targetCtx, 'uiSession.sessionStatus');
+      if (direct) return direct;
+      const uiSession = safeReadCtxService(targetCtx, 'uiSession');
+      if (!uiSession) return null;
+      try {
+        return uiSession.sessionStatus || null;
+      } catch {
+        return null;
+      }
+    }
+
+    /** 读取测试桩或普通对象上的非服务字段，避免在 Cordis Context Proxy 上裸读未 inject 属性抛错。 */
+    function safeReadPlainCtxProp(targetCtx, prop) {
+      if (!targetCtx || typeof targetCtx !== 'object') return undefined;
+      try {
+        return targetCtx[prop];
+      } catch {
+        return undefined;
+      }
+    }
+
     /** 读取原生 mainView 的会话 ID，不读 DOM 侧栏或会话内容。 */
     function readNativeSelectedSessionId(ctx) {
       try {
-        const uiWorkspace = ctx?.get?.('uiWorkspace') || ctx?.uiWorkspace;
-        const sessions = ctx?.get?.('sessions') || ctx?.sessions || uiWorkspace?.sessions;
+        const uiWorkspace = safeReadCtxService(ctx, 'uiWorkspace');
+        const sessions = safeReadCtxService(ctx, 'sessions') || uiWorkspace?.sessions;
         const rows = Object.values(sessions?.list?.getSnapshot?.()?.byId || {});
         const retained = rows.find((row) => (row?.retainedBy?.mainView || 0) > 0);
         if (retained?.id || retained?.sessionId) return retained.id || retained.sessionId;
-        const mainViewSid = uiWorkspace?.mainView?.sessionId || ctx?.get?.('layout')?.mainView?.sessionId;
+        const mainViewSid = uiWorkspace?.mainView?.sessionId || safeReadCtxService(ctx, 'layout')?.mainView?.sessionId;
         if (typeof mainViewSid === 'string' && mainViewSid) return mainViewSid;
         return '';
       } catch { return ''; }
@@ -236,7 +279,7 @@ window.__ModuleLoader__.load({
     let controlledNavigationMetadata = {};
 
     function readControlledRawStatusMap(ctx) {
-      const statusStore = (ctx?.get?.('uiSession') || ctx?.uiSession)?.sessionStatus;
+      const statusStore = safeReadSessionStatusStore(ctx);
       const getRawSnap = typeof statusStore?.__dshAuOrigGetSnapshot === 'function'
         ? statusStore.__dshAuOrigGetSnapshot
         : (typeof statusStore?.getSnapshot === 'function' ? statusStore.getSnapshot.bind(statusStore) : null);
@@ -353,11 +396,11 @@ window.__ModuleLoader__.load({
      * 采集受控端实时工作区与会话快照（含 0 会话空工作区与当前选中会话 ID）。
      */
     function extractControlledWorkspacesSnapshot(ctx = controlledClientCtx) {
-      const uiWorkspace = ctx?.get?.('uiWorkspace') || ctx?.uiWorkspace;
-      const workspacesSvc = ctx?.get?.('workspaces') || ctx?.workspaces || uiWorkspace?.workspaces;
-      const sessionsSvc = ctx?.get?.('sessions') || ctx?.sessions || uiWorkspace?.sessions;
-      const uiSessionSvc = ctx?.get?.('uiSession') || ctx?.uiSession;
-      const statusMap = uiSessionSvc?.sessionStatus?.getSnapshot?.() || null;
+      const uiWorkspace = safeReadCtxService(ctx, 'uiWorkspace');
+      const workspacesSvc = safeReadCtxService(ctx, 'workspaces') || uiWorkspace?.workspaces;
+      const sessionsSvc = safeReadCtxService(ctx, 'sessions') || uiWorkspace?.sessions;
+      const statusStore = safeReadSessionStatusStore(ctx);
+      const statusMap = statusStore?.getSnapshot?.() || null;
       const currentSessionId = readNativeSelectedSessionId(ctx);
       const wsSnap = workspacesSvc?.list?.getSnapshot?.() || {};
       const pinnedSet = new Set(Array.isArray(wsSnap.pinnedSessionIds) ? wsSnap.pinnedSessionIds : []);
@@ -741,8 +784,8 @@ window.__ModuleLoader__.load({
         }) || null;
       };
       const resolveOrCreateControlledWorkspace = async (ctx, data = {}, isCurrent = () => true) => {
-        const uiWorkspace = ctx?.get?.('uiWorkspace') || ctx?.uiWorkspace;
-        const workspacesSvc = ctx?.get?.('workspaces') || ctx?.workspaces || uiWorkspace?.workspaces;
+        const uiWorkspace = safeReadCtxService(ctx, 'uiWorkspace');
+        const workspacesSvc = safeReadCtxService(ctx, 'workspaces') || uiWorkspace?.workspaces;
         let matched = findControlledWorkspaceItem(workspacesSvc, data);
         if (matched?.workspaceId) return matched;
         const cleanPath = typeof data.path === 'string' ? data.path.trim() : '';
@@ -789,7 +832,7 @@ window.__ModuleLoader__.load({
           if (appliedFocusRequests.has(data.requestId) || readNativeSelectedSessionId(controlledClientCtx) === data.sessionId) {
             reply('already-selected'); return;
           }
-          const uiWorkspace = controlledClientCtx?.get?.('uiWorkspace') || controlledClientCtx?.uiWorkspace;
+          const uiWorkspace = safeReadCtxService(controlledClientCtx, 'uiWorkspace');
           if (typeof uiWorkspace?.openSession !== 'function') { reply('not-ready'); return; }
           try {
             uiWorkspace.openSession(data.sessionId);
@@ -866,8 +909,8 @@ window.__ModuleLoader__.load({
           if (!navigation) return;
           const resolveNavigationServices = () => {
             const c = controlledClientCtx;
-            const uw = c?.get?.('uiWorkspace') || c?.uiWorkspace;
-            const ss = c?.get?.('sessions') || c?.sessions || uw?.sessions;
+            const uw = safeReadCtxService(c, 'uiWorkspace');
+            const ss = safeReadCtxService(c, 'sessions') || uw?.sessions;
             return { ctx: c, uiWorkspace: uw, sessionsSvc: ss };
           };
           let { ctx, uiWorkspace, sessionsSvc } = resolveNavigationServices();
@@ -1028,9 +1071,9 @@ window.__ModuleLoader__.load({
             appliedRemoteCommands.add(data.commandId);
             ackRemoteCommand(data.commandId);
           }
-          const uiWorkspace = controlledClientCtx?.get?.('uiWorkspace') || controlledClientCtx?.uiWorkspace;
-          const workspacesSvc = controlledClientCtx?.get?.('workspaces') || controlledClientCtx?.workspaces || uiWorkspace?.workspaces;
-          const sessionsSvc = controlledClientCtx?.get?.('sessions') || controlledClientCtx?.sessions || uiWorkspace?.sessions;
+          const uiWorkspace = safeReadCtxService(controlledClientCtx, 'uiWorkspace');
+          const workspacesSvc = safeReadCtxService(controlledClientCtx, 'workspaces') || uiWorkspace?.workspaces;
+          const sessionsSvc = safeReadCtxService(controlledClientCtx, 'sessions') || uiWorkspace?.sessions;
           const runEntityAction = async () => {
             try {
               const act = data.entityAction;
@@ -1187,7 +1230,6 @@ window.__ModuleLoader__.load({
         right: Math.min(Math.max(8, position.right), Math.max(8, rect.width - 140)),
       };
     }
-
 //#endregion
 //#region src/01a-shortcuts.js — 快捷键动作表、绑定匹配、浏览器本地覆盖
     // ===== 快捷键：动作表、绑定匹配、浏览器本地覆盖 =====
@@ -1662,17 +1704,22 @@ window.__ModuleLoader__.load({
         select: () => { throw new Error('当前没有可切换模型的对话'); },
       };
       if (sessionId && typeof directories?.directoryFor === 'function') return directories.directoryFor(sessionId);
-      const remote = modelShortcutService(ctx, 'remote')?.session || ctx?.remote?.session;
-      if (typeof remote?.modelCatalog !== 'function' || typeof remote?.selectModel !== 'function') {
+      const remoteRoot = modelShortcutService(ctx, 'remote');
+      const remoteModels = modelShortcutService(ctx, 'remote.models') || safeReadPlainCtxProp(remoteRoot, 'models');
+      const remoteSession = modelShortcutService(ctx, 'remote.session') || safeReadPlainCtxProp(remoteRoot, 'session');
+      const loadCatalogRpc = typeof remoteModels?.catalog === 'function'
+        ? () => remoteModels.catalog()
+        : (typeof remoteSession?.modelCatalog === 'function' ? () => remoteSession.modelCatalog() : null);
+      if (!loadCatalogRpc || typeof remoteSession?.selectModel !== 'function') {
         throw new Error('当前设备不支持宿主模型选择接口，请更新该设备的 DSH');
       }
       return {
         load: async () => {
-          const result = await remote.modelCatalog();
+          const result = await loadCatalogRpc();
           if (!result?.ok) throw new Error(result?.error?.message || '读取宿主模型目录失败');
           return { ...result.value, current: result.value.default };
         },
-        select: (selection) => remote.selectModel({ sessionId, ...selection }),
+        select: (selection) => remoteSession.selectModel({ sessionId, ...selection }),
       };
     }
 
@@ -18006,9 +18053,9 @@ window.__ModuleLoader__.load({
 
         // 本机对话：优先匹配真实 workspaceId / 会话归属工作区 / 同目录工作区，再调用原生 uiWorkspace.startSession
         const hostCtx = ctx || rwHelpers?.store?.hostCtx || null;
-        const uiWorkspace = hostCtx?.get?.('uiWorkspace') || hostCtx?.uiWorkspace || null;
-        const workspacesSvc = hostCtx?.get?.('workspaces') || hostCtx?.workspaces || uiWorkspace?.workspaces || null;
-        const sessionsSvc = hostCtx?.get?.('sessions') || hostCtx?.sessions || uiWorkspace?.sessions || null;
+        const uiWorkspace = safeReadCtxService(hostCtx, 'uiWorkspace');
+        const workspacesSvc = safeReadCtxService(hostCtx, 'workspaces') || uiWorkspace?.workspaces || null;
+        const sessionsSvc = safeReadCtxService(hostCtx, 'sessions') || uiWorkspace?.sessions || null;
         const wsList = workspacesSvc?.list || workspacesSvc || null;
         const rawWsSnap = (typeof wsList?.__dshAuOrigGetSnapshot === 'function'
           ? wsList.__dshAuOrigGetSnapshot()
@@ -23563,7 +23610,8 @@ window.__ModuleLoader__.load({
       function isWorkspaceActiveInProgress(wsId, ctx = store.hostCtx) {
         if (typeof wsId !== 'string' || !wsId.trim()) return false;
         if (isNativeExtWorkspaceId(wsId)) {
-          const extWsMap = ctx?.nativeExtWorkspaceById instanceof Map ? ctx.nativeExtWorkspaceById : store.nativeExtWorkspaceById;
+          const ctxExtWsMap = safeReadPlainCtxProp(ctx, 'nativeExtWorkspaceById');
+          const extWsMap = ctxExtWsMap instanceof Map ? ctxExtWsMap : store.nativeExtWorkspaceById;
           const ws = extWsMap?.get?.(wsId);
           const sessions = Array.isArray(ws?.sessions) ? ws.sessions : [];
           return sessions.some((s) => Boolean(
@@ -23571,7 +23619,8 @@ window.__ModuleLoader__.load({
           ));
         }
         if (isNativeRemoteWorkspaceId(wsId)) {
-          const nativeWsMap = ctx?.nativeWorkspaceById instanceof Map ? ctx.nativeWorkspaceById : store.nativeWorkspaceById;
+          const ctxNativeWsMap = safeReadPlainCtxProp(ctx, 'nativeWorkspaceById');
+          const nativeWsMap = ctxNativeWsMap instanceof Map ? ctxNativeWsMap : store.nativeWorkspaceById;
           const ws = nativeWsMap?.get?.(wsId);
           const sessions = Array.isArray(ws?.sessions) ? ws.sessions : [];
           return sessions.some((s) => Boolean(
@@ -23582,7 +23631,7 @@ window.__ModuleLoader__.load({
         const uiWorkspace = safeReadCtxService(ctx, 'uiWorkspace');
         const workspacesSvc = safeReadCtxService(ctx, 'workspaces') || uiWorkspace?.workspaces;
         const sessionsSvc = safeReadCtxService(ctx, 'sessions') || uiWorkspace?.sessions;
-        const uiSessionSvc = safeReadCtxService(ctx, 'uiSession');
+        const statusStore = safeReadSessionStatusStore(ctx);
         const wsItems = workspacesSvc?.list?.__dshAuOrigGetSnapshot?.()?.items
           || workspacesSvc?.list?.getSnapshot?.()?.items
           || (Array.isArray(store.combinedWorkspaces) ? store.combinedWorkspaces : []);
@@ -23593,10 +23642,10 @@ window.__ModuleLoader__.load({
         const sessById = sessionsSvc?.list?.__dshAuOrigGetSnapshot?.()?.byId
           || sessionsSvc?.list?.getSnapshot?.()?.byId
           || {};
-        const statusMap = uiSessionSvc?.sessionStatus?.__dshAuOrigGetSnapshot?.()
-          || uiSessionSvc?.sessionStatus?.getSnapshot?.()
+        const statusMap = statusStore?.__dshAuOrigGetSnapshot?.()
+          || statusStore?.getSnapshot?.()
           || null;
-        const selfStatesV2 = ctx?.selfSessionStatesV2
+        const selfStatesV2 = safeReadPlainCtxProp(ctx, 'selfSessionStatesV2')
           || (typeof window !== 'undefined' ? window.__dshAuLastStateSnap?.self?.sessionStatesV2 : null)
           || null;
 
@@ -24113,6 +24162,27 @@ window.__ModuleLoader__.load({
         }
       }
 
+      function safeReadSessionStatusStore(targetCtx) {
+        const direct = safeReadCtxService(targetCtx, 'uiSession.sessionStatus');
+        if (direct) return direct;
+        const uiSession = safeReadCtxService(targetCtx, 'uiSession');
+        if (!uiSession) return null;
+        try {
+          return uiSession.sessionStatus || null;
+        } catch {
+          return null;
+        }
+      }
+
+      function safeReadPlainCtxProp(targetCtx, prop) {
+        if (!targetCtx || typeof targetCtx !== 'object') return undefined;
+        try {
+          return targetCtx[prop];
+        } catch {
+          return undefined;
+        }
+      }
+
       /**
        * 将远端工作区与会话无缝注入本机 DSH 原生数据流（workspaces.list / sessions.list / uiSession.sessionStatus），
        * 并拦截 uiWorkspace / workspaces / sessions / remoteAccess 上的动作穿透到远端设备。
@@ -24126,7 +24196,7 @@ window.__ModuleLoader__.load({
 
         const wsList = workspacesSvc?.list || (typeof uiWorkspace?.workspaces?.getSnapshot === 'function' ? uiWorkspace.workspaces : null);
         const sessList = sessionsSvc?.list || (typeof uiWorkspace?.sessions?.getSnapshot === 'function' ? uiWorkspace.sessions : null);
-        const statusStore = uiSessionSvc?.sessionStatus || null;
+        const statusStore = safeReadSessionStatusStore(ctx);
 
         if (!wsList || typeof wsList.getSnapshot !== 'function' || !sessList || typeof sessList.getSnapshot !== 'function') {
           store.nativeBridgeInstalled = false;
@@ -25141,7 +25211,15 @@ window.__ModuleLoader__.load({
           for (const fn of [...sessExtraListeners]) {
             try { fn(); } catch {}
           }
-          if (typeof uiSessionSvc?.publishStatus === 'function') {
+          // DSH 0.3+ 将 UiSessionStatus 独立为 uiSession.sessionStatus 子服务，statusListeners/publishStatus 位于 statusStore；
+          // DSH 0.2.x 则位于 uiSessionSvc，两侧顺序兼容。
+          if (typeof statusStore?.publishStatus === 'function') {
+            try { statusStore.publishStatus(); } catch {}
+          } else if (statusStore?.statusListeners instanceof Set) {
+            for (const fn of [...statusStore.statusListeners]) {
+              try { fn(); } catch {}
+            }
+          } else if (typeof uiSessionSvc?.publishStatus === 'function') {
             try { uiSessionSvc.publishStatus(); } catch {}
           } else if (uiSessionSvc?.statusListeners instanceof Set) {
             for (const fn of [...uiSessionSvc.statusListeners]) {
@@ -25507,7 +25585,7 @@ window.__ModuleLoader__.load({
             const uiWorkspace = safeReadCtxService(ctx, 'uiWorkspace');
             const workspacesSvc = safeReadCtxService(ctx, 'workspaces') || uiWorkspace?.workspaces;
             const sessionsSvc = safeReadCtxService(ctx, 'sessions') || uiWorkspace?.sessions;
-            const uiSessionSvc = safeReadCtxService(ctx, 'uiSession');
+            const statusStore = safeReadSessionStatusStore(ctx);
             let snapshotTimer = null;
             const scheduleSnapshotPush = () => {
               if (snapshotTimer) return;
@@ -25522,8 +25600,8 @@ window.__ModuleLoader__.load({
             const unsubSessions = typeof sessionsSvc?.list?.subscribe === 'function'
               ? sessionsSvc.list.subscribe(scheduleSnapshotPush)
               : null;
-            const unsubStatus = typeof uiSessionSvc?.sessionStatus?.subscribe === 'function'
-              ? uiSessionSvc.sessionStatus.subscribe(scheduleSnapshotPush)
+            const unsubStatus = typeof statusStore?.subscribe === 'function'
+              ? statusStore.subscribe(scheduleSnapshotPush)
               : null;
             const syncControlledBackendConfirmations = async () => {
               if (typeof fetch !== 'function') return;

@@ -85,7 +85,7 @@ test('远端目录使用精确 client-request envelope、脱敏字段且不伪�
   const upstream = await listen(t, async (req, res) => {
     const body = await readBody(req);
     requests.push({ path: req.url, body });
-    if (body.method === 'session/modelCatalog') {
+    if (body.method === 'models/catalog') {
       sendNative(res, {
         type: 'server-response',
         rpcId: body.rpcId,
@@ -140,8 +140,46 @@ test('远端目录使用精确 client-request envelope、脱敏字段且不伪�
   assert.equal(requests[0].path, '/api');
   assert.equal(requests[0].body.type, 'client-request');
   assert.match(requests[0].body.rpcId, /^[0-9a-f-]{36}$/u);
-  assert.equal(requests[0].body.method, 'session/modelCatalog');
+  assert.equal(requests[0].body.method, 'models/catalog');
   assert.deepEqual(requests[0].body.payload, { args: {} });
+});
+
+test('远端为旧版 DSH 0.2.x（拒绝 models/catalog）时自动回退 session/modelCatalog', { timeout: 5000 }, async (t) => {
+  const methods = [];
+  const upstream = await listen(t, async (req, res) => {
+    const body = await readBody(req);
+    methods.push(body.method);
+    if (body.method === 'models/catalog') {
+      sendNative(res, {
+        type: 'server-response',
+        rpcId: body.rpcId,
+        result: { ok: false, error: { code: 'METHOD_NOT_FOUND', message: 'unknown method models/catalog' } },
+      });
+      return;
+    }
+    if (body.method === 'session/modelCatalog') {
+      sendNative(res, {
+        type: 'server-response',
+        rpcId: body.rpcId,
+        result: {
+          ok: true,
+          value: {
+            default: { provider: 'provider-legacy', model: 'model-legacy' },
+            groups: [{ id: 'provider-legacy', name: 'Legacy', models: [{ id: 'model-legacy', name: 'Legacy Model' }] }],
+          },
+        },
+      });
+      return;
+    }
+    sendNative(res, { type: 'server-response', rpcId: body.rpcId, result: { ok: false } }, 404);
+  });
+  const device = { id: 'device-legacy', name: 'Legacy', routes: [{ id: 'route-legacy', type: 'tunnel', url: upstream.url }] };
+  const { shortcuts } = await makeBridge([device], t);
+  const result = await shortcuts.getRemoteModelCatalog({ deviceId: 'device-legacy', routeId: 'route-legacy' });
+
+  assert.equal(result.ok, true);
+  assert.deepEqual(methods, ['models/catalog', 'session/modelCatalog']);
+  assert.equal(result.catalog.groups[0].id, 'provider-legacy');
 });
 
 test('选模只向指定 route 发送严格参数，跨设备 route、local route、未知设备和缺少 sessionId 均拒绝', { timeout: 5000 }, async (t) => {

@@ -3213,7 +3213,8 @@
       function isWorkspaceActiveInProgress(wsId, ctx = store.hostCtx) {
         if (typeof wsId !== 'string' || !wsId.trim()) return false;
         if (isNativeExtWorkspaceId(wsId)) {
-          const extWsMap = ctx?.nativeExtWorkspaceById instanceof Map ? ctx.nativeExtWorkspaceById : store.nativeExtWorkspaceById;
+          const ctxExtWsMap = safeReadPlainCtxProp(ctx, 'nativeExtWorkspaceById');
+          const extWsMap = ctxExtWsMap instanceof Map ? ctxExtWsMap : store.nativeExtWorkspaceById;
           const ws = extWsMap?.get?.(wsId);
           const sessions = Array.isArray(ws?.sessions) ? ws.sessions : [];
           return sessions.some((s) => Boolean(
@@ -3221,7 +3222,8 @@
           ));
         }
         if (isNativeRemoteWorkspaceId(wsId)) {
-          const nativeWsMap = ctx?.nativeWorkspaceById instanceof Map ? ctx.nativeWorkspaceById : store.nativeWorkspaceById;
+          const ctxNativeWsMap = safeReadPlainCtxProp(ctx, 'nativeWorkspaceById');
+          const nativeWsMap = ctxNativeWsMap instanceof Map ? ctxNativeWsMap : store.nativeWorkspaceById;
           const ws = nativeWsMap?.get?.(wsId);
           const sessions = Array.isArray(ws?.sessions) ? ws.sessions : [];
           return sessions.some((s) => Boolean(
@@ -3232,7 +3234,7 @@
         const uiWorkspace = safeReadCtxService(ctx, 'uiWorkspace');
         const workspacesSvc = safeReadCtxService(ctx, 'workspaces') || uiWorkspace?.workspaces;
         const sessionsSvc = safeReadCtxService(ctx, 'sessions') || uiWorkspace?.sessions;
-        const uiSessionSvc = safeReadCtxService(ctx, 'uiSession');
+        const statusStore = safeReadSessionStatusStore(ctx);
         const wsItems = workspacesSvc?.list?.__dshAuOrigGetSnapshot?.()?.items
           || workspacesSvc?.list?.getSnapshot?.()?.items
           || (Array.isArray(store.combinedWorkspaces) ? store.combinedWorkspaces : []);
@@ -3243,10 +3245,10 @@
         const sessById = sessionsSvc?.list?.__dshAuOrigGetSnapshot?.()?.byId
           || sessionsSvc?.list?.getSnapshot?.()?.byId
           || {};
-        const statusMap = uiSessionSvc?.sessionStatus?.__dshAuOrigGetSnapshot?.()
-          || uiSessionSvc?.sessionStatus?.getSnapshot?.()
+        const statusMap = statusStore?.__dshAuOrigGetSnapshot?.()
+          || statusStore?.getSnapshot?.()
           || null;
-        const selfStatesV2 = ctx?.selfSessionStatesV2
+        const selfStatesV2 = safeReadPlainCtxProp(ctx, 'selfSessionStatesV2')
           || (typeof window !== 'undefined' ? window.__dshAuLastStateSnap?.self?.sessionStatesV2 : null)
           || null;
 
@@ -3763,6 +3765,27 @@
         }
       }
 
+      function safeReadSessionStatusStore(targetCtx) {
+        const direct = safeReadCtxService(targetCtx, 'uiSession.sessionStatus');
+        if (direct) return direct;
+        const uiSession = safeReadCtxService(targetCtx, 'uiSession');
+        if (!uiSession) return null;
+        try {
+          return uiSession.sessionStatus || null;
+        } catch {
+          return null;
+        }
+      }
+
+      function safeReadPlainCtxProp(targetCtx, prop) {
+        if (!targetCtx || typeof targetCtx !== 'object') return undefined;
+        try {
+          return targetCtx[prop];
+        } catch {
+          return undefined;
+        }
+      }
+
       /**
        * 将远端工作区与会话无缝注入本机 DSH 原生数据流（workspaces.list / sessions.list / uiSession.sessionStatus），
        * 并拦截 uiWorkspace / workspaces / sessions / remoteAccess 上的动作穿透到远端设备。
@@ -3776,7 +3799,7 @@
 
         const wsList = workspacesSvc?.list || (typeof uiWorkspace?.workspaces?.getSnapshot === 'function' ? uiWorkspace.workspaces : null);
         const sessList = sessionsSvc?.list || (typeof uiWorkspace?.sessions?.getSnapshot === 'function' ? uiWorkspace.sessions : null);
-        const statusStore = uiSessionSvc?.sessionStatus || null;
+        const statusStore = safeReadSessionStatusStore(ctx);
 
         if (!wsList || typeof wsList.getSnapshot !== 'function' || !sessList || typeof sessList.getSnapshot !== 'function') {
           store.nativeBridgeInstalled = false;
@@ -4791,7 +4814,15 @@
           for (const fn of [...sessExtraListeners]) {
             try { fn(); } catch {}
           }
-          if (typeof uiSessionSvc?.publishStatus === 'function') {
+          // DSH 0.3+ 将 UiSessionStatus 独立为 uiSession.sessionStatus 子服务，statusListeners/publishStatus 位于 statusStore；
+          // DSH 0.2.x 则位于 uiSessionSvc，两侧顺序兼容。
+          if (typeof statusStore?.publishStatus === 'function') {
+            try { statusStore.publishStatus(); } catch {}
+          } else if (statusStore?.statusListeners instanceof Set) {
+            for (const fn of [...statusStore.statusListeners]) {
+              try { fn(); } catch {}
+            }
+          } else if (typeof uiSessionSvc?.publishStatus === 'function') {
             try { uiSessionSvc.publishStatus(); } catch {}
           } else if (uiSessionSvc?.statusListeners instanceof Set) {
             for (const fn of [...uiSessionSvc.statusListeners]) {
@@ -5157,7 +5188,7 @@
             const uiWorkspace = safeReadCtxService(ctx, 'uiWorkspace');
             const workspacesSvc = safeReadCtxService(ctx, 'workspaces') || uiWorkspace?.workspaces;
             const sessionsSvc = safeReadCtxService(ctx, 'sessions') || uiWorkspace?.sessions;
-            const uiSessionSvc = safeReadCtxService(ctx, 'uiSession');
+            const statusStore = safeReadSessionStatusStore(ctx);
             let snapshotTimer = null;
             const scheduleSnapshotPush = () => {
               if (snapshotTimer) return;
@@ -5172,8 +5203,8 @@
             const unsubSessions = typeof sessionsSvc?.list?.subscribe === 'function'
               ? sessionsSvc.list.subscribe(scheduleSnapshotPush)
               : null;
-            const unsubStatus = typeof uiSessionSvc?.sessionStatus?.subscribe === 'function'
-              ? uiSessionSvc.sessionStatus.subscribe(scheduleSnapshotPush)
+            const unsubStatus = typeof statusStore?.subscribe === 'function'
+              ? statusStore.subscribe(scheduleSnapshotPush)
               : null;
             const syncControlledBackendConfirmations = async () => {
               if (typeof fetch !== 'function') return;

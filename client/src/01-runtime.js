@@ -129,15 +129,58 @@
 
     const CONTROLLED_FRAME_STYLE_ID = 'dsh-au-controlled-frame-style';
 
+    /** 安全读取 Cordis 服务（优先 ctx.get 免 inject 强校验，兼容单测桩对象直接挂属性）。 */
+    function safeReadCtxService(targetCtx, name) {
+      if (!targetCtx) return null;
+      try {
+        if (typeof targetCtx.get === 'function') {
+          const svc = targetCtx.get(name);
+          if (svc) return svc;
+        }
+      } catch {}
+      try {
+        return targetCtx[name] || null;
+      } catch {
+        return null;
+      }
+    }
+
+    /**
+     * 双向兼容读取 DSH 会话状态表（HostObservable）：
+     * - DSH 0.3+ 由独立插件 @deepseek-ai/dsh-client-ui-session-status 注册为子服务 "uiSession.sessionStatus"；
+     * - DSH 0.2.x 直接挂在 ctx.uiSession.sessionStatus 属性上。
+     */
+    function safeReadSessionStatusStore(targetCtx) {
+      const direct = safeReadCtxService(targetCtx, 'uiSession.sessionStatus');
+      if (direct) return direct;
+      const uiSession = safeReadCtxService(targetCtx, 'uiSession');
+      if (!uiSession) return null;
+      try {
+        return uiSession.sessionStatus || null;
+      } catch {
+        return null;
+      }
+    }
+
+    /** 读取测试桩或普通对象上的非服务字段，避免在 Cordis Context Proxy 上裸读未 inject 属性抛错。 */
+    function safeReadPlainCtxProp(targetCtx, prop) {
+      if (!targetCtx || typeof targetCtx !== 'object') return undefined;
+      try {
+        return targetCtx[prop];
+      } catch {
+        return undefined;
+      }
+    }
+
     /** 读取原生 mainView 的会话 ID，不读 DOM 侧栏或会话内容。 */
     function readNativeSelectedSessionId(ctx) {
       try {
-        const uiWorkspace = ctx?.get?.('uiWorkspace') || ctx?.uiWorkspace;
-        const sessions = ctx?.get?.('sessions') || ctx?.sessions || uiWorkspace?.sessions;
+        const uiWorkspace = safeReadCtxService(ctx, 'uiWorkspace');
+        const sessions = safeReadCtxService(ctx, 'sessions') || uiWorkspace?.sessions;
         const rows = Object.values(sessions?.list?.getSnapshot?.()?.byId || {});
         const retained = rows.find((row) => (row?.retainedBy?.mainView || 0) > 0);
         if (retained?.id || retained?.sessionId) return retained.id || retained.sessionId;
-        const mainViewSid = uiWorkspace?.mainView?.sessionId || ctx?.get?.('layout')?.mainView?.sessionId;
+        const mainViewSid = uiWorkspace?.mainView?.sessionId || safeReadCtxService(ctx, 'layout')?.mainView?.sessionId;
         if (typeof mainViewSid === 'string' && mainViewSid) return mainViewSid;
         return '';
       } catch { return ''; }
@@ -230,7 +273,7 @@
     let controlledNavigationMetadata = {};
 
     function readControlledRawStatusMap(ctx) {
-      const statusStore = (ctx?.get?.('uiSession') || ctx?.uiSession)?.sessionStatus;
+      const statusStore = safeReadSessionStatusStore(ctx);
       const getRawSnap = typeof statusStore?.__dshAuOrigGetSnapshot === 'function'
         ? statusStore.__dshAuOrigGetSnapshot
         : (typeof statusStore?.getSnapshot === 'function' ? statusStore.getSnapshot.bind(statusStore) : null);
@@ -347,11 +390,11 @@
      * 采集受控端实时工作区与会话快照（含 0 会话空工作区与当前选中会话 ID）。
      */
     function extractControlledWorkspacesSnapshot(ctx = controlledClientCtx) {
-      const uiWorkspace = ctx?.get?.('uiWorkspace') || ctx?.uiWorkspace;
-      const workspacesSvc = ctx?.get?.('workspaces') || ctx?.workspaces || uiWorkspace?.workspaces;
-      const sessionsSvc = ctx?.get?.('sessions') || ctx?.sessions || uiWorkspace?.sessions;
-      const uiSessionSvc = ctx?.get?.('uiSession') || ctx?.uiSession;
-      const statusMap = uiSessionSvc?.sessionStatus?.getSnapshot?.() || null;
+      const uiWorkspace = safeReadCtxService(ctx, 'uiWorkspace');
+      const workspacesSvc = safeReadCtxService(ctx, 'workspaces') || uiWorkspace?.workspaces;
+      const sessionsSvc = safeReadCtxService(ctx, 'sessions') || uiWorkspace?.sessions;
+      const statusStore = safeReadSessionStatusStore(ctx);
+      const statusMap = statusStore?.getSnapshot?.() || null;
       const currentSessionId = readNativeSelectedSessionId(ctx);
       const wsSnap = workspacesSvc?.list?.getSnapshot?.() || {};
       const pinnedSet = new Set(Array.isArray(wsSnap.pinnedSessionIds) ? wsSnap.pinnedSessionIds : []);
@@ -735,8 +778,8 @@
         }) || null;
       };
       const resolveOrCreateControlledWorkspace = async (ctx, data = {}, isCurrent = () => true) => {
-        const uiWorkspace = ctx?.get?.('uiWorkspace') || ctx?.uiWorkspace;
-        const workspacesSvc = ctx?.get?.('workspaces') || ctx?.workspaces || uiWorkspace?.workspaces;
+        const uiWorkspace = safeReadCtxService(ctx, 'uiWorkspace');
+        const workspacesSvc = safeReadCtxService(ctx, 'workspaces') || uiWorkspace?.workspaces;
         let matched = findControlledWorkspaceItem(workspacesSvc, data);
         if (matched?.workspaceId) return matched;
         const cleanPath = typeof data.path === 'string' ? data.path.trim() : '';
@@ -783,7 +826,7 @@
           if (appliedFocusRequests.has(data.requestId) || readNativeSelectedSessionId(controlledClientCtx) === data.sessionId) {
             reply('already-selected'); return;
           }
-          const uiWorkspace = controlledClientCtx?.get?.('uiWorkspace') || controlledClientCtx?.uiWorkspace;
+          const uiWorkspace = safeReadCtxService(controlledClientCtx, 'uiWorkspace');
           if (typeof uiWorkspace?.openSession !== 'function') { reply('not-ready'); return; }
           try {
             uiWorkspace.openSession(data.sessionId);
@@ -860,8 +903,8 @@
           if (!navigation) return;
           const resolveNavigationServices = () => {
             const c = controlledClientCtx;
-            const uw = c?.get?.('uiWorkspace') || c?.uiWorkspace;
-            const ss = c?.get?.('sessions') || c?.sessions || uw?.sessions;
+            const uw = safeReadCtxService(c, 'uiWorkspace');
+            const ss = safeReadCtxService(c, 'sessions') || uw?.sessions;
             return { ctx: c, uiWorkspace: uw, sessionsSvc: ss };
           };
           let { ctx, uiWorkspace, sessionsSvc } = resolveNavigationServices();
@@ -1022,9 +1065,9 @@
             appliedRemoteCommands.add(data.commandId);
             ackRemoteCommand(data.commandId);
           }
-          const uiWorkspace = controlledClientCtx?.get?.('uiWorkspace') || controlledClientCtx?.uiWorkspace;
-          const workspacesSvc = controlledClientCtx?.get?.('workspaces') || controlledClientCtx?.workspaces || uiWorkspace?.workspaces;
-          const sessionsSvc = controlledClientCtx?.get?.('sessions') || controlledClientCtx?.sessions || uiWorkspace?.sessions;
+          const uiWorkspace = safeReadCtxService(controlledClientCtx, 'uiWorkspace');
+          const workspacesSvc = safeReadCtxService(controlledClientCtx, 'workspaces') || uiWorkspace?.workspaces;
+          const sessionsSvc = safeReadCtxService(controlledClientCtx, 'sessions') || uiWorkspace?.sessions;
           const runEntityAction = async () => {
             try {
               const act = data.entityAction;
@@ -1181,4 +1224,3 @@
         right: Math.min(Math.max(8, position.right), Math.max(8, rect.width - 140)),
       };
     }
-

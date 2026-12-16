@@ -751,3 +751,55 @@ test('openBridgedLocalSession checks __dshAuOrigGetSnapshot to skip redundant re
   assert.deepEqual(sessList.getSnapshot().ids, ['s-local-1']);
 });
 
+test('DSH 0.3+ 严格 Cordis Proxy 下读取 uiSession.sessionStatus 子服务与非服务字段不抛 without inject', () => {
+  const env = browser();
+  const wsList = {
+    getSnapshot: () => ({ items: [{ workspaceId: 'ws-1', path: '/demo', sessionIds: ['s-1'] }], pinnedSessionIds: [], archivedSessionIds: [] }),
+    subscribe: () => () => {},
+    listeners: new Set(),
+  };
+  const sessList = {
+    getSnapshot: () => ({ ids: ['s-1'], byId: { 's-1': { id: 's-1', running: false } } }),
+    subscribe: () => () => {},
+    listeners: new Set(),
+  };
+  let statusPublished = 0;
+  const detachedStatusStore = {
+    getSnapshot: () => new Map([['s-1', { running: true, completionUnread: false, completionFailed: false }]]),
+    subscribe: () => () => {},
+    publishStatus() { statusPublished += 1; },
+  };
+  // 模拟 DSH 0.3+：访问 uiSession.sessionStatus 未声明 inject 时会直接抛错，必须经 ctx.get('uiSession.sessionStatus') 读取
+  const strictUiSession = new Proxy({}, {
+    get(_target, prop) {
+      if (prop === 'sessionStatus') {
+        throw new Error('cannot get property "uiSession.sessionStatus" without inject');
+      }
+      return undefined;
+    },
+  });
+  const allowed = {
+    uiWorkspace: { openSession: () => {}, view: { setGroupExpanded: () => {} } },
+    workspaces: { list: wsList },
+    sessions: { list: sessList },
+    uiSession: strictUiSession,
+    'uiSession.sessionStatus': detachedStatusStore,
+  };
+  const strictCtx = new Proxy({
+    get(key) {
+      return Object.prototype.hasOwnProperty.call(allowed, key) ? allowed[key] : undefined;
+    },
+  }, {
+    get(target, prop) {
+      if (prop in target) return target[prop];
+      throw new Error(`cannot get property "${String(prop)}" without inject`);
+    },
+  });
+
+  const dispose = env.helpers.installNativeWorkspaceBridge(strictCtx);
+  assert.equal(typeof dispose, 'function');
+  assert.equal(env.helpers.store.nativeBridgeInstalled, true);
+  assert.ok(statusPublished >= 1);
+  assert.equal(env.helpers.isWorkspaceActiveInProgress('ws-1', strictCtx), true);
+  dispose();
+});

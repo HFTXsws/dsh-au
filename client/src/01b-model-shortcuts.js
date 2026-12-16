@@ -177,17 +177,22 @@
         select: () => { throw new Error('当前没有可切换模型的对话'); },
       };
       if (sessionId && typeof directories?.directoryFor === 'function') return directories.directoryFor(sessionId);
-      const remote = modelShortcutService(ctx, 'remote')?.session || ctx?.remote?.session;
-      if (typeof remote?.modelCatalog !== 'function' || typeof remote?.selectModel !== 'function') {
+      const remoteRoot = modelShortcutService(ctx, 'remote');
+      const remoteModels = modelShortcutService(ctx, 'remote.models') || safeReadPlainCtxProp(remoteRoot, 'models');
+      const remoteSession = modelShortcutService(ctx, 'remote.session') || safeReadPlainCtxProp(remoteRoot, 'session');
+      const loadCatalogRpc = typeof remoteModels?.catalog === 'function'
+        ? () => remoteModels.catalog()
+        : (typeof remoteSession?.modelCatalog === 'function' ? () => remoteSession.modelCatalog() : null);
+      if (!loadCatalogRpc || typeof remoteSession?.selectModel !== 'function') {
         throw new Error('当前设备不支持宿主模型选择接口，请更新该设备的 DSH');
       }
       return {
         load: async () => {
-          const result = await remote.modelCatalog();
+          const result = await loadCatalogRpc();
           if (!result?.ok) throw new Error(result?.error?.message || '读取宿主模型目录失败');
           return { ...result.value, current: result.value.default };
         },
-        select: (selection) => remote.selectModel({ sessionId, ...selection }),
+        select: (selection) => remoteSession.selectModel({ sessionId, ...selection }),
       };
     }
 
