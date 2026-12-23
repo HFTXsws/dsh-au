@@ -770,8 +770,12 @@ test('S2：主控制端与受控远端 iframe 均注册 au-report、au-steps 与
     windowName: 'dsh-au-controlled:example-device',
     getFeaturesResult: { ok: true, features: { plainReportCard: false } },
   });
+  assert.ok(controlled.effects.some((e) => e.label === 'dsh-au: controlled style'));
   assert.ok(controlled.effects.some((e) => e.label === 'dsh-au: controlled features'));
   assert.ok(controlled.effects.some((e) => e.label === 'dsh-au: plain report styles'));
+  const controlledMainStyle = controlled.styles.find((s) => s.id === 'dsh-au-style')?.textContent || '';
+  assert.ok(controlledMainStyle.includes('--au-panel:'), '受控远端 iframe 必须注入包含 --au-* 设计系统变量的 dsh-au-style');
+  assert.ok(controlledMainStyle.includes('--au-ui-card-border:'), '受控远端 iframe 必须注入包含 --au-ui-* 造型变量的 dsh-au-style');
   const controlledReport = controlled.registeredSlots.find((s) => s.meta?.name === 'conversation.chat.markdown.fence' && s.meta?.key === 'au-report');
   const controlledSteps = controlled.registeredSlots.find((s) => s.meta?.name === 'conversation.chat.markdown.fence' && s.meta?.key === 'au-steps');
   const controlledOptions = controlled.registeredSlots.find((s) => s.meta?.name === 'conversation.chat.markdown.fence' && s.meta?.key === 'au-options');

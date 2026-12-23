@@ -5,10 +5,10 @@
     const REMOTE_SIDEBAR_COLLAPSED_WIDTH_PX = 56;
     const REMOTE_SIDEBAR_AUTO_COLLAPSE_BREAKPOINT_PX = 1024;
 
-    function RemoteDshFrame({ deviceId, frameKey, routeId, targetUrl, active, compactMobile = false, stageWidth = 0, mountReason, onLoaded, onFailure }) {
+    function RemoteDshFrame({ deviceId, frameKey, routeId, targetUrl, active, compactMobile = false, stageWidth = 0, mountReason, onLoaded, onFailure, onStageChange }) {
       const frameRef = useRef(null);
-      const callbacksRef = useRef({ onLoaded, onFailure });
-      callbacksRef.current = { onLoaded, onFailure };
+      const callbacksRef = useRef({ onLoaded, onFailure, onStageChange });
+      callbacksRef.current = { onLoaded, onFailure, onStageChange };
       const lifecycleRef = useRef(null);
       const [sidebarHiddenInFrame, setSidebarHiddenInFrame] = useState(false);
       const frameId = `${CLIENT_INSTANCE_ID}:${frameKey}`;
@@ -21,10 +21,12 @@
         lifecycleRef.current = lifecycle;
         setSidebarHiddenInFrame(false);
         callbacksRef.current.onLoaded(frameKey, false, deviceId);
+        callbacksRef.current.onStageChange?.(frameKey, 'mounting', deviceId);
         trace('iframe-mounted', { reason: mountReason || 'select-device' });
         const timer = window.setTimeout(() => {
           if (!lifecycle.alive || lifecycle.documentLoaded || lifecycle.ready) return;
           trace('iframe-timeout', { reason: 'load-timeout', result: 'no-document-load' });
+          callbacksRef.current.onStageChange?.(frameKey, 'failed', deviceId);
           callbacksRef.current.onFailure(deviceId, routeId, 'load-timeout', frameKey);
         }, REMOTE_FRAME_LOAD_TIMEOUT_MS);
         lifecycle.timer = timer;
@@ -40,6 +42,7 @@
           postShortcutConfig(frameRef.current?.contentWindow);
           window.clearTimeout(timer);
           trace('iframe-ready', { result: 'remote-plugin-ready' });
+          callbacksRef.current.onStageChange?.(frameKey, 'plugin-ready', deviceId);
           callbacksRef.current.onLoaded(frameKey, true, deviceId);
         };
         window.addEventListener('message', onMessage);
@@ -49,6 +52,7 @@
           for (const probeTimer of lifecycle.probeTimers) window.clearTimeout(probeTimer);
           window.removeEventListener('message', onMessage);
           trace('iframe-unmounted', { reason: 'frame-removed' });
+          callbacksRef.current.onStageChange?.(frameKey, 'unmounted', deviceId);
           callbacksRef.current.onLoaded(frameKey, false, deviceId);
         };
         // 在线/离线及当前标签不属于生命周期依赖；只有显式新 frameKey 才重建。
@@ -69,6 +73,7 @@
         window.clearTimeout(lifecycle.timer);
         postShortcutConfig(event.currentTarget?.contentWindow);
         trace('iframe-loaded', { result: 'document-loaded' });
+        callbacksRef.current.onStageChange?.(frameKey, 'document-loaded', deviceId);
         // 旧版远端没有 ready 握手，仍按文档加载撤下遮罩，但日志不冒称应用已就绪。
         callbacksRef.current.onLoaded(frameKey, true, deviceId);
         const probe = () => {
@@ -111,6 +116,7 @@
           window.clearTimeout(lifecycleRef.current.timer);
           lifecycleRef.current.documentLoaded = false;
           lifecycleRef.current.ready = false;
+          callbacksRef.current.onStageChange?.(frameKey, 'failed', deviceId);
           callbacksRef.current.onLoaded(frameKey, false, deviceId);
           trace('iframe-error', { reason: 'load-error', result: 'iframe-error' });
           callbacksRef.current.onFailure(deviceId, routeId, 'load-error', frameKey);

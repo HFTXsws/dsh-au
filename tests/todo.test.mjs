@@ -662,13 +662,16 @@ test('registerTodoRoutes supports local/remote interruptSession with 404 native 
   }
 });
 
-test('client bundle supports snap.current + get() in selectedSessionSource and replaces stop button with export-and-continue action', () => {
+test('client bundle supports snap.current + get() in selectedSessionSource, keeps export-and-continue in context menu, and exposes review/note inline actions', () => {
   const clientCode = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8');
   assert.match(clientCode, /snap\.current/);
   assert.match(clientCode, /get:\s*getSnapshot/);
   assert.doesNotMatch(clientCode, /dsh-au-recent-action-btn is-interrupt/);
+  assert.doesNotMatch(clientCode, /dsh-au-recent-action-btn is-export/);
+  assert.doesNotMatch(clientCode, /key:\s*'act-prio'/);
+  assert.match(clientCode, /dsh-au-recent-action-btn is-review/);
+  assert.match(clientCode, /dsh-au-recent-action-btn is-note/);
   assert.match(clientCode, /callApi\('exportAndContinueSession'/);
-  assert.match(clientCode, /dsh-au-recent-action-btn is-export/);
   assert.match(clientCode, /writeConversationDraftToLocalStorage/);
 });
 

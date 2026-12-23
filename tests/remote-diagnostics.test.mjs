@@ -124,11 +124,11 @@ test('in-place URL change resets completion and ignores late old target state an
   const entered = deferred();
   const released = deferred();
   const old = await listen(t, async (req, res) => {
-    if (req.url === '/') {
+    if (req.url === '/dsh-au/api') {
       entered.resolve();
       await released.promise;
-      res.end('old home');
-    } else res.end(JSON.stringify({ self: { status: 'idle', instanceId: 'stale-identity' } }));
+      res.end(JSON.stringify({ self: { status: 'idle', instanceId: 'stale-identity' } }));
+    } else res.end('old home');
   });
   const next = await listen(t, (req, res) => {
     res.end(req.url === '/dsh-au/api' ? JSON.stringify({ self: { status: 'busy', instanceId: 'current-identity' } }) : 'new home');

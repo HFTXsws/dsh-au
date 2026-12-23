@@ -118,16 +118,18 @@ test('设置源码提供四个功能开关，目标创建限制与完全权限�
   assert.match(client, /callApi\('saveFeatures', \{ plainReportCard: Boolean\(next\) \}\)/);
   assert.match(client, /callApi\('saveFeatures', \{ sidebarExtensions: \{ \[extId\]: Boolean\(next\) \} \}\)/);
   assert.match(client, /h\(SidebarExtensionsFeatureGroup\)/);
-  assert.match(client, /title: '启用侧栏「最近」置顶分组'/);
-  assert.match(client, /title: '在侧边栏显示 DSH AU'/);
+  assert.match(client, /title: '侧栏「最近」置顶分组'/);
+  assert.match(client, /title: '在侧边栏显示 dsh-au'/);
+  assert.match(client, /badge: '用户自定义'/);
   assert.match(client, /title: '结构化汇报与步骤卡片（实验）'/);
   assert.match(client, /title: '新开对话默认完全权限'/);
-  assert.match(client, /title: '启用移动端优化'/);
+  assert.match(client, /title: '启用移动端适配'/);
   assert.match(client, /writeMobileFeatureEnabled\(next\)/);
   assert.match(client, /callApi\('saveFeatures', \{ disconnectRemotesOnLock: Boolean\(next\) \}\)/);
   assert.match(client, /title: '锁屏时断开远程 DSH'/);
-  assert.match(client, /h\(TodoFeatureGroup\),\s*h\(MobileFeatureGroup\),\s*h\(WindowMemoryFeatureGroup\),\s*h\(LockRemoteFeatureGroup\)/);
-  assert.match(client, /h\(FullAccessFeatureGroup\),\s*h\(GoalCreationFeatureGroup\),\s*h\(AutoContinueFeatureGroup\)/);
+  assert.match(client, /h\(SidebarWorkbenchFeatureGroup\),\s*h\(SidebarExtensionsFeatureGroup\),\s*h\(TodoFeatureGroup\)/);
+  assert.match(client, /h\(MobileFeatureGroup\),\s*h\(WindowMemoryFeatureGroup\)/);
+  assert.match(client, /h\(FullAccessFeatureGroup\),\s*h\(GoalCreationFeatureGroup\)/);
   assert.deepEqual(normalizeAutoContinue(undefined), DEFAULT_AUTO_CONTINUE);
   assert.deepEqual(normalizeAutoContinue({ enabled: false, retryDelaySec: 1, maxRetries: 99, prompt: '  接着写  ' }), {
     enabled: false,

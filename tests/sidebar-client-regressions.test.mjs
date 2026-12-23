@@ -441,6 +441,10 @@ test('resolveDevicePillStatus shows preloading dot for idle/done devices and pre
   assert.equal(resolveDevicePillStatus({ status: 'waiting' }, { preloading: true }), 'waiting');
   assert.equal(resolveDevicePillStatus({ status: 'error' }, { preloading: true }), 'error');
   assert.equal(resolveDevicePillStatus({ status: 'offline' }, { preloading: true }), 'offline');
+  assert.equal(resolveDevicePillStatus({ status: 'unknown', online: true }, { preloading: true }), 'preloading');
+  assert.equal(resolveDevicePillStatus({ status: 'unknown', online: false }, { preloading: true }), 'unknown');
+  assert.equal(resolveDevicePillStatus({ status: 'unknown', online: true }, { preloading: false }), 'unknown');
+  assert.equal(resolveDevicePillStatus({ status: 'needs_auth', online: true }, { preloading: true }), 'needs_auth');
 });
 
 test('createNew falls back to backend createRemoteSession when controlled iframe reports open-failed after received ack', async (t) => {
@@ -802,4 +806,86 @@ test('DSH 0.3+ 严格 Cordis Proxy 下读取 uiSession.sessionStatus 子服务�
   assert.ok(statusPublished >= 1);
   assert.equal(env.helpers.isWorkspaceActiveInProgress('ws-1', strictCtx), true);
   dispose();
+});
+
+test('duplicate dsh-au:active-device-change without state delta skips redundant store notifications and caches manual view snapshot', (t) => {
+  const env = browser();
+  t.after(() => env.dispose());
+  env.mount();
+  const h = env.helpers;
+  const rawManualView = { orderBy: 'manual', groupExpansion: {} };
+  const viewStore = {
+    getSnapshot: () => rawManualView,
+    setGroupExpanded: () => {},
+  };
+  const wsList = {
+    getSnapshot: () => ({ phase: 'ready', items: [], pinnedSessionIds: [], archivedSessionIds: [] }),
+    subscribe: () => () => {},
+    listeners: new Set(),
+  };
+  const sessList = {
+    getSnapshot: () => ({ phase: 'ready', ids: [], byId: {} }),
+    subscribe: () => () => {},
+    listeners: new Set(),
+  };
+  const disposeBridge = h.installNativeWorkspaceBridge({
+    uiWorkspace: { openSession: () => {}, view: viewStore },
+    workspaces: { list: wsList },
+    sessions: { list: sessList },
+  });
+  t.after(() => disposeBridge());
+
+  // 连续读取被覆写为 updated 的视图快照必须返回稳定引用，避免 uSES 触发 React #185。
+  const snapA = viewStore.getSnapshot();
+  const snapB = viewStore.getSnapshot();
+  assert.equal(snapA.orderBy, 'updated');
+  assert.equal(snapA, snapB);
+
+  const devicesV1 = [{
+    id: 'mac',
+    name: 'example-laptop',
+    status: 'idle',
+    online: true,
+    targetUrl: 'http://127.0.0.1:31990/',
+    selectedRoute: { id: 'r1', transport: 'tunnel', status: 'idle', online: true, probeCompleted: true },
+  }];
+  let notifications = 0;
+  const listener = () => { notifications += 1; };
+  h.store.listeners.add(listener);
+  t.after(() => h.store.listeners.delete(listener));
+
+  env.win.dispatchEvent({ type: 'dsh-au:active-device-change', detail: { activeId: null, devices: devicesV1 } });
+  const revAfterFirst = h.store.revision;
+  assert.equal(notifications, 1);
+
+  // 内容完全相同的浅拷贝数组再次广播时不得递增 revision 或唤醒工作区/预加载订阅者。
+  const devicesV1Clone = devicesV1.map((d) => ({ ...d, selectedRoute: { ...d.selectedRoute } }));
+  env.win.dispatchEvent({ type: 'dsh-au:active-device-change', detail: { activeId: null, devices: devicesV1Clone } });
+  assert.equal(h.store.revision, revAfterFirst);
+  assert.equal(notifications, 1);
+
+  // 设备状态发生实质变化时立即放行通知。
+  const devicesV2 = devicesV1.map((d) => ({ ...d, status: 'busy', selectedRoute: { ...d.selectedRoute, status: 'busy' } }));
+  env.win.dispatchEvent({ type: 'dsh-au:active-device-change', detail: { activeId: null, devices: devicesV2 } });
+  assert.equal(h.store.revision, revAfterFirst + 1);
+  assert.equal(notifications, 2);
+});
+
+test('restore-remote-session-after-reload queues active session and reopens it once the reloaded frame posts frame-ready', (t) => {
+  const env = browser();
+  t.after(() => env.dispose());
+  env.mount();
+  const h = env.helpers;
+  h.store.selectedSessionByDevice.set('mac', 'sess-recover-1');
+  h.store.warmDevices.add('mac');
+
+  env.win.dispatchEvent({
+    type: 'dsh-au:restore-remote-session-after-reload',
+    detail: { deviceId: 'mac', sessionId: '' },
+  });
+  assert.equal(h.store.warmDevices.has('mac'), false, 'reloading frame clears warm state until new frame-ready');
+
+  env.emit({ source: 'dsh-au', type: 'frame-ready', frameId: 'client:mac_1' });
+  const reopenMsg = env.messages.find((m) => m.type === 'dsh-au:open-remote-session' && m.sessionId === 'sess-recover-1');
+  assert.ok(reopenMsg, 'reloaded frame must automatically receive open-remote-session for the active session');
 });

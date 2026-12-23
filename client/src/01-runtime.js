@@ -31,6 +31,8 @@
     const STAGE_HOST_ID = 'dsh-au-stage-host';
     const TOPBAR_COLLAPSED_STORAGE_KEY = 'dsh-au.topbar-collapsed';
     const FLOATING_CAPSULE_STORAGE_KEY = 'dsh-au.status-capsule-position';
+    const AU_THEME_STORAGE_KEY = 'dsh-au.theme';
+    const AU_THEME_MESSAGE = 'dsh-au:au-theme';
     const DEFAULT_CAPSULE_POSITION = { top: 16, right: 16 };
     const DEVICE_SWITCH_EVENT = 'dsh-au:switch-device';
     // 对外提供受控设备选择事件；dsh-au-todo 仅传 deviceId，不接触远程 URL 或鉴权信息。
@@ -91,7 +93,7 @@
 
     /** 仅控制端创建的远程 iframe 带此前缀，避免普通嵌入页误隐藏本机插件。 */
     function isControlledFrame() {
-      return typeof window !== 'undefined' && window.name.startsWith(CONTROLLED_FRAME_NAME_PREFIX);
+      return typeof window !== 'undefined' && typeof window.name === 'string' && window.name.startsWith(CONTROLLED_FRAME_NAME_PREFIX);
     }
 
     /** 桌面壳是 Electron。它的主窗口不能整页换成远程网址，否则壳等不到自己的界面。 */
@@ -128,6 +130,30 @@
     }
 
     const CONTROLLED_FRAME_STYLE_ID = 'dsh-au-controlled-frame-style';
+    const CONTROLLED_FATAL_SLOT_KEYS = new Set([
+      'main',
+      'conversation.session',
+      'conversation.content',
+      'conversation.composer.bar',
+    ]);
+
+    /**
+     * 检测受控远端页面主对话区是否已被宿主 SlotErrorBoundary / FactoryErrorBoundary 退位为空壳。
+     * 仅关注会导致右侧主舞台黑屏或完全无法交互的致命插槽，忽略侧栏辅助小挂件。
+     */
+    function findControlledFatalSlotCrash(doc = typeof document !== 'undefined' ? document : null) {
+      if (!doc || typeof doc.querySelectorAll !== 'function') return null;
+      for (const attr of ['data-slot-error', 'data-factory-error']) {
+        const nodes = doc.querySelectorAll(`[${attr}]`);
+        for (const node of nodes) {
+          const slot = String(node?.getAttribute?.(attr) || '').trim();
+          if (slot && CONTROLLED_FATAL_SLOT_KEYS.has(slot)) {
+            return { attr, slot };
+          }
+        }
+      }
+      return null;
+    }
 
     /** 安全读取 Cordis 服务（优先 ctx.get 免 inject 强校验，兼容单测桩对象直接挂属性）。 */
     function safeReadCtxService(targetCtx, name) {
@@ -841,6 +867,21 @@
           window.parent.postMessage({ source: 'dsh-au', type: 'frame-ready', frameId: data.frameId }, '*');
           return;
         }
+        // 主窗口在远端断连恢复后下发健康探针：回报当前主对话区是否完好或已崩溃成空壳。
+        if (event.source === window.parent && data?.source === 'dsh-au' && data?.type === 'dsh-au:frame-health-probe') {
+          const crash = findControlledFatalSlotCrash(typeof document !== 'undefined' ? document : null);
+          window.parent.postMessage({
+            source: 'dsh-au',
+            type: 'dsh-au:frame-health-result',
+            probeId: typeof data.probeId === 'string' ? data.probeId : '',
+            frameId: typeof data.frameId === 'string' ? data.frameId : '',
+            healthy: !crash,
+            slot: crash?.slot || '',
+            attr: crash?.attr || '',
+            sessionId: readNativeSelectedSessionId(controlledClientCtx) || '',
+          }, '*');
+          return;
+        }
         if (event.source === window.parent && data?.source === 'dsh-au' && data?.type === SHORTCUT_CONFIG_MESSAGE) {
           setShortcutOverrides(normalizeShortcutOverrides(data.overrides), { persist: false });
           // 总开关跟随外层；旧版外层不带该字段时按关闭处理。
@@ -868,6 +909,15 @@
             if (typeof publishFeatures === 'function') {
               publishFeatures({ sessionHandoff: data.sessionHandoff, loaded: true });
             }
+          }
+          if (typeof data.auThemePreference === 'string') {
+            setAuThemePreference(data.auThemePreference, { persist: false });
+          }
+          return;
+        }
+        if (event.source === window.parent && data?.source === 'dsh-au' && data?.type === AU_THEME_MESSAGE) {
+          if (typeof data.preference === 'string') {
+            setAuThemePreference(data.preference, { persist: false });
           }
           return;
         }
@@ -1129,12 +1179,68 @@
       window.addEventListener('pointerdown', onInteraction, true);
       window.addEventListener('keydown', onInteraction, true);
       window.addEventListener('message', onMessage);
+
+      // 主动守卫：监听宿主 SlotErrorBoundary / FactoryErrorBoundary 崩溃退位标记，短防抖确认后立即上报父窗口自愈重载。
+      const reportedFatalSlots = new Set();
+      let crashCheckTimer = null;
+      const checkAndReportFatalSlotCrash = () => {
+        if (disposed || typeof document === 'undefined') return;
+        const crash = findControlledFatalSlotCrash(document);
+        if (!crash) return;
+        const key = `${crash.attr}:${crash.slot}`;
+        if (reportedFatalSlots.has(key)) return;
+        reportedFatalSlots.add(key);
+        try {
+          window.parent?.postMessage({
+            source: 'dsh-au',
+            type: 'dsh-au:controlled-slot-crashed',
+            slot: crash.slot,
+            attr: crash.attr,
+            sessionId: readNativeSelectedSessionId(controlledClientCtx) || '',
+          }, '*');
+        } catch {}
+      };
+      const scheduleFatalSlotCheck = () => {
+        if (disposed || crashCheckTimer !== null) return;
+        if (typeof window?.setTimeout === 'function') {
+          crashCheckTimer = window.setTimeout(() => {
+            crashCheckTimer = null;
+            checkAndReportFatalSlotCrash();
+          }, 120);
+        } else {
+          checkAndReportFatalSlotCrash();
+        }
+      };
+      let slotCrashObserver = null;
+      if (typeof MutationObserver === 'function' && typeof document !== 'undefined') {
+        const rootEl = document.body || document.documentElement;
+        if (rootEl) {
+          slotCrashObserver = new MutationObserver(scheduleFatalSlotCheck);
+          try {
+            slotCrashObserver.observe(rootEl, {
+              childList: true,
+              subtree: true,
+              attributes: true,
+              attributeFilter: ['data-slot-error', 'data-factory-error'],
+            });
+          } catch {
+            slotCrashObserver = null;
+          }
+        }
+      }
+      scheduleFatalSlotCheck();
+
       return () => {
         disposed = true;
         navigationGeneration += 1;
         if (controlledNavigationMetadata === currentNavigation) controlledNavigationMetadata = {};
         for (const timer of navigationTimers) window.clearTimeout(timer);
         navigationTimers.clear();
+        if (crashCheckTimer !== null) {
+          if (typeof window?.clearTimeout === 'function') window.clearTimeout(crashCheckTimer);
+          crashCheckTimer = null;
+        }
+        try { slotCrashObserver?.disconnect?.(); } catch {}
         window.removeEventListener('keydown', onKeyDown, true);
         window.removeEventListener('input', onInteraction, true);
         window.removeEventListener('pointerdown', onInteraction, true);
@@ -1145,7 +1251,7 @@
 
     /** 快捷键服务与页面监听共用菜单与设置弹窗事件，避免宿主先消费键盘事件后失效。 */
     function dispatchWorkbenchShortcut(tab) {
-      if (tab !== 'fav' && tab !== 'services' && tab !== 'settings' && tab !== 'cloudSync' && tab !== 'gitStatus') return;
+      if (tab !== 'fav' && tab !== 'services' && tab !== 'settings' && tab !== 'cloudSync' && tab !== 'gitStatus' && tab !== 'extModal') return;
       window.dispatchEvent(new CustomEvent(WORKBENCH_SHORTCUT_EVENT, { detail: { tab } }));
     }
 
@@ -1223,4 +1329,308 @@
         top: Math.min(Math.max(8, position.top), Math.max(8, rect.height - 36)),
         right: Math.min(Math.max(8, position.right), Math.max(8, rect.width - 140)),
       };
+    }
+
+    // ===== Au 设计系统双维主题运行时（2 套风格：DSH / 手账 × 3 档明暗：跟随宿主 / 浅色 / 深色） =====
+    const AU_THEME_FAMILIES = [
+      {
+        id: 'dsh',
+        label: 'DSH 风格',
+        shortLabel: 'DSH',
+        trait: '原生留白',
+        desc: '原生极简留白与石墨炭灰',
+      },
+      {
+        id: 'journal',
+        label: '手账',
+        shortLabel: '手账',
+        trait: '纸感胶囊',
+        desc: '暖纸点阵与全胶囊虚线',
+      },
+    ];
+    const AU_THEME_FAMILY_MAP = new Map(AU_THEME_FAMILIES.map((item) => [item.id, item]));
+
+    const AU_THEME_SCHEME_MODES = [
+      { id: 'auto', label: '跟随宿主' },
+      { id: 'light', label: '浅色' },
+      { id: 'dark', label: '深色' },
+    ];
+    const AU_THEME_SCHEME_MODE_SET = new Set(AU_THEME_SCHEME_MODES.map((item) => item.id));
+
+    const AU_THEME_PRESETS = [
+      {
+        id: 'journal-light',
+        label: '手账浅',
+        fullLabel: '手账 · 浅色',
+        family: 'journal',
+        scheme: 'light',
+        swatches: ['#FFF9F0', '#FFFFFF', '#8FB07A', '#6F86C9'],
+        desc: '暖杏纸感底与鼠尾草绿强调',
+      },
+      {
+        id: 'journal-dark',
+        label: '手账深',
+        fullLabel: '手账 · 深色',
+        family: 'journal',
+        scheme: 'dark',
+        swatches: ['#1A1614', '#25201C', '#9AC084', '#8AA4E6'],
+        desc: '深胡桃炭底与柔光草绿强调',
+      },
+      {
+        id: 'dsh-light',
+        label: 'DSH 浅',
+        fullLabel: 'DSH · 浅色',
+        family: 'dsh',
+        scheme: 'light',
+        swatches: ['#FFFFFF', '#F5F6F7', '#0F1115', '#4176E6'],
+        desc: '极简留白底与原生墨黑主按钮',
+      },
+      {
+        id: 'dsh-dark',
+        label: 'DSH 深',
+        fullLabel: 'DSH · 深色',
+        family: 'dsh',
+        scheme: 'dark',
+        swatches: ['#151517', '#232324', '#F9FAFB', '#7AAAFF'],
+        desc: '石墨炭灰底与原生柔白主按钮',
+      },
+    ];
+    const AU_THEME_PRESET_MAP = new Map(AU_THEME_PRESETS.map((item) => [item.id, item]));
+
+    function getAuThemeSwatches(familyId, scheme = 'light') {
+      const fam = AU_THEME_FAMILY_MAP.has(familyId) ? familyId : 'dsh';
+      const resolvedScheme = scheme === 'dark' ? 'dark' : 'light';
+      return AU_THEME_PRESET_MAP.get(`${fam}-${resolvedScheme}`)?.swatches || ['#FFFFFF', '#F5F6F7', '#0F1115', '#4176E6'];
+    }
+
+    /** 规范化偏好编码：'auto' 与 'dsh:auto' 等价；支持 'journal:auto' 与 4 组独立预设；旧值 tech / tech:auto / tech-light / tech-dark 平滑回退到 dsh 并保留明暗倾向。 */
+    function normalizeAuThemePreference(raw) {
+      const value = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+      if (value === 'auto' || value === 'dsh:auto' || value === 'tech' || value === 'tech:auto') return 'auto';
+      if (value === 'tech-light') return 'dsh-light';
+      if (value === 'tech-dark') return 'dsh-dark';
+      if (value === 'journal:auto') return value;
+      if (AU_THEME_PRESET_MAP.has(value)) return value;
+      return 'auto';
+    }
+
+    function parseAuThemePreference(raw) {
+      const pref = normalizeAuThemePreference(raw);
+      if (pref === 'auto') {
+        return { preference: 'auto', family: 'dsh', schemeMode: 'auto' };
+      }
+      if (pref.endsWith(':auto')) {
+        const family = pref.slice(0, -5);
+        if (AU_THEME_FAMILY_MAP.has(family)) {
+          return { preference: pref, family, schemeMode: 'auto' };
+        }
+      }
+      const preset = AU_THEME_PRESET_MAP.get(pref);
+      if (preset) {
+        return { preference: preset.id, family: preset.family, schemeMode: preset.scheme };
+      }
+      return { preference: 'auto', family: 'dsh', schemeMode: 'auto' };
+    }
+
+    function encodeAuThemePreference(family, schemeMode = 'auto') {
+      const normFamily = typeof family === 'string' ? family.trim().toLowerCase() : '';
+      const fam = AU_THEME_FAMILY_MAP.has(normFamily) ? normFamily : 'dsh';
+      const normMode = typeof schemeMode === 'string' ? schemeMode.trim().toLowerCase() : '';
+      const mode = AU_THEME_SCHEME_MODE_SET.has(normMode) ? normMode : 'auto';
+      if (mode === 'auto') {
+        return fam === 'dsh' ? 'auto' : `${fam}:auto`;
+      }
+      return `${fam}-${mode}`;
+    }
+
+    function readAuThemePreference(storage = typeof localStorage !== 'undefined' ? localStorage : null) {
+      try {
+        if (!storage || typeof storage.getItem !== 'function') return 'auto';
+        return normalizeAuThemePreference(storage.getItem(AU_THEME_STORAGE_KEY));
+      } catch {
+        return 'auto';
+      }
+    }
+
+    function writeAuThemePreference(preference, storage = typeof localStorage !== 'undefined' ? localStorage : null) {
+      try {
+        if (!storage || typeof storage.setItem !== 'function') return;
+        storage.setItem(AU_THEME_STORAGE_KEY, normalizeAuThemePreference(preference));
+      } catch {}
+    }
+
+    function isHostDarkTheme(doc = typeof document !== 'undefined' ? document : null) {
+      if (!doc?.body) return false;
+      try {
+        if (typeof doc.body.hasAttribute === 'function') {
+          return doc.body.hasAttribute('data-ds-dark-theme');
+        }
+        return doc.body.dataset?.dsDarkTheme !== undefined;
+      } catch {
+        return false;
+      }
+    }
+
+    /** 解析最终生效双维状态：风格（family）与明暗模式（schemeMode）完全正交；锁定 light/dark 时优先级严格高于宿主 body[data-ds-dark-theme]。 */
+    function resolveAuThemeState(preference = 'auto', hostDark = false) {
+      const parsed = parseAuThemePreference(preference);
+      const darkHost = Boolean(hostDark);
+      const isAuto = parsed.schemeMode === 'auto';
+      const scheme = isAuto ? (darkHost ? 'dark' : 'light') : parsed.schemeMode;
+      const theme = `${parsed.family}-${scheme}`;
+      return {
+        preference: parsed.preference,
+        family: parsed.family,
+        schemeMode: parsed.schemeMode,
+        scheme,
+        theme,
+        isAuto,
+        hostDark: darkHost,
+      };
+    }
+
+    function applyAuThemeToDocument(state, doc = typeof document !== 'undefined' ? document : null) {
+      const root = doc?.documentElement;
+      if (!root || typeof root.setAttribute !== 'function' || !state) return;
+      root.setAttribute('data-au-theme', state.theme);
+      root.setAttribute('data-au-theme-scheme', state.scheme);
+      root.setAttribute('data-au-theme-scheme-mode', state.schemeMode || (state.isAuto ? 'auto' : state.scheme));
+      root.setAttribute('data-au-theme-family', state.family);
+      root.setAttribute('data-au-theme-pref', state.preference);
+    }
+
+    function describeAuThemeChoice(state = auThemeStore.snapshot) {
+      if (!state) return 'DSH 风格 · 跟随宿主';
+      const familyMeta = AU_THEME_FAMILY_MAP.get(state.family);
+      const familyLabel = familyMeta ? familyMeta.label : state.family;
+      const schemeLabel = state.scheme === 'dark' ? '深色' : '浅色';
+      if (state.isAuto || state.schemeMode === 'auto') {
+        return `${familyLabel} · 跟随宿主（${schemeLabel}）`;
+      }
+      return `${familyLabel} · ${schemeLabel}`;
+    }
+
+    const auThemeStore = {
+      snapshot: resolveAuThemeState(readAuThemePreference(), isHostDarkTheme()),
+      listeners: new Set(),
+    };
+
+    function sameAuThemeState(left, right) {
+      return Boolean(left && right)
+        && left.preference === right.preference
+        && left.theme === right.theme
+        && left.scheme === right.scheme
+        && left.schemeMode === right.schemeMode
+        && left.family === right.family
+        && left.isAuto === right.isAuto
+        && left.hostDark === right.hostDark;
+    }
+
+    function publishAuThemeState(nextState, doc = typeof document !== 'undefined' ? document : null) {
+      applyAuThemeToDocument(nextState, doc);
+      if (sameAuThemeState(auThemeStore.snapshot, nextState)) return nextState;
+      auThemeStore.snapshot = nextState;
+      for (const listener of [...auThemeStore.listeners]) {
+        try { listener(nextState); } catch {}
+      }
+      return nextState;
+    }
+
+    function setAuThemePreference(nextPref, { persist = true, doc = typeof document !== 'undefined' ? document : null, storage = typeof localStorage !== 'undefined' ? localStorage : null } = {}) {
+      const pref = normalizeAuThemePreference(nextPref);
+      if (persist && !isControlledFrame()) {
+        writeAuThemePreference(pref, storage);
+      }
+      const nextState = resolveAuThemeState(pref, isHostDarkTheme(doc));
+      return publishAuThemeState(nextState, doc);
+    }
+
+    /** 只改风格、保持当前明暗模式（auto/light/dark）不变。 */
+    function setAuThemeFamily(family, opts = {}) {
+      const currentMode = auThemeStore.snapshot?.schemeMode || 'auto';
+      return setAuThemePreference(encodeAuThemePreference(family, currentMode), opts);
+    }
+
+    /** 只改明暗模式、保持当前设计风格（dsh/journal）不变。 */
+    function setAuThemeSchemeMode(mode, opts = {}) {
+      const currentFamily = auThemeStore.snapshot?.family || 'dsh';
+      return setAuThemePreference(encodeAuThemePreference(currentFamily, mode), opts);
+    }
+
+    function syncAuThemeFromHost(doc = typeof document !== 'undefined' ? document : null) {
+      const nextState = resolveAuThemeState(auThemeStore.snapshot.preference, isHostDarkTheme(doc));
+      return publishAuThemeState(nextState, doc);
+    }
+
+    function postAuThemeConfig(frameWindow, preference = auThemeStore.snapshot.preference) {
+      try {
+        frameWindow?.postMessage?.({
+          source: 'dsh-au',
+          type: AU_THEME_MESSAGE,
+          preference: normalizeAuThemePreference(preference),
+        }, '*');
+      } catch {}
+    }
+
+    /** 启动即应用主题，并监听宿主 body[data-ds-dark-theme] 变化与跨标签页 storage 同步。 */
+    function initAuThemeStore(doc = typeof document !== 'undefined' ? document : null, win = typeof window !== 'undefined' ? window : null) {
+      const controlled = isControlledFrame();
+      const initialPref = controlled
+        ? auThemeStore.snapshot.preference
+        : readAuThemePreference(win?.localStorage || (typeof localStorage !== 'undefined' ? localStorage : null));
+      publishAuThemeState(resolveAuThemeState(initialPref, isHostDarkTheme(doc)), doc);
+
+      let bodyObserver = null;
+      let rootObserver = null;
+      const ObserverCtor = win?.MutationObserver || (typeof MutationObserver !== 'undefined' ? MutationObserver : null);
+      const observeBody = () => {
+        if (!ObserverCtor || !doc?.body) return false;
+        bodyObserver?.disconnect();
+        bodyObserver = new ObserverCtor(() => {
+          syncAuThemeFromHost(doc);
+        });
+        bodyObserver.observe(doc.body, { attributes: true, attributeFilter: ['data-ds-dark-theme'] });
+        return true;
+      };
+      if (!observeBody() && ObserverCtor && doc?.documentElement) {
+        rootObserver = new ObserverCtor(() => {
+          if (observeBody()) {
+            syncAuThemeFromHost(doc);
+            rootObserver?.disconnect();
+            rootObserver = null;
+          }
+        });
+        rootObserver.observe(doc.documentElement, { childList: true });
+      }
+
+      let onStorage = null;
+      if (!controlled && win && typeof win.addEventListener === 'function') {
+        onStorage = (event) => {
+          if (event && event.key !== null && event.key !== AU_THEME_STORAGE_KEY) return;
+          const nextPref = event && typeof event.newValue === 'string'
+            ? normalizeAuThemePreference(event.newValue)
+            : readAuThemePreference(win.localStorage);
+          setAuThemePreference(nextPref, { persist: false, doc });
+        };
+        win.addEventListener('storage', onStorage);
+      }
+
+      return () => {
+        bodyObserver?.disconnect();
+        rootObserver?.disconnect();
+        if (onStorage && win && typeof win.removeEventListener === 'function') {
+          win.removeEventListener('storage', onStorage);
+        }
+      };
+    }
+
+    function useAuTheme() {
+      const [themeState, setThemeState] = useState(() => auThemeStore.snapshot);
+      useEffect(() => {
+        const listener = (next) => setThemeState(next);
+        auThemeStore.listeners.add(listener);
+        setThemeState(auThemeStore.snapshot);
+        return () => { auThemeStore.listeners.delete(listener); };
+      }, []);
+      return themeState;
     }

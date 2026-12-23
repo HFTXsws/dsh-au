@@ -43,6 +43,31 @@ test('getConnectionRejection calls ctx.get("connection").requestRejection or fal
     connection: { requestRejection: () => 401 },
   };
   assert.equal(getConnectionRejection(viaProp, req), 401);
+
+  const viaAdmit = {
+    get(name) {
+      return name === 'connection'
+        ? {
+            admit: (r) => (r === req ? { rejection: 403 } : { peer: { principal: { kind: 'owner' } } }),
+          }
+        : undefined;
+    },
+  };
+  assert.equal(getConnectionRejection(viaAdmit, req), 403);
+  assert.equal(getConnectionRejection(viaAdmit, { headers: {} }), undefined);
+
+  const strictCordisProxy = {
+    get(name) {
+      return name === 'connection'
+        ? {
+            admit() {
+              throw new Error('cannot get property "connection.authentication" without inject');
+            },
+          }
+        : undefined;
+    },
+  };
+  assert.equal(getConnectionRejection(strictCordisProxy, req), undefined);
 });
 
 test('apply(ctx) enforces ctx.connection.requestRejection on /dsh-au/connect, /dsh-au/api and /dsh-au-todo/api', async (t) => {

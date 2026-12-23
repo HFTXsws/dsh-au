@@ -37,6 +37,7 @@
     "access": "public"
   },
   "type": "module",
+  "icon": "./icon.svg",
   "main": "lib/index.js",
   "bin": {
     "dsh-au-client-control": "./lib/client-control/cli.js"
@@ -56,6 +57,7 @@
     "./plugin-doctor": "./lib/plugin-doctor.js",
     "./service-doctor": "./lib/service-doctor.js",
     "./client": "./client/client.js",
+    "./icon": "./icon.svg",
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json"
   },
@@ -75,6 +77,7 @@
   "files": [
     "lib",
     "client",
+    "icon.svg",
     "cordis.patch.yml",
     "README.md",
     "package.json",

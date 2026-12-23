@@ -10,9 +10,9 @@ const LAN_URL = 'http://192.0.2.19:31990/';
 function snapshot(lanReady = false) {
   return {
     ok: true,
-    self: { deviceId: 'self', ips: ['10.0.0.2'], localUrl: 'http://127.0.0.1:7984', status: 'idle', lanShareEnabled: true },
+    self: { deviceId: 'self', ips: ['192.0.2.2'], localUrl: 'http://127.0.0.1:7984', status: 'idle', lanShareEnabled: true },
     devices: [
-      { id: 'self', name: 'self', routes: [{ id: 'lan-self', type: 'lan', url: 'http://10.0.0.2:31990/' }] },
+      { id: 'self', name: 'self', routes: [{ id: 'lan-self', type: 'lan', url: 'http://192.0.2.2:31990/' }] },
       { id: 'win', name: 'win', routes: [
         { id: 'win-lan', type: 'lan', url: LAN_URL },
         { id: 'win-tunnel', type: 'tunnel', url: 'https://win.example/' },
@@ -26,7 +26,7 @@ function snapshot(lanReady = false) {
 }
 
 /** 宿主 React/DOM 是边界；状态 setter 与 ref 保留身份，不替换任何选路或点击 handler。 */
-function shellClient({ mobile = false, seedShell = true } = {}) {
+function shellClient({ mobile = false, seedShell = true, href } = {}) {
   const storage = new Map();
   const localStorage = { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, String(value)), removeItem: (key) => storage.delete(key) };
   const navigations = [];
@@ -34,7 +34,7 @@ function shellClient({ mobile = false, seedShell = true } = {}) {
     localStorage,
     innerWidth: mobile ? 390 : 1280,
     location: {
-      href: mobile ? 'http://10.0.0.2:31990/' : 'http://127.0.0.1:7984/',
+      href: href || (mobile ? 'http://192.0.2.2:31990/' : 'http://127.0.0.1:7984/'),
       assign: (url) => { navigations.push(url); },
     },
     addEventListener() {},
@@ -286,7 +286,7 @@ test('本机打开管理弹窗，原 LAN 行显示本机和当前且没有回环
   assert.deepEqual(props.currentConnections, { self: 'lan-self', win: 'win-tunnel' });
   const rendered = client.renderManager(props);
   const selfRows = findAll(rendered, (node) => node.props.className === 'dsh-au-remote-row dsh-au-remote-route'
-    && textOf(node).includes('http://10.0.0.2:31990/'));
+    && textOf(node).includes('http://192.0.2.2:31990/'));
   assert.equal(selfRows.length, 1);
   assert.ok(textOf(selfRows[0]).includes('本机'));
   assert.ok(textOf(selfRows[0]).includes('当前'));
@@ -303,9 +303,15 @@ test('浏览器顶栏点设备整页跳到穿透，不打开保活 iframe', () =
   assert.equal(findAll(client.render(), (node) => node.type === client.frameType).length, 0);
 });
 
-// 移动端刷新目前继续使用 directFrameRoutes；标签必须服从该实际导航来源，而非另一个 ref。
-test('移动端优选变更后刷新，当前标签仍属于实际 direct-frame 路线', async () => {
-  const client = shellClient({ mobile: true });
+// 非本机移动端访问（useDirectNavigation = true）不再提交 /dsh-au/connect 403 iframe，而是执行安全顶层直跳；
+// 本机移动端保活 iframe 刷新时，展开工具菜单与恢复焦点行为保持稳定。
+test('非本机移动端顶栏点选远程设备安全顶层直跳；本机移动端刷新保活 iframe 维持当前路线', async () => {
+  const nonlocalClient = shellClient({ mobile: true, href: 'http://192.0.2.2:31990/' });
+  tab(nonlocalClient.render(), 'win').props.onClick();
+  assert.deepEqual(nonlocalClient.navigations, ['https://win.example/']);
+  assert.equal(findAll(nonlocalClient.render(), (node) => node.type === nonlocalClient.frameType).length, 0);
+
+  const client = shellClient({ mobile: true, href: 'http://127.0.0.1:7984/' });
   tab(client.render(), 'win').props.onClick();
   client.nextSnapshot(snapshot(true));
   await manager(client, client.render()).props.onDiscover();
@@ -324,6 +330,6 @@ test('移动端优选变更后刷新，当前标签仍属于实际 direct-frame 
   assert.equal(button(tree, '设备栏工具菜单').props['aria-expanded'], false);
   assert.equal(focused, 1);
   assert.equal(findAll(tree, (node) => node.type === client.workbenchType).length, 0);
-  assert.equal(findAll(tree, (node) => node.type === client.frameType)[0].props.targetUrl, 'about:blank', '移动端 frame 必须仍走同源认证导航，而非桌面保存 URL');
-  assertCurrentTunnel(client, tree);
+  assert.equal(findAll(tree, (node) => node.type === client.frameType)[0].props.targetUrl, LAN_URL);
+  assert.equal(manager(client, tree).props.currentConnections.win, 'win-lan');
 });

@@ -320,10 +320,11 @@ test('设置页包含云端配置自动同步开关、极简单页同步弹窗�
   assert.match(client, /已与云端保持一致/);
   assert.match(client, /\.dsh-au-cloud-sync-list\s*\{[^}]*min-height:0;/);
   assert.match(client, /\.dsh-au-cloud-sync-item\s*\{\s*flex-shrink:0;/);
-  assert.match(client, /h\(TodoFeatureGroup\),\s*h\(MobileFeatureGroup\),\s*h\(WindowMemoryFeatureGroup\)/);
-  assert.match(client, /h\(FullAccessFeatureGroup\),\s*h\(GoalCreationFeatureGroup\),\s*h\(AutoContinueFeatureGroup\)/);
+  assert.match(client, /h\(SidebarWorkbenchFeatureGroup\),\s*h\(SidebarExtensionsFeatureGroup\),\s*h\(TodoFeatureGroup\)/);
+  assert.match(client, /h\(MobileFeatureGroup\),\s*h\(WindowMemoryFeatureGroup\)/);
+  assert.match(client, /h\(FullAccessFeatureGroup\),\s*h\(GoalCreationFeatureGroup\)/);
   assert.match(client, /h\(ShortcutSettingsSection\),\s*h\(ModelShortcutSettingsSection\)/);
-  assert.match(client, /id: 'sync'[\s\S]*h\(CloudSyncFeatureGroup\)/);
+  assert.match(client, /'data-settings-panel': 'shortcutsSync'[\s\S]*h\(CloudSyncFeatureGroup/);
   // 原 general-settings 拆成 4 个、llm-providers 拆成 4 个（不含默认模型），共 11 个固定同步项。
   assert.equal(OFFICIAL_SYNC_ITEMS.length, 11);
   assert.ok(OFFICIAL_SYNC_ITEMS.every((item) => Array.isArray(item.comparisons) && item.comparisons.length > 0));

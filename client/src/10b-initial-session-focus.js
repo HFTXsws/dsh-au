@@ -133,6 +133,12 @@
           if (!respectsInput({ ...attempt, frame: next.frame })) { finish(attempt, 'skipped-user-input'); return; }
           void resolve(attempt);
         },
+        suppress(deviceId = 'local') {
+          if (deviceId) visited.add(deviceId);
+          if (attempt && !attempt.finished && attempt.deviceId === deviceId) {
+            finish(attempt, 'cancelled-navigation', 'host-open-session');
+          }
+        },
         dispose() {
           if (disposed) return;
           if (attempt && !attempt.finished) finish(attempt, 'cancelled-dispose');

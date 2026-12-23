@@ -8,10 +8,14 @@ import { listConversationSummaries } from '../lib/session-reader.js';
 import {
   hideTodoConversation,
   isPinnedOrHighPriority,
+  isProtectedRecentEntry,
   loadTodoStore,
+  normalizeNoteText,
   normalizeRecentPriority,
+  saveNote,
   savePinned,
   savePriority,
+  saveReviewing,
 } from '../lib/todo/todo-store.js';
 
 function withTempTodoStore(fn) {
@@ -625,4 +629,185 @@ test('renameRecentSession renames local sessions via sessions.using and remote s
   assert.match(clientCode, /className: 'dsh-au-recent-rename-input'/);
   assert.match(clientCode, /onDoubleClick: \(ev\) => \{[\s\S]*onStartRename\?\.\(card\)/);
   assert.match(clientCode, /key: 'rename'[\s\S]*'重命名'/);
+});
+
+test('saveReviewing and saveNote persist metadata, unhide on reviewing=true, and protect reviewing cards from 48h eviction', withTempTodoStore(async () => {
+  const now = 1_700_000_000_000;
+  const staleAt = now - 72 * 60 * 60 * 1000;
+
+  assert.deepEqual(hideTodoConversation('s-review', { updatedAt: staleAt }), { ok: true });
+  assert.equal(loadTodoStore().conversations['s-review'].hidden, true);
+
+  // 标注为待验收自动解除历史隐藏并受 48h 免疫保护
+  assert.deepEqual(saveReviewing('s-review', true), { ok: true });
+  const entry = loadTodoStore().conversations['s-review'];
+  assert.equal(entry.reviewing, true);
+  assert.equal(entry.hidden, false);
+  assert.equal(entry.hiddenAt, undefined);
+  assert.equal(isProtectedRecentEntry(entry), true);
+  assert.equal(isEligibleRecentCard({ sessionId: 's-review', status: 'idle', reviewing: true, updatedAt: staleAt }, now), true);
+  assert.equal(isBlankTodoCard({ title: '未命名对话', summary: '', todos: [], reviewing: true }), false);
+
+  // 保存与清空备注（带首尾裁剪与长度保护）
+  const saved = saveNote('s-review', '  等明天真机验收截图  ');
+  assert.deepEqual(saved, { ok: true, note: '等明天真机验收截图' });
+  assert.equal(loadTodoStore().conversations['s-review'].note, '等明天真机验收截图');
+  assert.equal(normalizeNoteText('  abc  '), 'abc');
+
+  // 通过 dispatchLocal 与 getLocalSessions 透传 reviewing / note 且支持历史补齐
+  const actions = createLocalTodoActions({
+    getLocalDevice: () => ({ deviceId: 'dev-local', name: 'LocalHost' }),
+    listLocalSessions: async () => [],
+    listLocalWorkspaces: async () => [{
+      workspaceId: 'ws-1',
+      title: 'DemoApp',
+      path: '/demo/app',
+      sessions: [{ sessionId: 's-review', title: '待验收对话', updatedAt: staleAt, status: 'idle' }],
+    }],
+    getSessionState: () => ({ status: 'idle' }),
+  });
+  const cards = await actions.getLocalSessions();
+  assert.equal(cards.length, 1);
+  assert.equal(cards[0].sessionId, 's-review');
+  assert.equal(cards[0].reviewing, true);
+  assert.equal(cards[0].note, '等明天真机验收截图');
+
+  assert.deepEqual(await actions.dispatchLocal('setNote', { sessionId: 's-review', note: '   ' }), { ok: true, note: '' });
+  assert.equal(loadTodoStore().conversations['s-review'].note, undefined);
+  assert.deepEqual(await actions.dispatchLocal('setReviewing', { sessionId: 's-review', reviewing: false }), { ok: true });
+  assert.equal(loadTodoStore().conversations['s-review'].reviewing, false);
+}));
+
+test('client partitionRecentCards separates reviewing cards into a dedicated foldable block and renders note badge and context menu entries', async () => {
+  const plugin = await loadClientPluginHelpers();
+  const { partitionRecentCards } = plugin.apply.todo;
+  const now = 1_700_000_000_000;
+  const staleAt = now - 72 * 60 * 60 * 1000;
+
+  const { pinnedCards, reviewingCards, dynamicCards } = partitionRecentCards([
+    { sessionId: 's-pin', deviceId: 'local', status: 'idle', priority: 'P1', pinned: true, reviewing: false, updatedAt: staleAt },
+    { sessionId: 's-rev-p0', deviceId: 'local', status: 'idle', priority: 'P0', pinned: false, reviewing: true, updatedAt: staleAt },
+    { sessionId: 's-rev-normal', deviceId: 'local', status: 'idle', priority: 'P4', pinned: false, reviewing: true, updatedAt: staleAt, note: '记得测暗色模式' },
+    { sessionId: 's-dyn', deviceId: 'local', status: 'idle', priority: 'P4', pinned: false, reviewing: false, updatedAt: now - 5000 },
+  ], now);
+
+  assert.deepEqual(pinnedCards.map((c) => c.sessionId), ['s-pin']);
+  assert.deepEqual(reviewingCards.map((c) => c.sessionId), ['s-rev-p0', 's-rev-normal']);
+  assert.deepEqual(dynamicCards.map((c) => c.sessionId), ['s-dyn']);
+
+  const clientCode = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8');
+  assert.match(clientCode, /dsh-au-recent-review-group/);
+  assert.match(clientCode, /dsh-au-recent-review-header/);
+  assert.match(clientCode, /标注为待验收/);
+  assert.match(clientCode, /取消待验收/);
+  assert.match(clientCode, /dsh-au-recent-note-badge/);
+  assert.match(clientCode, /dsh-au-recent-note-editor/);
+  assert.match(clientCode, /callApi\('setReviewing'/);
+  assert.match(clientCode, /callApi\('setNote'/);
+  const toggleReviewingMatch = clientCode.match(/const toggleReviewing = async[\s\S]*?await callApi\('setReviewing'/);
+  assert.ok(toggleReviewingMatch, 'toggleReviewing handler should exist');
+  assert.doesNotMatch(toggleReviewingMatch[0], /setReviewingCollapsed\(/);
+});
+
+test('client apply registers only Cordis-valid effects in both main and controlled frames', async () => {
+  const vm = await import('node:vm');
+  const code = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8');
+  const fakeNode = () => ({
+    id: '',
+    innerHTML: '',
+    style: {},
+    dataset: {},
+    firstElementChild: { id: '', setAttribute() {}, style: {} },
+    setAttribute() {},
+    removeAttribute() {},
+    getAttribute() { return null; },
+    appendChild() {},
+    remove() {},
+    classList: { add() {}, remove() {} },
+    addEventListener() {},
+    removeEventListener() {},
+  });
+
+  for (const controlled of [false, true]) {
+    let loaded;
+    const parentWin = { postMessage() {} };
+    const sandbox = {
+      window: {
+        name: controlled ? 'dsh-au-controlled:example-mac' : '',
+        top: controlled ? parentWin : null,
+        parent: controlled ? parentWin : null,
+        __ModuleLoader__: { load(d) { loaded = d; } },
+        addEventListener() {},
+        removeEventListener() {},
+        dispatchEvent() {},
+        matchMedia: () => ({ matches: false }),
+        location: { href: 'http://127.0.0.1/' },
+        setInterval() { return 1; },
+        clearInterval() {},
+        setTimeout() { return 1; },
+        clearTimeout() {},
+        requestAnimationFrame() { return 1; },
+        cancelAnimationFrame() {},
+      },
+      document: {
+        head: fakeNode(),
+        body: fakeNode(),
+        documentElement: fakeNode(),
+        getElementById() { return null; },
+        querySelector() { return null; },
+        querySelectorAll() { return []; },
+        createElement() { return fakeNode(); },
+        createElementNS() { return fakeNode(); },
+        addEventListener() {},
+        removeEventListener() {},
+      },
+      localStorage: { getItem() { return null; }, setItem() {}, removeItem() {} },
+      sessionStorage: { getItem() { return null; }, setItem() {}, removeItem() {} },
+      navigator: { userAgent: 'Mozilla/5.0' },
+      fetch: () => Promise.resolve({ ok: true, json: async () => ({ ok: true }) }),
+      console,
+      setTimeout,
+      clearTimeout,
+      setInterval,
+      clearInterval,
+      URL,
+      URLSearchParams,
+      CustomEvent: class {},
+    };
+    if (!controlled) {
+      sandbox.window.top = sandbox.window;
+      sandbox.window.parent = sandbox.window;
+    }
+    vm.runInNewContext(code, sandbox);
+    const mod = loaded.factory((id) => {
+      if (id === 'react') {
+        return {
+          createElement: () => null,
+          Fragment: Symbol('F'),
+          useState: (v) => [typeof v === 'function' ? v() : v, () => {}],
+          useEffect() {},
+          useCallback: (f) => f,
+          useRef: (v) => ({ current: v }),
+          useMemo: (f) => f(),
+        };
+      }
+      if (id === 'react-dom') return { createPortal: () => null };
+      return {};
+    });
+
+    const invalid = [];
+    const ctx = {
+      get: () => null,
+      effect(fn, label) {
+        const ret = fn();
+        if (ret !== undefined && typeof ret !== 'function' && typeof ret !== 'boolean') {
+          invalid.push({ controlled, label, type: typeof ret });
+        }
+      },
+      slots: { inject() {}, register() {} },
+      layout: { selectPanel() {}, toggleSidebar() {} },
+    };
+    mod.apply(ctx);
+    assert.deepEqual(invalid, [], `ctx.effect must only return undefined/boolean/disposer (controlled=${controlled})`);
+  }
 });

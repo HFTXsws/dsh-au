@@ -10,9 +10,12 @@ import {
   IGNORED_SCAN_DIRS,
   discoverGitRepos,
   expandWatchDirPath,
+  getGitMarkerKind,
   inspectGitRepo,
+  loadIgnoredWorktreePaths,
   normalizeGitWatchDirs,
   parseGitStatusPorcelain,
+  resolveIgnoredWorktreesPath,
   scanGitWatchDirs,
 } from '../lib/git-watch.js';
 import {
@@ -486,7 +489,7 @@ test('git-watch-actions 通用按钮注册表：出厂默认空、支持分层�
 test('git-watch-actions 在 Windows 上真实执行 .ps1 与 .bat 终端动作并成功写盘', { skip: process.platform !== 'win32' }, async (t) => {
   const tempRoot = mkdtempSync(path.join(os.tmpdir(), 'dsh-au-git-exec-'));
   t.after(() => {
-    rmSync(tempRoot, { recursive: true, force: true });
+    rmSync(tempRoot, { recursive: true, force: true, maxRetries: 15, retryDelay: 150 });
   });
 
   const syncRepo = path.join(tempRoot, 'sync');
@@ -503,8 +506,8 @@ test('git-watch-actions 在 Windows 上真实执行 .ps1 与 .bat 终端动作�
     path.join(syncRepo, 'dsh-sync', 'git-watch-actions.json'),
     JSON.stringify({
       actions: [
-        { id: 'real-ps', label: 'RealPS', type: 'terminal', platforms: ['win32'], target: psScript },
-        { id: 'real-bat', label: 'RealBat', type: 'terminal', platforms: ['win32'], target: batScript },
+        { id: 'real-ps', label: 'RealPS', type: 'terminal', platforms: ['win32'], target: psScript, cwd: os.tmpdir() },
+        { id: 'real-bat', label: 'RealBat', type: 'terminal', platforms: ['win32'], target: batScript, cwd: os.tmpdir() },
       ],
     }),
     'utf8',
@@ -594,4 +597,140 @@ test('discoverGitRepos 与 scanGitWatchDirs 支持 extraIgnoreDirs 忽略自定�
 
   const scanRes = await scanGitWatchDirs([tempRoot], { extraIgnoreDirs: ['tempcache'] });
   assert.deepEqual(scanRes.groups[0].repos.map((r) => r.relPath), ['KeepRepo']);
+});
+
+test('discoverGitRepos 与 scanGitWatchDirs 可发现仓库内嵌套的 private 叠加仓且不误扫其他嵌套子仓', async (t) => {
+  const tempRoot = mkdtempSync(path.join(os.tmpdir(), 'dsh-au-git-nested-private-'));
+  t.after(() => { rmSync(tempRoot, { recursive: true, force: true }); });
+
+  const outerRepo = path.join(tempRoot, 'ai-sync-config');
+  await initCommitRepo(outerRepo, 'master');
+  writeFileSync(path.join(outerRepo, '.gitignore'), 'private/\nother-nested/\n', 'utf8');
+  await runGit(outerRepo, ['add', '.gitignore']);
+  await runGit(outerRepo, [
+    '-c', 'user.name=Demo User',
+    '-c', 'user.email=demo@example.com',
+    'commit', '-m', 'ignore nested dirs',
+  ]);
+
+  // 嵌套私有叠加仓 private/ 应被发现且独立检测脏状态
+  const privateRepo = path.join(outerRepo, 'private');
+  await initCommitRepo(privateRepo, 'master');
+  writeFileSync(path.join(privateRepo, 'dirty.txt'), 'local change\n', 'utf8');
+
+  // 非叠加白名单内的普通嵌套子目录不主动下钻
+  const randomNested = path.join(outerRepo, 'other-nested');
+  await initCommitRepo(randomNested, 'main');
+
+  const scanRes = await scanGitWatchDirs([tempRoot]);
+  const repos = scanRes.groups[0].repos;
+  assert.deepEqual(repos.map((r) => r.relPath), ['ai-sync-config', 'ai-sync-config/private']);
+  assert.equal(repos[0].clean, true);
+  assert.equal(repos[1].clean, false);
+  assert.equal(repos[1].untracked, 1);
+
+  // 将 private 加入 extraIgnoreDirs 时可按需屏蔽
+  const ignoredRes = await scanGitWatchDirs([tempRoot], { extraIgnoreDirs: ['private'] });
+  assert.deepEqual(ignoredRes.groups[0].repos.map((r) => r.relPath), ['ai-sync-config']);
+});
+
+test('resolveIgnoredWorktreesPath 与 loadIgnoredWorktreePaths 兼容缺失、损坏、显式关闭与路径归一化', (t) => {
+  assert.equal(
+    resolveIgnoredWorktreesPath(),
+    path.join(os.homedir(), '.au-commands', 'ignored-worktrees.json'),
+  );
+
+  assert.equal(loadIgnoredWorktreePaths({ ignoredWorktreesFile: null }).size, 0);
+  assert.equal(loadIgnoredWorktreePaths({ ignoredWorktreesFile: '' }).size, 0);
+
+  const tempRoot = mkdtempSync(path.join(os.tmpdir(), 'dsh-au-ignored-wt-cfg-'));
+  t.after(() => { rmSync(tempRoot, { recursive: true, force: true }); });
+
+  const missingFile = path.join(tempRoot, 'missing.json');
+  assert.equal(loadIgnoredWorktreePaths({ ignoredWorktreesFile: missingFile }).size, 0);
+
+  const brokenFile = path.join(tempRoot, 'broken.json');
+  writeFileSync(brokenFile, '{ invalid json', 'utf8');
+  assert.equal(loadIgnoredWorktreePaths({ ignoredWorktreesFile: brokenFile }).size, 0);
+
+  const validFile = path.join(tempRoot, 'ignored-worktrees.json');
+  const samplePath = path.join(tempRoot, 'Demo-Worktree');
+  writeFileSync(
+    validFile,
+    JSON.stringify({
+      ignored: [
+        { path: samplePath },
+        { path: '   ' },
+        {},
+      ],
+    }),
+    'utf8',
+  );
+
+  const loadedWin = loadIgnoredWorktreePaths({ ignoredWorktreesFile: validFile, platform: 'win32' });
+  assert.equal(
+    loadedWin.has(path.resolve(samplePath).replaceAll('\\', '/').toLowerCase()),
+    true,
+  );
+  assert.equal(loadedWin.size, 1);
+});
+
+test('discoverGitRepos 与 scanGitWatchDirs 跳过命中忽略名单的 worktree 但保护普通主仓，并支持显式关闭过滤', async (t) => {
+  const tempRoot = mkdtempSync(path.join(os.tmpdir(), 'dsh-au-ignored-wt-scan-'));
+  t.after(() => { rmSync(tempRoot, { recursive: true, force: true }); });
+
+  const wsDir = path.join(tempRoot, 'ws');
+  const mainRepo = path.join(wsDir, 'main-repo');
+  await initCommitRepo(mainRepo, 'main');
+
+  const ignoredWorktree = path.join(wsDir, 'ignored-wt');
+  const activeWorktree = path.join(wsDir, 'active-wt');
+  await runGit(mainRepo, ['worktree', 'add', '-b', 'wt/ignored', ignoredWorktree]);
+  await runGit(mainRepo, ['worktree', 'add', '-b', 'wt/active', activeWorktree]);
+
+  // 在被忽略 worktree 内放一个嵌套仓库，验证跳过后不会继续向其下钻
+  const nestedInsideIgnored = path.join(ignoredWorktree, 'nested-repo');
+  await initCommitRepo(nestedInsideIgnored, 'main');
+
+  assert.equal(await getGitMarkerKind(mainRepo), 'repo');
+  assert.equal(await getGitMarkerKind(ignoredWorktree), 'worktree');
+  assert.equal(await getGitMarkerKind(wsDir), null);
+
+  const ignoredFile = path.join(tempRoot, 'ignored-worktrees.json');
+  writeFileSync(
+    ignoredFile,
+    JSON.stringify({
+      ignored: [
+        { name: 'ignored-wt', path: ignoredWorktree.replaceAll('\\', '/') },
+        // 故意把普通主仓路径也写进名单，验证不会被误隐藏
+        { name: 'main-repo', path: mainRepo.replaceAll('\\', '/') },
+      ],
+    }),
+    'utf8',
+  );
+
+  const discovery = await discoverGitRepos(wsDir, { ignoredWorktreesFile: ignoredFile });
+  assert.equal(discovery.exists, true);
+  assert.equal(discovery.skippedIgnoredWorktreeCount, 1);
+  assert.deepEqual(
+    discovery.repos.map((p) => path.basename(p)),
+    ['active-wt', 'main-repo'],
+  );
+
+  const scanRes = await scanGitWatchDirs([wsDir], { ignoredWorktreesFile: ignoredFile });
+  assert.equal(scanRes.summary.repoCount, 2);
+  assert.equal(scanRes.summary.skippedIgnoredWorktreeCount, 1);
+  assert.deepEqual(
+    scanRes.groups[0].repos.map((r) => r.relPath),
+    ['active-wt', 'main-repo'],
+  );
+
+  // 传入 ignoredWorktreesFile: null 关闭忽略过滤，所有 worktree 均应被扫描
+  const unfilteredRes = await scanGitWatchDirs([wsDir], { ignoredWorktreesFile: null });
+  assert.equal(unfilteredRes.summary.repoCount, 3);
+  assert.equal(unfilteredRes.summary.skippedIgnoredWorktreeCount, 0);
+  assert.deepEqual(
+    unfilteredRes.groups[0].repos.map((r) => r.relPath),
+    ['active-wt', 'ignored-wt', 'main-repo'],
+  );
 });

@@ -5,11 +5,9 @@
       const ReactDOM = require('react-dom');
       const h = React.createElement;
       const { useCallback, useEffect, useRef, useState } = React;
-      let NativeToast = null;
       let NativeStateDot = null;
       try {
         const uiPrimitives = require('@deepseek-ai/dsh-client-ui-primitives');
-        NativeToast = uiPrimitives?.Toast || null;
         NativeStateDot = uiPrimitives?.StateDot || null;
       } catch {}
 
@@ -20,17 +18,24 @@
       const CONTROLLED_FRAME_PREFIX = 'dsh-au-controlled:';
       const CLIENT_LOCK = '__dshAuTodoClientApplyActive';
       const RECENT_COLLAPSED_KEY = 'dsh-au.recent-group-collapsed-v1';
+      const RECENT_REVIEWING_COLLAPSED_KEY = 'dsh-au.recent-reviewing-collapsed-v1';
       const RECENT_ROOT_ATTR = 'data-dsh-au-recent-group';
       const RECENT_SELECTED_ATTR = 'data-dsh-au-recent-selected';
       // 动态活跃区默认展示条数与「展开其余」步长，与 DSH 原生侧栏 5 条/组保持一致。
       const RECENT_DYNAMIC_LIMIT = 5;
       const RECENT_DYNAMIC_STEP = 5;
       const RECENT_POLL_INTERVAL_MS = 6000;
+      const RECENT_SSE_POLL_INTERVAL_MS = 20000;
+      // 略大于服务端 20s 慢设备 SWR 窗口，确保远端写操作后的旧快照/慢补刷无法把乐观态打回原形。
+      const RECENT_OPTIMISTIC_OVERRIDE_TTL_MS = 25000;
       const remoteSessionMetaCache = new Map();
       const locallyConfirmedRemoteSessions = new Map();
       // 完成状态由最近分组和全局快捷键共享；旧列表与旧探针不能把刚移出的会话补回来。
       const completedTodoSessions = new Map();
+      // 统一乐观覆写层（pinned / priority / reviewing / note）：叠在所有 getState/SSE/14a 快照之上，直到服务端确认一致或明确失败回滚。
+      const pendingRecentOverrides = new Map();
       let todoCompletionRevision = 0;
+      let todoMutationEpoch = 0;
       let authoritativeTodoDeviceIds = new Set();
       const todoCompletionKey = (card) => `${card.deviceId}:${card.sessionId}`;
       const pendingRemoteSelections = new Map();
@@ -40,37 +45,17 @@
         try { return localStorage.getItem(RECENT_COLLAPSED_KEY) === '1'; } catch { return false; }
       })();
       const recentCollapsedListeners = new Set();
+      let recentReviewingCollapsed = (() => {
+        try { return localStorage.getItem(RECENT_REVIEWING_COLLAPSED_KEY) === '1'; } catch { return false; }
+      })();
+      const recentReviewingCollapsedListeners = new Set();
       let recentFocusSeq = 0;
       const recentFocusListeners = new Set();
       const recentRevealListeners = new Set();
-      let todoCycleNotice = null;
-      let todoCycleNoticeSeq = 0;
-      const todoCycleNoticeListeners = new Set();
 
-      function setTodoCycleNotice(next) {
-        todoCycleNotice = next;
-        for (const listener of todoCycleNoticeListeners) listener(next);
-      }
-
-      /** 只有一个原生 Toast；重复触发重播同一位置的提示，不往页面堆叠通知。 */
-      function showTodoCycleNotice(text) {
-        todoCycleNoticeSeq += 1;
-        setTodoCycleNotice({ seq: todoCycleNoticeSeq, text });
-      }
-
-      /** 常驻于 shell overlay，独立于 Todo 面板开关，沿用宿主的样式、淡出与无焦点交互。 */
-      function TodoCycleNotice() {
-        const [notice, setNotice] = useState(todoCycleNotice);
-        useEffect(() => {
-          todoCycleNoticeListeners.add(setNotice);
-          setNotice(todoCycleNotice);
-          return () => todoCycleNoticeListeners.delete(setNotice);
-        }, []);
-        if (!notice || !NativeToast) return null;
-        return h(NativeToast, {
-          key: notice.seq, text: notice.text,
-          onDone: () => { if (todoCycleNotice?.seq === notice.seq) setTodoCycleNotice(null); },
-        });
+      /** 统一复用右下角全局 Toast，不再另渲染宿主原生居中 Toast。 */
+      function showTodoCycleNotice(text, status = 'info') {
+        showGlobalToast({ message: text, status });
       }
 
       /** 持久化侧栏「最近」分组折叠状态，并通知订阅组件同步展开/收起。 */
@@ -99,30 +84,15 @@
       }
 
       function RecentClockIcon() {
-        return h('svg', { width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, [
-          h('circle', { key: 'c', cx: 12, cy: 12, r: 9 }),
-          h('path', { key: 'h', d: 'M12 7v5l3 2' }),
-        ]);
+        return h(AuManagedIcon, { id: 'auTimer', size: 14 });
       }
 
       function RecentChevronIcon() {
-        return h('svg', { width: 10, height: 10, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2.4, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, [
-          h('polyline', { key: 'p', points: '9 18 15 12 9 6' }),
-        ]);
+        return h(AuManagedIcon, { id: 'navChevronRight', size: 10 });
       }
 
       function RecentPinIcon({ size = 11 } = {}) {
-        return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2.1, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, [
-          h('path', { key: 'a', d: 'M12 17v5' }),
-          h('path', { key: 'b', d: 'M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z' }),
-        ]);
-      }
-
-      function RecentFlagIcon() {
-        return h('svg', { width: 11, height: 11, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2.1, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, [
-          h('path', { key: 'a', d: 'M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z' }),
-          h('line', { key: 'b', x1: 4, y1: 22, x2: 4, y2: 15 }),
-        ]);
+        return h(AuManagedIcon, { id: 'actionPin', size });
       }
 
       function RecentExportIcon({ size = 12 } = {}) {
@@ -150,6 +120,40 @@
           h('path', { key: 'a', d: 'M12 20h9' }),
           h('path', { key: 'b', d: 'M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z' }),
         ]);
+      }
+
+      function RecentReviewIcon({ size = 13 } = {}) {
+        return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, [
+          h('path', { key: 'a', d: 'M9 11l3 3L22 4' }),
+          h('path', { key: 'b', d: 'M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11' }),
+        ]);
+      }
+
+      function RecentNoteIcon({ size = 12 } = {}) {
+        return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, [
+          h('path', { key: 'a', d: 'M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z' }),
+          h('polyline', { key: 'b', points: '14 3 14 9 20 9' }),
+          h('line', { key: 'c', x1: 8, y1: 13, x2: 16, y2: 13 }),
+          h('line', { key: 'd', x1: 8, y1: 17, x2: 13, y2: 17 }),
+        ]);
+      }
+
+      /** 持久化「待验收」子分区折叠状态，并通知监听组件同步展开/折叠。 */
+      function setRecentReviewingCollapsed(next) {
+        const collapsed = Boolean(next);
+        if (recentReviewingCollapsed === collapsed) return;
+        recentReviewingCollapsed = collapsed;
+        try { localStorage.setItem(RECENT_REVIEWING_COLLAPSED_KEY, collapsed ? '1' : '0'); } catch {}
+        for (const listener of [...recentReviewingCollapsedListeners]) listener(collapsed);
+      }
+
+      function useRecentReviewingCollapsed() {
+        const [collapsed, setCollapsed] = useState(recentReviewingCollapsed);
+        useEffect(() => {
+          recentReviewingCollapsedListeners.add(setCollapsed);
+          return () => recentReviewingCollapsedListeners.delete(setCollapsed);
+        }, []);
+        return [collapsed, setRecentReviewingCollapsed];
       }
 
       let recentHostCtx = null;
@@ -504,10 +508,10 @@
         return Number.isFinite(updatedAt) && updatedAt >= now - TODO_RECENT_WINDOW_MS && updatedAt <= now;
       }
 
-      /** 固定、P0–P2 高优或运行/待确认/未读/报错状态免疫 48h 退场，仅普通空闲对话在超 48h 后自动移出。 */
+      /** 固定、P0–P2 高优、待验收或运行/待确认/未读/报错状态免疫 48h 退场，仅普通空闲对话在超 48h 后自动移出。 */
       function isEligibleRecentCard(card, now = Date.now()) {
         if (!card) return false;
-        if (isPinnedOrHighPriority(card) || isActiveCardStatus(card.status)) return true;
+        if (isPinnedOrHighPriority(card) || card.reviewing === true || isActiveCardStatus(card.status)) return true;
         return isRecentTodoCard(card, now);
       }
 
@@ -525,36 +529,78 @@
         return card?.hidden === true && (!card.status || card.status === 'idle');
       }
 
-      /** 隐式双层分组：上半段放固定或 P0–P2 高优对话，下半段放动态活跃对话。 */
+      /** 三层分组：固定/高优区、独立可折叠「待验收」区、动态活跃区。 */
       function partitionRecentCards(cards, now = Date.now()) {
         const prioRank = { P0: 0, P1: 1, P2: 2 };
         const valid = (Array.isArray(cards) ? cards : []).filter(
           (card) => card && !isHiddenIdleCard(card) && !completedTodoSessions.has(todoCompletionKey(card)) && isEligibleRecentCard(card, now)
         );
         const pinnedCards = [];
+        const reviewingCards = [];
         const dynamicCards = [];
         for (const card of valid) {
-          if (isPinnedOrHighPriority(card)) pinnedCards.push(card);
+          if (card.reviewing === true) reviewingCards.push(card);
+          else if (isPinnedOrHighPriority(card)) pinnedCards.push(card);
           else dynamicCards.push(card);
         }
-        pinnedCards.sort((left, right) => {
+        const comparePriorityThenTime = (left, right) => {
           const lp = prioRank[normalizeRecentPriority(left.priority)] ?? 3;
           const rp = prioRank[normalizeRecentPriority(right.priority)] ?? 3;
           return (lp - rp)
             || (Number(right.pinned === true) - Number(left.pinned === true))
             || (todoStatusRank(left) - todoStatusRank(right))
             || (Number(right.updatedAt || 0) - Number(left.updatedAt || 0));
-        });
+        };
+        pinnedCards.sort(comparePriorityThenTime);
+        reviewingCards.sort(comparePriorityThenTime);
         dynamicCards.sort((left, right) =>
           (todoStatusRank(left) - todoStatusRank(right))
           || (Number(right.updatedAt || 0) - Number(left.updatedAt || 0))
         );
-        return { pinnedCards, dynamicCards };
+        return { pinnedCards, reviewingCards, dynamicCards };
       }
 
       function sortCardsForDisplay(cards) {
-        const { pinnedCards, dynamicCards } = partitionRecentCards(cards);
-        return [...pinnedCards, ...dynamicCards];
+        const { pinnedCards, reviewingCards, dynamicCards } = partitionRecentCards(cards);
+        return [...pinnedCards, ...reviewingCards, ...dynamicCards];
+      }
+
+      function areRecentCardsEqual(prev, next) {
+        if (prev === next) return true;
+        if (!Array.isArray(prev) || !Array.isArray(next)) return false;
+        if (prev.length !== next.length) return false;
+        for (let i = 0; i < prev.length; i += 1) {
+          const a = prev[i];
+          const b = next[i];
+          if (a === b) continue;
+          if (!a || !b) return false;
+          if (
+            (a.deviceId || '') !== (b.deviceId || '')
+            || (a.sessionId || '') !== (b.sessionId || '')
+            || (a.title || '') !== (b.title || '')
+            || (a.status || 'idle') !== (b.status || 'idle')
+            || Boolean(a.pinned) !== Boolean(b.pinned)
+            || Boolean(a.reviewing) !== Boolean(b.reviewing)
+            || (a.priority || '') !== (b.priority || '')
+            || (a.note || '') !== (b.note || '')
+            || Boolean(a.stale) !== Boolean(b.stale)
+            || (a.workspace || '') !== (b.workspace || '')
+            || Math.floor(Number(a.updatedAt || 0) / 60000) !== Math.floor(Number(b.updatedAt || 0) / 60000)
+            || (Array.isArray(a.todos) ? a.todos.length : 0) !== (Array.isArray(b.todos) ? b.todos.length : 0)
+          ) {
+            return false;
+          }
+        }
+        return true;
+      }
+
+      function commitGlobalCachedCards(nextCards, { notify = true } = {}) {
+        if (areRecentCardsEqual(globalCachedCards, nextCards)) {
+          return false;
+        }
+        globalCachedCards = nextCards;
+        if (notify) notifyRecentStateChanged();
+        return true;
       }
 
       /** 优先调用 DSH 官方 uiWorkspace.openSession；返回可观察结果以避免导航静默失败。 */
@@ -699,7 +745,97 @@
             completedTodoSessions.delete(key);
           }
         }
-        return data.cards.filter((card) => !isHiddenIdleCard(card) && !completedTodoSessions.has(todoCompletionKey(card)));
+        const effectiveLocalId = (typeof data.localDeviceId === 'string' && data.localDeviceId) || globalLocalDeviceId || '';
+        const visible = data.cards.filter((card) => !isHiddenIdleCard(card) && !completedTodoSessions.has(todoCompletionKey(card)));
+        return applyRecentOptimisticOverrides(visible, { localDeviceId: effectiveLocalId });
+      }
+
+      function recentOverrideKey(deviceId, sessionId, localDeviceId = globalLocalDeviceId) {
+        const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
+        if (!sid) return '';
+        const cleanDev = typeof deviceId === 'string' ? deviceId.trim() : '';
+        const isLocal = !cleanDev || cleanDev === 'local' || (localDeviceId && cleanDev === localDeviceId);
+        return `${isLocal ? 'local' : cleanDev}:${sid}`;
+      }
+
+      function setRecentOptimisticOverride(deviceId, sessionId, fields = {}, { fallbackCard = null, localDeviceId = globalLocalDeviceId, now = Date.now() } = {}) {
+        const key = recentOverrideKey(deviceId, sessionId, localDeviceId);
+        if (!key || !fields || typeof fields !== 'object') return 0;
+        todoMutationEpoch += 1;
+        const prev = pendingRecentOverrides.get(key);
+        const nextFields = { ...(prev?.fields || {}), ...fields };
+        pendingRecentOverrides.set(key, {
+          fields: nextFields,
+          fallbackCard: fallbackCard || prev?.fallbackCard || null,
+          pending: true,
+          epoch: todoMutationEpoch,
+          expiresAt: now + RECENT_OPTIMISTIC_OVERRIDE_TTL_MS,
+        });
+        return todoMutationEpoch;
+      }
+
+      function settleRecentOptimisticOverride(deviceId, sessionId, tokenEpoch, { ok = true, localDeviceId = globalLocalDeviceId, now = Date.now() } = {}) {
+        const key = recentOverrideKey(deviceId, sessionId, localDeviceId);
+        if (!key) return;
+        const entry = pendingRecentOverrides.get(key);
+        if (!entry || entry.epoch !== tokenEpoch) return;
+        if (!ok) {
+          pendingRecentOverrides.delete(key);
+          return;
+        }
+        entry.pending = false;
+        entry.expiresAt = now + RECENT_OPTIMISTIC_OVERRIDE_TTL_MS;
+      }
+
+      function clearRecentOptimisticOverrides() {
+        pendingRecentOverrides.clear();
+      }
+
+      function isOverrideFieldMatched(card, field, expected) {
+        if (field === 'pinned') return (card?.pinned === true) === (expected === true);
+        if (field === 'reviewing') return (card?.reviewing === true) === (expected === true);
+        if (field === 'priority') return String(card?.priority || 'P4') === String(expected || 'P4');
+        if (field === 'note') return String(card?.note || '') === String(expected || '');
+        if (field === 'hidden') return (card?.hidden === true) === (expected === true);
+        return card?.[field] === expected;
+      }
+
+      /** 将未对账完成的本地乐观修改统一叠回服务端快照；服务端确认一致且请求已结束时自动释放覆写。 */
+      function applyRecentOptimisticOverrides(rawCards, { localDeviceId = globalLocalDeviceId, now = Date.now() } = {}) {
+        const list = Array.isArray(rawCards) ? rawCards : [];
+        if (pendingRecentOverrides.size === 0) return list;
+        for (const [key, entry] of [...pendingRecentOverrides.entries()]) {
+          if (!entry || entry.expiresAt <= now) pendingRecentOverrides.delete(key);
+        }
+        if (pendingRecentOverrides.size === 0) return list;
+        const seenKeys = new Set();
+        const merged = list.map((card) => {
+          if (!card?.sessionId) return card;
+          const key = recentOverrideKey(card.isLocal ? 'local' : card.deviceId, card.sessionId, localDeviceId);
+          const entry = key ? pendingRecentOverrides.get(key) : null;
+          if (!entry) return card;
+          seenKeys.add(key);
+          const allMatched = Object.entries(entry.fields).every(([field, expected]) => isOverrideFieldMatched(card, field, expected));
+          if (!entry.pending && allMatched) {
+            pendingRecentOverrides.delete(key);
+            return card;
+          }
+          const forceVisible = entry.fields.pinned === true
+            || entry.fields.reviewing === true
+            || Boolean(normalizeRecentPriority(entry.fields.priority));
+          return { ...card, ...entry.fields, ...(forceVisible ? { hidden: false } : {}) };
+        });
+        // 首次固定/标注远端老对话或远端瞬时超时缺卡时，用保留的 fallbackCard 稳住置顶区，避免整条闪没。
+        for (const [key, entry] of pendingRecentOverrides.entries()) {
+          if (seenKeys.has(key) || !entry?.fallbackCard) continue;
+          const forceVisible = entry.fields.pinned === true
+            || entry.fields.reviewing === true
+            || Boolean(normalizeRecentPriority(entry.fields.priority));
+          if (forceVisible) {
+            merged.push({ ...entry.fallbackCard, ...entry.fields, hidden: false });
+          }
+        }
+        return merged;
       }
 
       /**
@@ -1142,10 +1278,12 @@
         if (!card?.sessionId) return;
         const rwHelpers = typeof remoteWorkspacesClient !== 'undefined' ? remoteWorkspacesClient.helpers : null;
         const store = rwHelpers?.store;
+        const targetDeviceId = isLocal ? (globalLocalDeviceId || 'local') : (card.deviceId || '');
         // 只要目标在「最近」分组中（含 Ctrl+Delete 快捷键切换），统一滚向顶部「最近」并禁用底部工作区滚动
         const revealedInRecent = revealSessionInRecentGroup(card.sessionId, {
-          deviceId: isLocal ? (globalLocalDeviceId || 'local') : (card.deviceId || ''),
-          expand: true,
+          deviceId: targetDeviceId,
+          expand: scrollSidebar,
+          skipScroll: !scrollSidebar,
         });
         const shouldSkipBottomScroll = !scrollSidebar || revealedInRecent;
         if (shouldSkipBottomScroll) {
@@ -1176,11 +1314,26 @@
         };
         const effectiveLocalId = localDeviceId || globalLocalDeviceId;
         const isLocal = isLocalCard(card, effectiveLocalId);
-        // 同步侧边栏与远端 store 状态
-        syncSidebarSelectionFromTodo(card, isLocal, { scrollSidebar });
         if (!isLocal) {
           markVisited(card.deviceId);
-          window.dispatchEvent(new CustomEvent(DEVICE_SELECT_EVENT, { detail: { deviceId: card.deviceId } }));
+          const selectDetail = {
+            deviceId: card.deviceId,
+            sessionId: card.sessionId || '',
+            workspaceId: card.workspaceId || '',
+            sessionTitle: card.title || '',
+            reason: 'recent-session',
+          };
+          window.dispatchEvent(new CustomEvent(DEVICE_SELECT_EVENT, { detail: selectDetail }));
+          if (selectDetail.handledExternally) {
+            const rwHelpers = typeof remoteWorkspacesClient !== 'undefined' ? remoteWorkspacesClient.helpers : null;
+            if (rwHelpers?.store && rwHelpers.store.activeDeviceId) {
+              rwHelpers.store.activeDeviceId = null;
+              rwHelpers.notifyStoreListeners?.();
+            }
+            return;
+          }
+          // 非外部接管（常规控制端 iframe 模式）：同步侧边栏与远端 store 状态
+          syncSidebarSelectionFromTodo(card, isLocal, { scrollSidebar });
           // syncSidebarSelectionFromTodo 已通过 sendOrQueueRemoteCommand 发送带 commandId/selectionSeq 的可靠指令；
           // 若此处再盲发无序号的 select-session 定时器，会反复把受控端正在异步打开的导航打断为 superseded。
           if (typeof remoteWorkspacesClient?.helpers?.syncExternalRemoteSelection === 'function') {
@@ -1216,6 +1369,8 @@
           }
           return;
         }
+        // 同步侧边栏与远端 store 状态
+        syncSidebarSelectionFromTodo(card, isLocal, { scrollSidebar });
         markVisited('local');
         window.dispatchEvent(new CustomEvent(DEVICE_SELECT_EVENT, { detail: { deviceId: 'local', reason: 'todo-open-local' } }));
         openNativeSession(card.sessionId, openSession);
@@ -1233,20 +1388,14 @@
             locallyConfirmedRemoteSessions.set(`${card.deviceId}:${card.sessionId}`, Date.now());
           }
           // 乐观将该会话在全局缓存中标为 idle，避免网络确认期间再次按键重复命中同一会话
-          globalCachedCards = sortCardsForDisplay(globalCachedCards.map((item) =>
+          const optimistic = sortCardsForDisplay(globalCachedCards.map((item) =>
             item.deviceId === card.deviceId && item.sessionId === card.sessionId
               ? { ...item, status: 'idle' }
               : item));
+          commitGlobalCachedCards(optimistic);
           try {
             await callApi('confirmSession', { deviceId: card.deviceId, sessionId: card.sessionId });
-            if (!isLocalCard(card, effectiveLocalId) && card.deviceId) {
-              await fetch('/dsh-au/api', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ action: 'probeRemote', deviceId: card.deviceId }),
-              }).catch(() => {});
-            }
-            if (typeof window?.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+            if (!window?.__dshAuSseConnected && typeof window?.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
               window.dispatchEvent(new CustomEvent('dsh-au:refresh-state'));
             }
           } catch {}
@@ -1277,7 +1426,8 @@
             if (typeof data.localDeviceId === 'string' && data.localDeviceId) {
               globalLocalDeviceId = data.localDeviceId;
             }
-            globalCachedCards = sortCardsForDisplay(reconcileCardsWithAuSnap(applyTodoCompletionState(data), auSnap, globalLocalDeviceId));
+            const nextCards = sortCardsForDisplay(reconcileCardsWithAuSnap(applyTodoCompletionState(data), auSnap, globalLocalDeviceId));
+            commitGlobalCachedCards(nextCards, { notify: false });
             globalCardsFetchedOnce = true;
           }
         } catch {}
@@ -1341,7 +1491,8 @@
           const auSnap = event?.detail?._auSnap || (typeof window !== 'undefined' ? window.__dshAuLastStateSnap : null);
           if (auSnap?.self?.deviceId && !globalLocalDeviceId) globalLocalDeviceId = auSnap.self.deviceId;
           if (auSnap) {
-            globalCachedCards = sortCardsForDisplay(reconcileCardsWithAuSnap(globalCachedCards, auSnap, globalLocalDeviceId));
+            const nextCards = sortCardsForDisplay(reconcileCardsWithAuSnap(globalCachedCards, auSnap, globalLocalDeviceId));
+            commitGlobalCachedCards(nextCards);
           }
         };
 
@@ -1353,9 +1504,9 @@
               globalLocalDeviceId = data.localDeviceId;
             }
             const auSnap = typeof window !== 'undefined' ? window.__dshAuLastStateSnap : null;
-            globalCachedCards = sortCardsForDisplay(reconcileCardsWithAuSnap(applyTodoCompletionState(data), auSnap, globalLocalDeviceId));
+            const nextCards = sortCardsForDisplay(reconcileCardsWithAuSnap(applyTodoCompletionState(data), auSnap, globalLocalDeviceId));
             globalCardsFetchedOnce = true;
-            notifyRecentStateChanged();
+            commitGlobalCachedCards(nextCards);
           }
         };
 
@@ -1369,7 +1520,8 @@
         // 订阅侧边栏 store 变更监听器：受控 iframe 收到完成快照并亮绿点时，毫秒级同步更新内存中的全局卡片缓存
         const onSidebarStoreChange = () => {
           const auSnap = typeof window !== 'undefined' ? window.__dshAuLastStateSnap : null;
-          globalCachedCards = sortCardsForDisplay(reconcileCardsWithAuSnap(globalCachedCards, auSnap, globalLocalDeviceId));
+          const nextCards = sortCardsForDisplay(reconcileCardsWithAuSnap(globalCachedCards, auSnap, globalLocalDeviceId));
+          commitGlobalCachedCards(nextCards);
         };
         remoteWorkspacesClient?.helpers?.store?.listeners?.add?.(onSidebarStoreChange);
 
@@ -1437,17 +1589,19 @@
         if (nextPinned) {
           completedTodoSessions.delete(key);
           completedTodoSessions.delete(`local:${meta.sessionId}`);
-          todoCompletionRevision += 1;
         }
+        todoCompletionRevision += 1;
         let found = false;
+        let matchedCard = null;
         const nextList = globalCachedCards.map((item) => {
           const same = item.sessionId === meta.sessionId && (isLocal ? isLocalCard(item, effectiveLocalId) : item.deviceId === targetDeviceId);
           if (!same) return item;
           found = true;
-          return { ...item, pinned: nextPinned, hidden: false };
+          matchedCard = { ...item, pinned: nextPinned, hidden: false };
+          return matchedCard;
         });
         if (!found && nextPinned) {
-          nextList.push({
+          matchedCard = {
             deviceId: targetDeviceId,
             deviceName: meta.deviceName || (isLocal ? '本机' : targetDeviceId),
             sessionId: meta.sessionId,
@@ -1462,15 +1616,28 @@
             hidden: false,
             status: meta.status || 'idle',
             isLocal,
-          });
+          };
+          nextList.push(matchedCard);
         }
+        const overrideEpoch = setRecentOptimisticOverride(
+          isLocal ? 'local' : targetDeviceId,
+          meta.sessionId,
+          { pinned: nextPinned, ...(nextPinned ? { hidden: false } : {}) },
+          { fallbackCard: matchedCard, localDeviceId: effectiveLocalId },
+        );
         globalCachedCards = sortCardsForDisplay(nextList);
         notifyRecentStateChanged();
         try {
           const res = await callApi('setPinned', { deviceId: isLocal ? 'local' : targetDeviceId, sessionId: meta.sessionId, pinned: nextPinned });
-          void syncGlobalCards().then(() => notifyRecentStateChanged());
+          const ok = res?.ok !== false;
+          settleRecentOptimisticOverride(isLocal ? 'local' : targetDeviceId, meta.sessionId, overrideEpoch, { ok, localDeviceId: effectiveLocalId });
+          // SSE 已连通时由后端推送自然触发单路对账，避免重复并发 getState；未连通或失败时立刻拉取对齐。
+          if (!ok || !(typeof window !== 'undefined' && window.__dshAuSseConnected === true)) {
+            void syncGlobalCards().then(() => notifyRecentStateChanged());
+          }
           return res;
         } catch (error) {
+          settleRecentOptimisticOverride(isLocal ? 'local' : targetDeviceId, meta.sessionId, overrideEpoch, { ok: false, localDeviceId: effectiveLocalId });
           void syncGlobalCards().then(() => notifyRecentStateChanged());
           return { ok: false, error: error?.message || '固定状态保存失败' };
         }
@@ -1491,16 +1658,18 @@
           || !featuresStore?.snapshot?.loaded
           || featuresStore.snapshot.todo === true;
         if (!todoEnabled) return null;
-        const { pinnedCards, dynamicCards } = partitionRecentCards(cardsSource);
+        const { pinnedCards, reviewingCards, dynamicCards } = partitionRecentCards(cardsSource);
         const matchesDevice = (card) => {
           if (!deviceId) return true;
           const targetLocal = deviceId === 'local' || (globalLocalDeviceId && deviceId === globalLocalDeviceId);
           return targetLocal ? isLocalCard(card, globalLocalDeviceId) : card.deviceId === deviceId;
         };
         const pinnedIdx = pinnedCards.findIndex((card) => card.sessionId === sessionId && matchesDevice(card));
-        if (pinnedIdx >= 0) return { card: pinnedCards[pinnedIdx], inDynamicOverflow: false, dynamicIndex: -1 };
+        if (pinnedIdx >= 0) return { card: pinnedCards[pinnedIdx], inReviewing: false, inDynamicOverflow: false, dynamicIndex: -1 };
+        const reviewIdx = reviewingCards.findIndex((card) => card.sessionId === sessionId && matchesDevice(card));
+        if (reviewIdx >= 0) return { card: reviewingCards[reviewIdx], inReviewing: true, inDynamicOverflow: false, dynamicIndex: -1 };
         const dynIdx = dynamicCards.findIndex((card) => card.sessionId === sessionId && matchesDevice(card));
-        if (dynIdx >= 0) return { card: dynamicCards[dynIdx], inDynamicOverflow: dynIdx >= RECENT_DYNAMIC_LIMIT, dynamicIndex: dynIdx };
+        if (dynIdx >= 0) return { card: dynamicCards[dynIdx], inReviewing: false, inDynamicOverflow: dynIdx >= RECENT_DYNAMIC_LIMIT, dynamicIndex: dynIdx };
         return null;
       }
 
@@ -1508,12 +1677,19 @@
         return Boolean(findSessionInRecentGroup(sessionId, deviceId, cardsSource));
       }
 
-      /** 若目标会话位于「最近」分组中，则自动展开并平滑滚动到顶部对应条目，返回 true；否则返回 false。 */
-      function revealSessionInRecentGroup(sessionId, { deviceId = '', expand = true, doc = typeof document !== 'undefined' ? document : null } = {}) {
+      /** 若目标会话位于「最近」分组中，则自动展开（含待验收子区）并平滑滚动到顶部对应条目，返回 true；否则返回 false。 */
+      function revealSessionInRecentGroup(sessionId, { deviceId = '', expand = true, skipScroll = false, doc = typeof document !== 'undefined' ? document : null } = {}) {
         const matched = findSessionInRecentGroup(sessionId, deviceId);
         if (!matched) return false;
         if (expand && recentCollapsed) {
           setRecentCollapsed(false);
+        }
+        if (expand && matched.inReviewing && recentReviewingCollapsed) {
+          setRecentReviewingCollapsed(false);
+        }
+        // 用户原地点击「最近分组」条目时卡片本就在视口中，跳过 DOM 查询与 scrollIntoView 防同步重排卡顿。
+        if (skipScroll) {
+          return true;
         }
         const payload = {
           sessionId: matched.card.sessionId,
@@ -1584,13 +1760,17 @@
         return mountNode;
       }
 
-      /** 侧栏「最近」分组内的紧凑双行对话条目，支持双击标题重命名、悬停快捷操作与右键菜单。 */
-      function SidebarRecentItem({
-        card, selected, isLocal, prioOpen, exporting, editing, editingDraft, renaming,
+      /** 侧栏「最近」分组内的紧凑双行对话条目，支持双击标题重命名、备注角标/行内备注、悬停快捷操作与右键菜单。 */
+      function SidebarRecentItemImpl({
+        card, selected, isLocal, prioOpen, editing, editingDraft, renaming,
+        noteOpen, noteDraft, savingNote,
         onTogglePrioOpen, onOpen, onContextMenu, onStartRename, onChangeRenameDraft, onCommitRename, onCancelRename,
-        onSetPriority, onTogglePinned, onExportContinue, onComplete,
+        onOpenNote, onChangeNoteDraft, onSaveNote, onCancelNote,
+        onSetPriority, onTogglePinned, onToggleReviewing, onComplete,
       }) {
         const prio = normalizeRecentPriority(card.priority);
+        const noteText = typeof card.note === 'string' ? card.note.trim() : '';
+        const isStale = card.stale === true;
         const status = card.status || 'idle';
         const statusDot = resolveRecentNativeStatusDot(status);
         const transport = isLocal ? '' : resolveDeviceConnectionTransport(card.deviceId);
@@ -1606,10 +1786,14 @@
           'data-selected': String(selected),
           'data-status': status,
           'data-pinned': String(card.pinned === true),
+          'data-reviewing': String(card.reviewing === true),
+          'data-has-note': String(Boolean(noteText)),
+          'data-stale': isStale ? 'true' : undefined,
           'data-prio-open': String(prioOpen),
+          'data-note-open': String(Boolean(noteOpen)),
           'data-editing': String(Boolean(editing)),
           'aria-current': selected ? 'page' : undefined,
-          title: editing ? undefined : `${card.title || '未命名对话'}\n${workspaceLabel} · ${deviceTitle}`,
+          title: editing ? undefined : `${card.title || '未命名对话'}\n${workspaceLabel} · ${deviceTitle}${isStale ? '\n弱网缓存 · 同步中' : ''}${noteText ? `\n备注：${noteText}` : ''}`,
           onClick: () => { if (!editing) onOpen(card); },
           onContextMenu: (ev) => {
             if (editing) return;
@@ -1684,22 +1868,30 @@
                     onStartRename?.(card);
                   },
                 }, card.title || '未命名对话'),
+            !editing && noteText ? h('button', {
+              key: 'note-badge',
+              type: 'button',
+              className: 'dsh-au-recent-note-badge',
+              title: `备注：${noteText}（点击编辑）`,
+              'aria-label': `备注：${noteText}`,
+              onClick: (ev) => {
+                ev.stopPropagation();
+                onOpenNote?.(card);
+              },
+            }, [
+              h(RecentNoteIcon, { key: 'ni', size: 10 }),
+              h('span', { key: 'nt' }, '注'),
+            ]) : null,
             !editing ? h('span', { key: 'time', className: 'dsh-au-recent-time' }, formatCompactRecentTime(card.updatedAt)) : null,
           ]),
           h('div', { key: 'sub', className: 'dsh-au-recent-sub' }, [
             h('span', { key: 'ws', className: 'dsh-au-recent-workspace', title: workspaceLabel }, workspaceLabel),
             h('span', { key: 'sep', className: 'dsh-au-recent-sep', 'aria-hidden': true }, '·'),
-            h('span', { key: 'dev', className: 'dsh-au-recent-device', 'data-remote': String(!isLocal), title: deviceTitle },
+            h('span', { key: 'dev', className: 'dsh-au-recent-device', 'data-remote': String(!isLocal), title: isStale ? `${deviceTitle} · 弱网缓存 · 同步中` : deviceTitle },
               !isLocal
                 ? [h(RemoteMonitorIcon, { key: 'ico' }), h('span', { key: 'txt' }, deviceLabel)]
                 : deviceLabel),
             h('span', { key: 'actions', className: 'dsh-au-recent-actions', onClick: (ev) => ev.stopPropagation() }, [
-              h('button', {
-                key: 'act-prio', type: 'button', className: 'dsh-au-recent-action-btn',
-                'data-active': String(Boolean(prio) || prioOpen),
-                title: '设置优先级（P0/P1/P2）', 'aria-label': '设置优先级',
-                onClick: (ev) => { ev.stopPropagation(); onTogglePrioOpen(); },
-              }, h(RecentFlagIcon)),
               h('button', {
                 key: 'act-pin', type: 'button', className: 'dsh-au-recent-action-btn',
                 'data-active': String(card.pinned === true),
@@ -1707,12 +1899,17 @@
                 onClick: (ev) => onTogglePinned(card, ev),
               }, h(RecentPinIcon, { size: 11 })),
               h('button', {
-                key: 'act-export', type: 'button', className: 'dsh-au-recent-action-btn is-export',
-                disabled: exporting,
-                title: exporting ? '正在导出日志并创建新对话…' : '导出日志并新开对话续接',
-                'aria-label': '导出日志并新开对话续接',
-                onClick: (ev) => onExportContinue(card, isLocal, ev),
-              }, h(RecentExportIcon)),
+                key: 'act-review', type: 'button', className: 'dsh-au-recent-action-btn is-review',
+                'data-active': String(card.reviewing === true),
+                title: card.reviewing ? '取消待验收' : '标注为待验收', 'aria-label': card.reviewing ? '取消待验收' : '标注为待验收',
+                onClick: (ev) => onToggleReviewing(card, ev),
+              }, h(RecentReviewIcon, { size: 11 })),
+              h('button', {
+                key: 'act-note', type: 'button', className: 'dsh-au-recent-action-btn is-note',
+                'data-active': String(Boolean(noteText) || Boolean(noteOpen)),
+                title: noteText ? '编辑备注' : '添加备注', 'aria-label': noteText ? '编辑备注' : '添加备注',
+                onClick: (ev) => { ev.stopPropagation(); onOpenNote?.(card); },
+              }, h(RecentNoteIcon, { size: 11 })),
               h('button', {
                 key: 'act-done', type: 'button', className: 'dsh-au-recent-action-btn is-remove',
                 title: '从最近移出（下次发新消息自动恢复）', 'aria-label': '从最近移出',
@@ -1732,12 +1929,85 @@
               onClick: (ev) => { ev.stopPropagation(); onSetPriority(card, opt.val || 'P4'); },
             }, opt.label))
           ) : null,
+          noteOpen ? h('div', {
+            key: 'note-editor',
+            className: 'dsh-au-recent-note-editor',
+            onClick: (ev) => ev.stopPropagation(),
+            onPointerDown: (ev) => ev.stopPropagation(),
+          }, [
+            h('input', {
+              key: 'note-input',
+              type: 'text',
+              className: 'dsh-au-recent-note-input',
+              value: noteDraft ?? '',
+              disabled: Boolean(savingNote),
+              maxLength: 500,
+              placeholder: '输入对话备注，Enter 保存',
+              'aria-label': '编辑对话备注',
+              ref: (node) => {
+                if (node && node.dataset?.dshAuNoteFocused !== '1') {
+                  if (node.dataset) node.dataset.dshAuNoteFocused = '1';
+                  node.focus?.();
+                  node.select?.();
+                }
+              },
+              onChange: (ev) => onChangeNoteDraft?.(ev.target.value),
+              onKeyDown: (ev) => {
+                ev.stopPropagation();
+                if (ev.nativeEvent?.isComposing || ev.isComposing || ev.keyCode === 229) return;
+                if (ev.key === 'Enter') {
+                  ev.preventDefault();
+                  onSaveNote?.(card, noteDraft ?? '');
+                } else if (ev.key === 'Escape') {
+                  ev.preventDefault();
+                  onCancelNote?.();
+                }
+              },
+            }),
+            h('div', { key: 'note-btns', className: 'dsh-au-recent-note-editor-actions' }, [
+              h('button', {
+                key: 'save', type: 'button', className: 'dsh-au-recent-note-btn is-primary',
+                disabled: Boolean(savingNote),
+                onClick: (ev) => { ev.stopPropagation(); onSaveNote?.(card, noteDraft ?? ''); },
+              }, '保存'),
+              noteText ? h('button', {
+                key: 'clear', type: 'button', className: 'dsh-au-recent-note-btn',
+                disabled: Boolean(savingNote),
+                onClick: (ev) => { ev.stopPropagation(); onSaveNote?.(card, ''); },
+              }, '清除') : null,
+              h('button', {
+                key: 'cancel', type: 'button', className: 'dsh-au-recent-note-btn',
+                disabled: Boolean(savingNote),
+                onClick: (ev) => { ev.stopPropagation(); onCancelNote?.(); },
+              }, '取消'),
+            ]),
+          ]) : null,
         ]);
       }
+
+      function areSidebarRecentItemPropsEqual(prev, next) {
+        if (prev === next) return true;
+        if (!prev || !next) return false;
+        return Boolean(prev.selected) === Boolean(next.selected)
+          && Boolean(prev.isLocal) === Boolean(next.isLocal)
+          && Boolean(prev.prioOpen) === Boolean(next.prioOpen)
+          && Boolean(prev.editing) === Boolean(next.editing)
+          && (!prev.editing || prev.editingDraft === next.editingDraft)
+          && Boolean(prev.renaming) === Boolean(next.renaming)
+          && Boolean(prev.noteOpen) === Boolean(next.noteOpen)
+          && (!prev.noteOpen || prev.noteDraft === next.noteDraft)
+          && Boolean(prev.savingNote) === Boolean(next.savingNote)
+          && areRecentCardsEqual([prev.card], [next.card]);
+      }
+
+      const SidebarRecentItem = typeof React.memo === 'function'
+        ? React.memo(SidebarRecentItemImpl, areSidebarRecentItemPropsEqual)
+        : SidebarRecentItemImpl;
 
       /** 侧边工作区顶部常驻「最近」置顶分组：双层排序、悬停快捷操作、原地切换不滚跳。 */
       function SidebarRecentSection({ openSession, useSelectedSession = () => '' }) {
         const [collapsed, setCollapsed] = useRecentCollapsed();
+        const [reviewingCollapsed, setReviewingCollapsed] = useRecentReviewingCollapsed();
         const [dynamicVisibleLimit, setDynamicVisibleLimit] = useState(RECENT_DYNAMIC_LIMIT);
         const [focusFlash, setFocusFlash] = useState(false);
         const [openPrioKey, setOpenPrioKey] = useState('');
@@ -1745,6 +2015,9 @@
         const [editingKey, setEditingKey] = useState('');
         const [editingDraft, setEditingDraft] = useState('');
         const [renamingKey, setRenamingKey] = useState('');
+        const [noteKey, setNoteKey] = useState('');
+        const [noteDraft, setNoteDraft] = useState('');
+        const [savingNoteKey, setSavingNoteKey] = useState('');
         const [contextMenu, setContextMenu] = useState(null);
         const renameSettledRef = useRef(false);
         const selectedSessionId = useSelectedSession((sessionId) => sessionId) || '';
@@ -1756,10 +2029,17 @@
         const toggleBtnRef = useRef(null);
         const sectionRef = useRef(null);
         const refreshInFlightRef = useRef(false);
+        const refreshPendingRef = useRef(false);
         const previousNativeSelectionId = useRef(null);
         const pendingNativeSelectionId = useRef('');
         const lastSelfDigestRef = useRef('');
         const cardKey = (card) => `${card.deviceId}:${card.sessionId}`;
+        const setCardsIfChanged = useCallback((updater) => {
+          setCards((cur) => {
+            const next = typeof updater === 'function' ? updater(cur) : updater;
+            return areRecentCardsEqual(cur, next) ? cur : next;
+          });
+        }, []);
 
         useEffect(() => {
           const store = remoteWorkspacesClient?.helpers?.store;
@@ -1775,13 +2055,13 @@
 
         useEffect(() => {
           const onRecentState = (nextCards) => {
-            if (Array.isArray(nextCards)) setCards(nextCards);
+            if (Array.isArray(nextCards)) setCardsIfChanged(nextCards);
             if (globalLocalDeviceId) setLocalDeviceId(globalLocalDeviceId);
             if (globalCardsFetchedOnce) setLoading(false);
           };
           recentStateListeners.add(onRecentState);
           return () => recentStateListeners.delete(onRecentState);
-        }, []);
+        }, [setCardsIfChanged]);
 
         // 响应 Shift+\ 快捷键：滚到侧栏顶部、聚焦分组头并闪烁一次视觉高亮
         useEffect(() => {
@@ -1809,7 +2089,11 @@
         }, []);
 
         const refresh = useCallback(async () => {
-          if (refreshInFlightRef.current) return;
+          if (refreshInFlightRef.current) {
+            // 单飞期间收到新的 SSE/操作刷新信号时标记待补刷，当前请求结束后立即再拉一轮，不再直接丢弃。
+            refreshPendingRef.current = true;
+            return;
+          }
           refreshInFlightRef.current = true;
           const completionRevision = todoCompletionRevision;
           try {
@@ -1834,10 +2118,9 @@
                 setLocalDeviceId(effectiveLocalId);
               }
               const nextCards = sortCardsForDisplay(reconcileCardsWithAuSnap(applyTodoCompletionState(data), auSnap, effectiveLocalId));
-              globalCachedCards = nextCards;
+              const changed = commitGlobalCachedCards(nextCards);
               globalCardsFetchedOnce = true;
-              setCards(nextCards);
-              notifyRecentStateChanged();
+              if (changed) setCardsIfChanged(nextCards);
               setNotice((cur) => (cur.startsWith('最近对话加载失败：') ? '' : cur));
             }
           } catch (error) {
@@ -1846,26 +2129,61 @@
           } finally {
             setLoading(false);
             refreshInFlightRef.current = false;
+            if (refreshPendingRef.current) {
+              refreshPendingRef.current = false;
+              void refresh();
+            }
           }
-        }, [localDeviceId]);
+        }, [localDeviceId, setCardsIfChanged]);
 
         // 展开时首次拉取 + 低频 6s 兜底轮询；折叠时停止定时扫盘，仅保留纯内存状态对账
         useEffect(() => {
           let timer = null;
-          if (!collapsed) {
-            void refresh();
+          let sseDebounceTimer = null;
+          const schedulePollTimer = () => {
+            if (timer) {
+              clearInterval(timer);
+              timer = null;
+            }
+            if (collapsed) return;
+            const intervalMs = (typeof window !== 'undefined' && window.__dshAuSseConnected === true)
+              ? RECENT_SSE_POLL_INTERVAL_MS
+              : RECENT_POLL_INTERVAL_MS;
             timer = setInterval(() => {
               if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
                 void refresh();
               }
-            }, RECENT_POLL_INTERVAL_MS);
+            }, intervalMs);
+          };
+          if (!collapsed) {
+            void refresh();
+            schedulePollTimer();
           }
+          const onSseConnectionChange = () => {
+            schedulePollTimer();
+          };
+          const onSseStateChanged = () => {
+            if (collapsed) return;
+            if (sseDebounceTimer) clearTimeout(sseDebounceTimer);
+            sseDebounceTimer = setTimeout(() => {
+              sseDebounceTimer = null;
+              if (!collapsed) void refresh();
+            }, 150);
+          };
+          const onNetworkWake = () => {
+            if (collapsed) return;
+            if (sseDebounceTimer) {
+              clearTimeout(sseDebounceTimer);
+              sseDebounceTimer = null;
+            }
+            void refresh();
+          };
           const onSelfStateChange = (event) => {
             const detail = event?.detail || {};
             const auSnap = detail._auSnap || (typeof window !== 'undefined' ? window.__dshAuLastStateSnap : null);
             if (collapsed) {
               if (auSnap) {
-                setCards((cur) => (cur.length ? sortCardsForDisplay(reconcileCardsWithAuSnap(cur, auSnap, localDeviceId)) : cur));
+                setCardsIfChanged((cur) => (cur.length ? sortCardsForDisplay(reconcileCardsWithAuSnap(cur, auSnap, localDeviceId)) : cur));
               }
               return;
             }
@@ -1879,9 +2197,9 @@
             if (digest && digest !== lastSelfDigestRef.current) {
               lastSelfDigestRef.current = digest;
               if (auSnap) {
-                setCards((cur) => sortCardsForDisplay(reconcileCardsWithAuSnap(cur, auSnap, localDeviceId)));
+                setCardsIfChanged((cur) => sortCardsForDisplay(reconcileCardsWithAuSnap(cur, auSnap, localDeviceId)));
               }
-              void refresh();
+              if (!detail.fromSse) void refresh();
             }
           };
           const onRemoteMetaMessage = (event) => {
@@ -1909,27 +2227,34 @@
             }
             if (updatedMeta) {
               const auSnap = typeof window !== 'undefined' ? window.__dshAuLastStateSnap : null;
-              setCards((cur) => sortCardsForDisplay(reconcileCardsWithAuSnap(cur, auSnap, localDeviceId)));
+              setCardsIfChanged((cur) => sortCardsForDisplay(reconcileCardsWithAuSnap(cur, auSnap, localDeviceId)));
             }
           };
           const onTodoCardNavigated = (event) => {
             const navCard = event?.detail?.card;
             if (!navCard?.sessionId) return;
             if (navCard.status === 'done' || navCard.status === 'error') {
-              setCards((cur) => sortCardsForDisplay(cur.map((item) =>
+              setCardsIfChanged((cur) => sortCardsForDisplay(cur.map((item) =>
                 item.deviceId === navCard.deviceId && item.sessionId === navCard.sessionId ? { ...item, status: 'idle' } : item)));
             }
           };
           window.addEventListener('dsh-au:self-state', onSelfStateChange);
           window.addEventListener('message', onRemoteMetaMessage);
           window.addEventListener('dsh-au:todo-card-navigated', onTodoCardNavigated);
+          window.addEventListener('dsh-au:sse-connection-change', onSseConnectionChange);
+          window.addEventListener('dsh-au:sse-state-changed', onSseStateChanged);
+          window.addEventListener('dsh-au:network-wake', onNetworkWake);
           return () => {
             if (timer) clearInterval(timer);
+            if (sseDebounceTimer) clearTimeout(sseDebounceTimer);
             window.removeEventListener('dsh-au:self-state', onSelfStateChange);
             window.removeEventListener('message', onRemoteMetaMessage);
             window.removeEventListener('dsh-au:todo-card-navigated', onTodoCardNavigated);
+            window.removeEventListener('dsh-au:sse-connection-change', onSseConnectionChange);
+            window.removeEventListener('dsh-au:sse-state-changed', onSseStateChanged);
+            window.removeEventListener('dsh-au:network-wake', onNetworkWake);
           };
-        }, [collapsed, localDeviceId, refresh]);
+        }, [collapsed, localDeviceId, refresh, setCardsIfChanged]);
 
         // 原生侧栏切换本机会话时同步确认消除未读灯色
         useEffect(() => {
@@ -1956,19 +2281,24 @@
         }, [cards, localDeviceId, refresh, selectedSessionId]);
 
         // 在「最近」区点击对话：原地切换本机或远端会话，禁止触发左侧栏向底部工作区滚跳
-        const openCard = useCallback(async (card) => {
+        const openCard = useCallback((card) => {
           setOpenPrioKey('');
-          await navigateToCardGlobal(card, { confirm: true, localDeviceId, openSession, scrollSidebar: false });
-          void refresh();
-        }, [localDeviceId, openSession, refresh]);
+          void navigateToCardGlobal(card, { confirm: true, localDeviceId, openSession, scrollSidebar: false });
+        }, [localDeviceId, openSession]);
 
         const updatePriority = async (card, priority) => {
           setOpenPrioKey('');
           const key = todoCompletionKey(card);
           if (normalizeRecentPriority(priority)) {
             completedTodoSessions.delete(key);
-            todoCompletionRevision += 1;
           }
+          todoCompletionRevision += 1;
+          const overrideEpoch = setRecentOptimisticOverride(
+            card.isLocal ? 'local' : card.deviceId,
+            card.sessionId,
+            { priority, ...(normalizeRecentPriority(priority) ? { hidden: false } : {}) },
+            { fallbackCard: card, localDeviceId },
+          );
           const nextList = sortCardsForDisplay(cards.map((item) =>
             item.deviceId === card.deviceId && item.sessionId === card.sessionId ? { ...item, priority, hidden: false } : item));
           globalCachedCards = nextList;
@@ -1976,32 +2306,142 @@
           notifyRecentStateChanged();
           try {
             const result = await callApi('setPriority', { deviceId: card.deviceId, sessionId: card.sessionId, priority });
-            if (!result?.ok) await refresh();
+            const ok = result?.ok !== false;
+            settleRecentOptimisticOverride(card.isLocal ? 'local' : card.deviceId, card.sessionId, overrideEpoch, { ok, localDeviceId });
+            if (!ok) await refresh();
           } catch (error) {
+            settleRecentOptimisticOverride(card.isLocal ? 'local' : card.deviceId, card.sessionId, overrideEpoch, { ok: false, localDeviceId });
             setNotice(error?.message || '优先级保存失败');
             await refresh();
           }
         };
 
         const togglePinned = async (card, event) => {
-          event.stopPropagation();
+          event?.stopPropagation?.();
           const pinned = card.pinned !== true;
           const key = todoCompletionKey(card);
           if (pinned) {
             completedTodoSessions.delete(key);
-            todoCompletionRevision += 1;
           }
+          todoCompletionRevision += 1;
+          const overrideEpoch = setRecentOptimisticOverride(
+            card.isLocal ? 'local' : card.deviceId,
+            card.sessionId,
+            { pinned, ...(pinned ? { hidden: false } : {}) },
+            { fallbackCard: card, localDeviceId },
+          );
           const nextList = sortCardsForDisplay(cards.map((item) =>
             item.deviceId === card.deviceId && item.sessionId === card.sessionId ? { ...item, pinned, hidden: false } : item));
           globalCachedCards = nextList;
           setCards(nextList);
           notifyRecentStateChanged();
           try {
-            await callApi('setPinned', { deviceId: card.deviceId, sessionId: card.sessionId, pinned });
+            const result = await callApi('setPinned', { deviceId: card.deviceId, sessionId: card.sessionId, pinned });
+            const ok = result?.ok !== false;
+            settleRecentOptimisticOverride(card.isLocal ? 'local' : card.deviceId, card.sessionId, overrideEpoch, { ok, localDeviceId });
+            if (!ok) {
+              setNotice(result?.error || '固定状态保存失败');
+              await refresh();
+              return;
+            }
             setNotice('');
           } catch (error) {
+            settleRecentOptimisticOverride(card.isLocal ? 'local' : card.deviceId, card.sessionId, overrideEpoch, { ok: false, localDeviceId });
             setNotice(error?.message || '固定状态保存失败');
             await refresh();
+          }
+        };
+
+        const toggleReviewing = async (card, event) => {
+          event?.stopPropagation?.();
+          const reviewing = card.reviewing !== true;
+          const key = todoCompletionKey(card);
+          if (reviewing) {
+            completedTodoSessions.delete(key);
+          }
+          todoCompletionRevision += 1;
+          const overrideEpoch = setRecentOptimisticOverride(
+            card.isLocal ? 'local' : card.deviceId,
+            card.sessionId,
+            { reviewing, ...(reviewing ? { hidden: false } : {}) },
+            { fallbackCard: card, localDeviceId },
+          );
+          const nextList = sortCardsForDisplay(cards.map((item) =>
+            item.deviceId === card.deviceId && item.sessionId === card.sessionId ? { ...item, reviewing, hidden: false } : item));
+          globalCachedCards = nextList;
+          setCards(nextList);
+          notifyRecentStateChanged();
+          try {
+            const result = await callApi('setReviewing', { deviceId: card.deviceId, sessionId: card.sessionId, reviewing });
+            const ok = result?.ok !== false;
+            settleRecentOptimisticOverride(card.isLocal ? 'local' : card.deviceId, card.sessionId, overrideEpoch, { ok, localDeviceId });
+            if (!ok) {
+              setNotice(result?.error || '待验收状态保存失败');
+              await refresh();
+              return;
+            }
+            setNotice('');
+          } catch (error) {
+            settleRecentOptimisticOverride(card.isLocal ? 'local' : card.deviceId, card.sessionId, overrideEpoch, { ok: false, localDeviceId });
+            setNotice(error?.message || '待验收状态保存失败');
+            await refresh();
+          }
+        };
+
+        const openNoteEditor = (card) => {
+          if (!card?.sessionId) return;
+          const key = cardKey(card);
+          setContextMenu(null);
+          setOpenPrioKey('');
+          if (noteKey === key) {
+            setNoteKey('');
+            setNoteDraft('');
+            return;
+          }
+          setNoteKey(key);
+          setNoteDraft(typeof card.note === 'string' ? card.note : '');
+        };
+
+        const cancelNoteEditor = () => {
+          setNoteKey('');
+          setNoteDraft('');
+        };
+
+        const saveNoteCard = async (card, rawNote) => {
+          if (!card?.sessionId) return;
+          const key = cardKey(card);
+          const cleanNote = String(rawNote || '').trim().slice(0, 500);
+          const prevNote = typeof card.note === 'string' ? card.note : '';
+          setNoteKey('');
+          setNoteDraft('');
+          if (cleanNote === prevNote) return;
+          const patchNote = (val) => {
+            const updater = (list) => list.map((item) => (cardKey(item) === key ? { ...item, note: val } : item));
+            globalCachedCards = updater(globalCachedCards);
+            setCards((cur) => updater(cur));
+            notifyRecentStateChanged();
+          };
+          setSavingNoteKey(key);
+          todoCompletionRevision += 1;
+          const overrideEpoch = setRecentOptimisticOverride(
+            card.isLocal ? 'local' : card.deviceId,
+            card.sessionId,
+            { note: cleanNote },
+            { fallbackCard: card, localDeviceId },
+          );
+          patchNote(cleanNote);
+          try {
+            const result = await callApi('setNote', { deviceId: card.deviceId, sessionId: card.sessionId, note: cleanNote });
+            if (result?.ok === false) throw new Error(result.error || '备注保存失败');
+            settleRecentOptimisticOverride(card.isLocal ? 'local' : card.deviceId, card.sessionId, overrideEpoch, { ok: true, localDeviceId });
+            setNotice('');
+          } catch (error) {
+            settleRecentOptimisticOverride(card.isLocal ? 'local' : card.deviceId, card.sessionId, overrideEpoch, { ok: false, localDeviceId });
+            patchNote(prevNote);
+            setNotice(error?.message || '备注保存失败');
+            await refresh();
+          } finally {
+            setSavingNoteKey((cur) => (cur === key ? '' : cur));
           }
         };
 
@@ -2038,17 +2478,28 @@
               window.dispatchEvent?.(new CustomEvent('dsh-au:refresh-state'));
               void refresh();
             } else {
-              remoteWorkspacesClient?.helpers?.syncExternalRemoteSelection?.(
-                { deviceId: card.deviceId, sessionId: newSessionId },
-                document,
-                { skipScroll: true, draftText: finalDraft },
-              );
-              window.dispatchEvent?.(new CustomEvent(DEVICE_SELECT_EVENT, { detail: { deviceId: card.deviceId } }));
+              const selectDetail = {
+                deviceId: card.deviceId,
+                sessionId: newSessionId,
+                workspaceId: card.workspaceId || '',
+                sessionTitle: card.title || '',
+                reason: 'recent-session',
+              };
+              window.dispatchEvent?.(new CustomEvent(DEVICE_SELECT_EVENT, { detail: selectDetail }));
+              if (!selectDetail.handledExternally) {
+                remoteWorkspacesClient?.helpers?.syncExternalRemoteSelection?.(
+                  { deviceId: card.deviceId, sessionId: newSessionId },
+                  document,
+                  { skipScroll: true, draftText: finalDraft },
+                );
+              }
             }
-            showTodoCycleNotice(modelWarning ? `已导出并复制路径，新对话已填入提示词（${modelWarning}）` : '已导出日志并复制路径，新对话已就绪');
+            showTodoCycleNotice(
+              modelWarning ? `已导出并复制路径，新对话已填入提示词（${modelWarning}）` : '已导出日志并复制路径，新对话已就绪',
+              modelWarning ? 'warn' : 'ok',
+            );
           } catch (error) {
-            setNotice(error?.message || '导出日志失败');
-            showTodoCycleNotice(`导出日志失败：${error?.message || '未知错误'}`);
+            showTodoCycleNotice(`导出日志失败：${error?.message || '未知错误'}`, 'error');
           } finally {
             setExportingKey((cur) => (cur === key ? '' : cur));
           }
@@ -2099,8 +2550,8 @@
         };
 
         const rwStore = remoteWorkspacesClient?.helpers?.store;
-        const { pinnedCards, dynamicCards } = partitionRecentCards(cards);
-        const recentVisiblePool = [...pinnedCards, ...dynamicCards];
+        const { pinnedCards, reviewingCards, dynamicCards } = partitionRecentCards(cards);
+        const recentVisiblePool = [...pinnedCards, ...reviewingCards, ...dynamicCards];
         const selectedCard = recentVisiblePool.find((card) => (remoteSelection.deviceId
           ? card.sessionId === remoteSelection.sessionId && (card.deviceId === remoteSelection.deviceId || card.deviceId === rwStore?.activeDeviceId || !isLocalCard(card, localDeviceId))
           : isLocalCard(card, localDeviceId) && card.sessionId === selectedSessionId));
@@ -2132,10 +2583,11 @@
           const prevKey = prevSelectedKeyRef.current;
           prevSelectedKeyRef.current = selectedCardKey;
           if (prevKey === null || !selectedCardKey || prevKey === selectedCardKey || !selectedCard) return;
+          if (Date.now() <= suppressAutoScrollUntil) return;
           revealSessionInRecentGroup(selectedCard.sessionId, { deviceId: selectedCard.deviceId, expand: true });
         }, [selectedCardKey]);
 
-        const totalCount = pinnedCards.length + dynamicCards.length;
+        const totalCount = pinnedCards.length + reviewingCards.length + dynamicCards.length;
         const effectiveDynamicLimit = Math.max(RECENT_DYNAMIC_LIMIT, dynamicVisibleLimit);
         const visibleDynamic = dynamicCards.slice(0, effectiveDynamicLimit);
         const hiddenDynamicCount = Math.max(0, dynamicCards.length - visibleDynamic.length);
@@ -2208,8 +2660,7 @@
             window.dispatchEvent?.(new CustomEvent('dsh-au:refresh-state'));
           } catch (error) {
             applyLocalTitle(prevTitle || '未命名对话');
-            setNotice(error?.message || '重命名失败');
-            showTodoCycleNotice(`重命名失败：${error?.message || '未知错误'}`);
+            showTodoCycleNotice(`重命名失败：${error?.message || '未知错误'}`, 'error');
           } finally {
             setRenamingKey((cur) => (cur === key ? '' : cur));
           }
@@ -2242,7 +2693,7 @@
           const prio = normalizeRecentPriority(liveCard.priority);
           const dirLabel = liveCard.workspace || workspaceNameFromCwd(liveCard.cwd || '') || '默认工作区';
           const dirTitle = liveCard.cwd ? `${dirLabel}（${liveCard.cwd}）` : dirLabel;
-          const estHeight = 270;
+          const estHeight = 338;
           const vw = Number(window.innerWidth) || 1200;
           const vh = Number(window.innerHeight) || 800;
           const below = y + estHeight <= vh - 8;
@@ -2301,6 +2752,25 @@
                 h('span', { key: 'i', className: 'dsh-au-ext-row-menu-icon' }, h(RecentPinIcon, { size: 14 })),
                 h('span', { key: 'l', className: 'dsh-au-ext-row-menu-label' }, liveCard.pinned ? '取消固定' : '固定到最近'),
               ]),
+              h('button', {
+                key: 'reviewing', type: 'button', role: 'menuitem',
+                className: 'dsh-au-ext-row-menu-item',
+                onClick: (ev) => { setContextMenu(null); void toggleReviewing(liveCard, ev); },
+              }, [
+                h('span', { key: 'i', className: 'dsh-au-ext-row-menu-icon' }, h(RecentReviewIcon, { size: 14 })),
+                h('span', { key: 'l', className: 'dsh-au-ext-row-menu-label' }, liveCard.reviewing ? '取消待验收' : '标注为待验收'),
+              ]),
+              h('button', {
+                key: 'note', type: 'button', role: 'menuitem',
+                className: 'dsh-au-ext-row-menu-item',
+                onClick: (ev) => { ev.stopPropagation(); openNoteEditor(liveCard); },
+              }, [
+                h('span', { key: 'i', className: 'dsh-au-ext-row-menu-icon' }, h(RecentNoteIcon, { size: 14 })),
+                h('span', { key: 'l', className: 'dsh-au-ext-row-menu-label dsh-au-recent-ctx-new-label' }, [
+                  h('span', { key: 't' }, liveCard.note ? '编辑备注' : '添加备注'),
+                  liveCard.note ? h('span', { key: 'd', className: 'dsh-au-recent-ctx-dir' }, '已备注') : null,
+                ]),
+              ]),
               h('div', { key: 'prio-row', className: 'dsh-au-recent-ctx-prio-row', role: 'group', 'aria-label': '设置优先级' }, [
                 h('span', { key: 'lbl', className: 'dsh-au-recent-ctx-prio-label' }, '优先级'),
                 ...[
@@ -2333,20 +2803,26 @@
           return h(SidebarRecentItem, {
             key, card, selected: key === selectedCardKey, isLocal: isLocalCard(card, localDeviceId),
             prioOpen: openPrioKey === key,
-            exporting: exportingKey === key,
             editing: editingKey === key,
             editingDraft: editingKey === key ? editingDraft : '',
             renaming: renamingKey === key,
-            onTogglePrioOpen: () => setOpenPrioKey((cur) => (cur === key ? '' : key)),
+            noteOpen: noteKey === key,
+            noteDraft: noteKey === key ? noteDraft : '',
+            savingNote: savingNoteKey === key,
+            onTogglePrioOpen: () => { setNoteKey(''); setOpenPrioKey((cur) => (cur === key ? '' : key)); },
             onOpen: (c) => { setContextMenu(null); void openCard(c); },
             onContextMenu: openContextMenu,
             onStartRename: startRenameCard,
             onChangeRenameDraft: setEditingDraft,
             onCommitRename: (c, localFlag) => { void commitRenameCard(c, localFlag); },
             onCancelRename: cancelRenameCard,
+            onOpenNote: openNoteEditor,
+            onChangeNoteDraft: setNoteDraft,
+            onSaveNote: (c, text) => { void saveNoteCard(c, text); },
+            onCancelNote: cancelNoteEditor,
             onSetPriority: (c, p) => { void updatePriority(c, p); },
             onTogglePinned: (c, ev) => { void togglePinned(c, ev); },
-            onExportContinue: (c, localFlag, ev) => { void exportAndContinueCard(c, localFlag, ev); },
+            onToggleReviewing: (c, ev) => { void toggleReviewing(c, ev); },
             onComplete: (c, ev) => { void completeCard(c, ev); },
           });
         };
@@ -2377,7 +2853,23 @@
           !collapsed ? h('div', { key: 'list', className: 'dsh-au-recent-list' },
             totalCount > 0 ? [
               ...pinnedCards.map(renderRow),
-              pinnedCards.length > 0 && visibleDynamic.length > 0
+              reviewingCards.length > 0 ? h('div', { key: 'reviewing-group', className: 'dsh-au-recent-review-group' }, [
+                h('button', {
+                  key: 'reviewing-head',
+                  type: 'button',
+                  className: 'dsh-au-recent-review-header',
+                  'aria-expanded': String(!reviewingCollapsed),
+                  onClick: () => setReviewingCollapsed(!reviewingCollapsed),
+                  title: reviewingCollapsed ? '展开「待验收」分区' : '折叠「待验收」分区',
+                }, [
+                  h('span', { key: 'chev', className: 'dsh-au-recent-review-chevron' }, h(RecentChevronIcon)),
+                  h('span', { key: 'ico', className: 'dsh-au-recent-review-icon' }, h(RecentReviewIcon, { size: 12 })),
+                  h('span', { key: 'lbl', className: 'dsh-au-recent-review-label' }, '待验收'),
+                  h('span', { key: 'cnt', className: 'dsh-au-recent-review-count' }, String(reviewingCards.length)),
+                ]),
+                !reviewingCollapsed ? h('div', { key: 'reviewing-list', className: 'dsh-au-recent-review-list' }, reviewingCards.map(renderRow)) : null,
+              ]) : null,
+              (pinnedCards.length > 0 || reviewingCards.length > 0) && visibleDynamic.length > 0
                 ? h('div', { key: 'divider', className: 'dsh-au-recent-divider', role: 'separator' })
                 : null,
               ...visibleDynamic.map(renderRow),
@@ -2507,13 +2999,10 @@
         }, TodoDock));
       }
 
-      /** 功能开关关闭（或尚未读到开关）时不渲染侧栏「最近」分组；保留 Ctrl+Delete 全局 Toast。 */
+      /** 功能开关关闭（或尚未读到开关）时不渲染侧栏「最近」分组；Ctrl+Delete 提示统一由右下角全局 Toast 承接。 */
       function TodoDock(props) {
         const features = useFeatures();
-        return h(React.Fragment, null,
-          h(TodoCycleNotice),
-          features.loaded && features.todo ? h(SidebarRecentPortal, props) : null,
-        );
+        return features.loaded && features.todo ? h(SidebarRecentPortal, props) : null;
       }
 
       return {
@@ -2522,6 +3011,7 @@
         helpers: {
           cycleWaitingSessionGlobal,
           syncGlobalCards,
+          areRecentCardsEqual,
           getGlobalCachedCards: () => globalCachedCards,
           normalizeRecentPriority,
           isPinnedOrHighPriority,
@@ -2534,13 +3024,20 @@
           RECENT_DYNAMIC_STEP,
           isSessionPinnedToRecent,
           togglePinSessionToRecent,
+          setRecentOptimisticOverride,
+          settleRecentOptimisticOverride,
+          applyRecentOptimisticOverrides,
+          clearRecentOptimisticOverrides,
           toggleRecentGroupCollapsedAndFocus,
+          setRecentReviewingCollapsed,
           ensureSidebarRecentMountNode,
           isSessionInRecentGroup,
           revealSessionInRecentGroup,
           startNewSessionForRecentCard,
           renameRecentSession,
           writeConversationDraftToLocalStorage,
+          dispatchDeviceAndSessionGlobal,
+          navigateToCardGlobal,
         },
       };
     })();

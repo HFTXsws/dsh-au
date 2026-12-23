@@ -88,52 +88,6 @@
        {
         "t": "button",
         "p": {
-         "className": "dsh-au-wb-navbtn ",
-         "key": "nav-fav",
-         "onClick": "[fn]",
-         "type": "button"
-        },
-        "c": [
-         {
-          "t": "span",
-          "p": {
-           "className": "dsh-au-nav-main"
-          },
-          "c": [
-           {
-            "t": "span",
-            "p": {
-             "className": "dsh-au-nav-icon",
-             "key": "icon"
-            },
-            "c": {
-             "t": "StarIcon",
-             "p": {},
-             "c": null
-            }
-           },
-           {
-            "t": "span",
-            "p": {
-             "className": "dsh-au-nav-label",
-             "key": "label"
-            },
-            "c": "常用收藏"
-           }
-          ]
-         },
-         {
-          "t": "span",
-          "p": {
-           "className": "dsh-au-nav-count"
-          },
-          "c": "3"
-         }
-        ]
-       },
-       {
-        "t": "button",
-        "p": {
          "className": "dsh-au-wb-navbtn active",
          "key": "nav-services",
          "onClick": "[fn]",
@@ -227,6 +181,52 @@
         "t": "button",
         "p": {
          "className": "dsh-au-wb-navbtn ",
+         "key": "nav-fav",
+         "onClick": "[fn]",
+         "type": "button"
+        },
+        "c": [
+         {
+          "t": "span",
+          "p": {
+           "className": "dsh-au-nav-main"
+          },
+          "c": [
+           {
+            "t": "span",
+            "p": {
+             "className": "dsh-au-nav-icon",
+             "key": "icon"
+            },
+            "c": {
+             "t": "StarIcon",
+             "p": {},
+             "c": null
+            }
+           },
+           {
+            "t": "span",
+            "p": {
+             "className": "dsh-au-nav-label",
+             "key": "label"
+            },
+            "c": "常用扩展"
+           }
+          ]
+         },
+         {
+          "t": "span",
+          "p": {
+           "className": "dsh-au-nav-count"
+          },
+          "c": "3"
+         }
+        ]
+       },
+       {
+        "t": "button",
+        "p": {
+         "className": "dsh-au-wb-navbtn ",
          "key": "nav-all",
          "onClick": "[fn]",
          "type": "button"
@@ -256,7 +256,7 @@
              "className": "dsh-au-nav-label",
              "key": "label"
             },
-            "c": "全部菜单指令"
+            "c": "扩展脚本管理"
            }
           ]
          },
@@ -384,7 +384,7 @@
            "display": "flex",
            "gap": "7px",
            "paddingBottom": "3px",
-           "borderBottom": "1px solid #1f2637",
+           "borderBottom": "1px solid var(--dsh-au-border, #1f2637)",
            "alignItems": "center",
            "justifyContent": "space-between",
            "flexWrap": "wrap"
@@ -454,7 +454,7 @@
            "p": {
             "key": "text",
             "style": {
-             "color": "#94a3b8",
+             "color": "var(--dsh-au-text-sub, #94a3b8)",
              "fontSize": "15px"
             }
            },
@@ -493,6 +493,62 @@
               "type": "button"
              },
              "c": "生成 Prompt"
+            }
+           ]
+          }
+         ]
+        },
+        {
+         "t": "div",
+         "p": {
+          "aria-label": "按运行状态筛选服务",
+          "className": "dsh-au-svc-filter-bar",
+          "key": "running-filter",
+          "role": "group"
+         },
+         "c": [
+          {
+           "t": "div",
+           "p": {
+            "className": "dsh-au-svc-filter-pills",
+            "key": "pills"
+           },
+           "c": [
+            {
+             "t": "button",
+             "p": {
+              "aria-pressed": true,
+              "className": "dsh-au-wb-pill sel",
+              "data-service-filter": "all",
+              "key": "all",
+              "onClick": "[fn]",
+              "type": "button"
+             },
+             "c": "全部 2"
+            },
+            {
+             "t": "button",
+             "p": {
+              "aria-pressed": false,
+              "className": "dsh-au-wb-pill ",
+              "data-service-filter": "running",
+              "key": "running",
+              "onClick": "[fn]",
+              "type": "button"
+             },
+             "c": "运行中 1"
+            },
+            {
+             "t": "button",
+             "p": {
+              "aria-pressed": false,
+              "className": "dsh-au-wb-pill ",
+              "data-service-filter": "stopped",
+              "key": "stopped",
+              "onClick": "[fn]",
+              "type": "button"
+             },
+             "c": "未运行 1"
             }
            ]
           }
@@ -868,7 +924,7 @@
                "p": {
                 "className": "dsh-au-dot",
                 "style": {
-                 "background": "#34d399"
+                 "background": "var(--dsh-au-ok, #34d399)"
                 }
                },
                "c": null
@@ -904,7 +960,7 @@
                "p": {
                 "className": "dsh-au-dot",
                 "style": {
-                 "background": "#34d399"
+                 "background": "var(--dsh-au-ok, #34d399)"
                 }
                },
                "c": null
@@ -940,7 +996,7 @@
                "p": {
                 "className": "dsh-au-dot",
                 "style": {
-                 "background": "#475569"
+                 "background": "var(--dsh-au-dot-off, #475569)"
                 }
                },
                "c": null
@@ -968,7 +1024,7 @@
          "p": {
           "style": {
            "marginTop": "auto",
-           "borderTop": "1px solid #1f2637",
+           "borderTop": "1px solid var(--dsh-au-border, #1f2637)",
            "paddingTop": "10px"
           }
          },

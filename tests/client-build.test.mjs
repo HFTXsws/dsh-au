@@ -137,3 +137,34 @@ test('isolated build CLI skips unchanged output and --check never writes current
     });
   }
 });
+
+test('受管样式与源码含 CRLF 时 build() 统一归一化为 LF，输出逐字节一致', async (t) => {
+  const buildFixture = async (eol) => {
+    const directory = temporaryBuildDirectory(t);
+    const fixtureScript = join(directory, 'scripts', 'build-client.js');
+    const managedDir = join(directory, 'client', 'au-design-managed');
+    mkdirSync(dirname(fixtureScript), { recursive: true });
+    mkdirSync(managedDir, { recursive: true });
+    writeFileSync(join(directory, 'package.json'), '{"type":"module"}', 'utf8');
+    writeFileSync(fixtureScript, readFileSync(buildScript, 'utf8'), 'utf8');
+    writeFileSync(join(managedDir, 'au-tokens.css'), `:root {${eol}  --demo-color: red;${eol}}${eol}`, 'utf8');
+    writeFileSync(join(managedDir, 'au-components.css'), `.demo {${eol}  display: block;${eol}}${eol}`, 'utf8');
+    writeFileSync(
+      join(managedDir, 'au-icons-sprite.svg'),
+      `<svg>${eol}<symbol id="au-icon-demo" viewBox="0 0 10 10"><path d="M0 0h10v10H0z"/></symbol>${eol}</svg>${eol}`,
+      'utf8',
+    );
+    const fixture = await import(pathToFileURL(fixtureScript).href);
+    mkdirSync(fixture.srcDir, { recursive: true });
+    for (const [file] of fixture.MODULES) {
+      writeFileSync(join(fixture.srcDir, file), `// line1${eol}// line2${eol}`, 'utf8');
+    }
+    return fixture.build();
+  };
+
+  const lfOut = await buildFixture('\n');
+  const crlfOut = await buildFixture('\r\n');
+  assert.equal(crlfOut, lfOut, 'CRLF 与 LF 源文件应生成完全一致的 bundle');
+  assert.equal(crlfOut.includes('\\r\\n'), false, '内嵌样式与 SVG 不应泄漏转义 CRLF');
+  assert.equal(crlfOut.includes('\r'), false, '生成的 bundle 不应包含裸 CR');
+});

@@ -318,8 +318,8 @@
       }
     }
 
-    /** 设置条目：标题与开关一行，下面依次是说明、补充、注释和按钮。 */
-    function SettingsItem({ title, description, extra, hint, control, actions }) {
+    /** 设置条目：标题（可选徽章）与开关一行，下面依次是说明、补充、注释和按钮。 */
+    function SettingsItem({ title, badge, badgeTitle, description, extra, hint, control, actions }) {
       const hints = (Array.isArray(hint) ? hint : [hint]).filter((line) => line != null && line !== '');
       const desc = description == null || description === ''
         ? []
@@ -330,7 +330,12 @@
         h(
           'div',
           { className: 'dsh-au-settings-item-head' },
-          h('span', { className: 'dsh-au-settings-title' }, title),
+          badge
+            ? h('span', { className: 'dsh-au-settings-title-wrap' }, [
+                h('span', { key: 't', className: 'dsh-au-settings-title' }, title),
+                h('span', { key: 'b', className: 'dsh-au-settings-badge', title: badgeTitle || '' }, badge),
+              ])
+            : h('span', { className: 'dsh-au-settings-title' }, title),
           control || null
         ),
         desc.length ? h('p', { className: 'dsh-au-settings-desc' }, ...desc) : null,
@@ -372,8 +377,8 @@
       return h(FeatureSwitchGroup, {
         id: 'todo',
         heading: '侧栏最近分组',
-        title: '启用侧栏「最近」置顶分组',
-        description: '在左侧工作区顶部常驻「最近」置顶分组，聚合本机与远端活跃对话，支持优先级标记、固定与移出。关闭后这台电脑不再提供跨设备最近/待办接口，其他设备会自动改用原生会话列表。',
+        title: '侧栏「最近」置顶分组',
+        description: '在左侧工作区顶部聚合本机与远端活跃对话，支持优先级标记、固定与移出。',
         checked: features.todo,
         disabled: !features.loaded || features.busy,
         onToggle: () => { void saveTodoFeature(!features.todo); },
@@ -392,8 +397,8 @@
         h('h3', { id: titleId }, '远程 DSH 管理'),
         h(SettingsItem, {
           title: '启用远程 DSH 管理',
-          description: '在对话顶部显示设备栏，可切换和管理本机与远程 DSH 设备。关闭后设备栏与远程页面全部隐藏，打开后立即恢复。',
-          hint: features.error || (enabled ? '已开启：顶部显示设备栏。' : '已关闭：设备栏与远程页面已隐藏。'),
+          description: '在顶部显示设备栏，统一切换与管理本机及远程 DSH 设备。',
+          hint: features.error || '',
           control: h(
             'button',
             {
@@ -428,11 +433,11 @@
         id: 'full-access',
         heading: '默认权限模式',
         title: '新开对话默认完全权限',
-        description: '开启后，本地和远程 DSH 新开对话时均默认使用「完全权限」模式（绕过命令执行与文件读写二次确认，免除手动切换与频繁审批）。关闭后恢复默认权限模式。',
+        description: '本地与远程新建对话默认启用「完全权限」，免除命令与文件读写的反复确认。',
         checked: features.fullAccessByDefault,
         disabled: !features.loaded || features.busy,
         onToggle: () => { void saveFullAccessFeature(!features.fullAccessByDefault); },
-        hint: features.error || (features.fullAccessByDefault ? '已开启：本地与远程新建对话将默认采用完全权限模式。' : '已关闭：新建对话使用工作区内修改模式。'),
+        hint: features.error || '',
       });
     }
 
@@ -442,11 +447,11 @@
         id: 'goal-creation',
         heading: '目标创建限制',
         title: '禁止 AI 新建目标',
-        description: '开启后，禁止 AI 在这台电脑上新建 DSH 目标；不影响已有目标及其恢复/续跑，普通任务照常执行。',
+        description: '开启后禁止 AI 在本机新建 DSH 目标，不影响已有目标及其恢复/续跑，普通任务照常执行。',
         checked: features.blockGoalCreation,
         disabled: !features.loaded || features.busy,
         onToggle: () => { void saveGoalCreationFeature(!features.blockGoalCreation); },
-        hint: features.error || features.goalCreationError || '对后续工具执行立即生效；随 dsh-au 设置跨电脑同步。',
+        hint: features.error || features.goalCreationError || '',
       });
     }
 
@@ -456,11 +461,11 @@
         id: 'lock-remotes',
         heading: '锁屏断开远程',
         title: '锁屏时断开远程 DSH',
-        description: '开启后，这台电脑锁屏时断开已经打开的远程 DSH，锁屏期间不重连。解锁后自动重连，并恢复这些页面和预加载。',
+        description: '本机锁屏时断开已打开的远程页面并在解锁后自动恢复（仅保存在当前电脑）。',
         checked: features.disconnectRemotesOnLock === true,
         disabled: !features.loaded || features.busy,
         onToggle: () => { void saveLockRemoteFeature(!features.disconnectRemotesOnLock); },
-        hint: features.error || '只保存在这台电脑，不会同步到其他电脑。关闭时仍只暂停远程同步。',
+        hint: features.error || '',
       });
     }
 
@@ -470,8 +475,8 @@
       return h(FeatureSwitchGroup, {
         id: 'mobile',
         heading: 'DSH 移动端优化',
-        title: '启用移动端优化',
-        description: '适配移动端 DSH，界面更简洁，内容展示更充分。',
+        title: '启用移动端适配',
+        description: '在手机与平板视口自动折叠顶栏并启用侧滑抽屉，修改后刷新生效。',
         checked: enabled,
         disabled: false,
         onToggle: () => {
@@ -481,7 +486,7 @@
           setChanged(true);
           void callApi('saveFeatures', { clientPreferences: { mobileEnabled: Boolean(next) } }).catch(() => {});
         },
-        hint: changed ? '已保存，刷新页面后生效。' : '设置保存在这台电脑（支持随 dsh-au 云插件跨电脑同步），刷新页面后生效。',
+        hint: changed ? '已保存，刷新页面后生效。' : '',
       });
     }
 
@@ -777,23 +782,31 @@
                       { className: 'dsh-au-ac-rule-field full-width' },
                       h('label', { className: 'dsh-au-ac-rule-field-label' }, '处理方式'),
                       h(
-                        'select',
+                        'div',
                         {
-                          className: 'dsh-au-ac-select',
-                          value: rule.action,
+                          className: 'au-segmented dsh-au-seg-full',
+                          role: 'group',
+                          'aria-label': '处理方式',
+                        },
+                        [
+                          ['wait_retry', '等待后原地继续', '等待设定秒数后原地继续（不发消息）'],
+                          ['compact_retry', '先压缩再继续', '先压缩上下文后立即原地继续'],
+                          ['followup_prompt', '发送续写词', '等待后自动发送续写提示词'],
+                        ].map(([val, lbl, tip]) => h('button', {
+                          key: val,
+                          type: 'button',
                           disabled: busy,
-                          onChange: (e) => {
-                            const newAction = e.target.value;
-                            const patch = { action: newAction };
-                            if (newAction === 'compact_retry' && rule.delaySec === 60) {
+                          title: tip,
+                          'aria-pressed': rule.action === val,
+                          className: `au-segmented-item${rule.action === val ? ' is-active' : ''}`,
+                          onClick: () => {
+                            const patch = { action: val };
+                            if (val === 'compact_retry' && rule.delaySec === 60) {
                               patch.delaySec = 0;
                             }
                             updateRule(idx, patch);
                           },
-                        },
-                        h('option', { value: 'wait_retry' }, '等待设定秒数后原地继续（不发消息）'),
-                        h('option', { value: 'compact_retry' }, '先压缩上下文后立即原地继续'),
-                        h('option', { value: 'followup_prompt' }, '等待后自动发送续写提示词')
+                        }, lbl))
                       )
                     ),
                     // 4. 参数行
@@ -945,7 +958,7 @@
               'div',
               { className: 'dsh-au-cloud-sync-modal-footer-left' },
               (localError || error)
-                ? h('span', { style: { color: '#ef4444', fontSize: '12px' } }, localError || error)
+                ? h('span', { style: { color: 'var(--dsh-au-danger, #ef4444)', fontSize: '12px' } }, localError || error)
                 : null
             ),
             h(
@@ -2054,21 +2067,27 @@
                         ? h(
                             'div',
                             { className: 'dsh-au-cloud-sync-profile-bar', style: { marginBottom: '8px' } },
-                            h('label', { htmlFor: 'dsh-au-cloud-sync-profile-select' }, '模型方案：'),
+                            h('span', null, '模型方案：'),
                             h(
-                              'select',
+                              'div',
                               {
                                 id: 'dsh-au-cloud-sync-profile-select',
-                                className: 'dsh-au-cloud-sync-select',
-                                value: profile,
-                                disabled: busy,
-                                onChange: (e) => {
-                                  const nextProfile = e.target.value;
-                                  setProfile(nextProfile);
-                                  triggerQuickSave({ nextProfile }, '✓ 已切换模型方案并自动同步');
-                                },
+                                className: 'au-segmented',
+                                role: 'group',
+                                'aria-label': '模型方案',
                               },
-                              availableProfileOptions.map(opt => h('option', { key: opt.id, value: opt.id }, opt.label || opt.id))
+                              availableProfileOptions.map((opt) => h('button', {
+                                key: opt.id,
+                                type: 'button',
+                                disabled: busy,
+                                'aria-pressed': profile === opt.id,
+                                className: `au-segmented-item${profile === opt.id ? ' is-active' : ''}`,
+                                onClick: () => {
+                                  if (profile === opt.id) return;
+                                  setProfile(opt.id);
+                                  triggerQuickSave({ nextProfile: opt.id }, '✓ 已切换模型方案并自动同步');
+                                },
+                              }, opt.label || opt.id))
                             )
                           )
                         : null,
@@ -2282,7 +2301,30 @@
     }
 
     /** 云端配置自动同步区块 */
-    function CloudSyncFeatureGroup() {
+    const CLOUD_SYNC_PENDING_MODAL_TTL_MS = 2500;
+
+    function consumeFreshPendingCloudSyncModal() {
+      if (typeof window === 'undefined') return false;
+      try {
+        const pending = Boolean(window.__dshAuPendingOpenCloudSyncModal);
+        const ts = Number(window.__dshAuPendingOpenCloudSyncModalAt || 0);
+        window.__dshAuPendingOpenCloudSyncModal = false;
+        window.__dshAuPendingOpenCloudSyncModalAt = 0;
+        return pending && ts > 0 && (Date.now() - ts) <= CLOUD_SYNC_PENDING_MODAL_TTL_MS;
+      } catch {
+        return false;
+      }
+    }
+
+    function clearPendingCloudSyncModalFlag() {
+      if (typeof window === 'undefined') return;
+      try {
+        window.__dshAuPendingOpenCloudSyncModal = false;
+        window.__dshAuPendingOpenCloudSyncModalAt = 0;
+      } catch {}
+    }
+
+    function CloudSyncFeatureGroup({ isTabActive = true } = {}) {
       const [profileOptions, setProfileOptions] = useState(DEFAULT_CLOUD_SYNC_PROFILE_OPTIONS);
       const [cloudSync, setCloudSync] = useState({
         enabled: false,
@@ -2336,8 +2378,8 @@
             firstSyncPending: Boolean(res.cloudSync.firstSyncPending),
           }));
         }
-        // 首次接入：有私有仓库、从没同步过、总开关已开 → 先确认，再立即拉取，不用等重启。
-        if (res.cloudSync?.firstSyncPending && res.cloudSync.enabled && !firstSyncDismissedRef.current) {
+        // 首次接入：仅当用户实际停留在「快捷与同步」页签且从未同步过时提示确认，避免在后台隐藏挂载时误弹。
+        if (isTabActive && res.cloudSync?.firstSyncPending && res.cloudSync.enabled && !firstSyncDismissedRef.current) {
           setFirstSyncConfirmOpen(true);
         }
         if (Array.isArray(res.items) && res.items.length > 0) setItems(res.items);
@@ -2376,15 +2418,15 @@
 
       useEffect(() => {
         void refreshSettings();
-        // 承接快捷键 Alt+2（cloudSync.open）的打开请求：既支持设置页已打开时即时弹出，也支持刚切换到 DSH AU 页签挂载后自动弹出。
+        // 承接快捷键 Alt+2（cloudSync.open）的打开请求：仅消费 2.5 秒内的新鲜待打开标记，杜绝陈旧残留导致切页签时误弹同步弹窗。
         const openFromShortcut = () => {
-          try { window.__dshAuPendingOpenCloudSyncModal = false; } catch {}
+          clearPendingCloudSyncModalFlag();
           setMessage('');
           setModalOpen(true);
           void refreshSettings();
         };
         if (typeof window !== 'undefined') {
-          if (window.__dshAuPendingOpenCloudSyncModal) {
+          if (consumeFreshPendingCloudSyncModal()) {
             openFromShortcut();
           }
           window.addEventListener('dsh-au-open-cloud-sync-modal', openFromShortcut);
@@ -2924,56 +2966,35 @@
       );
     }
 
-    const SETTINGS_CATEGORY_STORAGE_KEY = 'dsh-au.settings-categories.v1';
+    const SETTINGS_TAB_STORAGE_KEY = 'dsh-au.settings-tab.v1';
+    const SETTINGS_TABS = [
+      { id: 'workspace', label: '工作台', hint: '远程 · 侧栏 · 窗口' },
+      { id: 'conversation', label: '对话与 AI', hint: '权限 · 续跑 · 卡片' },
+      { id: 'shortcutsSync', label: '快捷与同步', hint: '键位 · 模型 · 云同步' },
+      { id: 'appearance', label: '外观', hint: '主题与明暗' },
+    ];
 
-    /** 读取某个设置大类是否展开；没有记录时用页面默认值。 */
-    function readSettingsCategoryOpen(id, defaultOpen) {
+    function readActiveSettingsTab() {
       try {
-        const raw = localStorage.getItem(SETTINGS_CATEGORY_STORAGE_KEY);
-        if (!raw) return defaultOpen;
-        const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === 'object' && Object.prototype.hasOwnProperty.call(parsed, id)) {
-          return parsed[id] === true;
-        }
+        const raw = localStorage.getItem(SETTINGS_TAB_STORAGE_KEY);
+        if (raw && SETTINGS_TABS.some((tab) => tab.id === raw)) return raw;
       } catch {}
-      return defaultOpen;
+      return 'workspace';
     }
 
-    function writeSettingsCategoryOpen(id, open) {
+    function writeActiveSettingsTab(tabId) {
       try {
-        const raw = localStorage.getItem(SETTINGS_CATEGORY_STORAGE_KEY);
-        const parsed = raw ? JSON.parse(raw) : {};
-        if (!parsed || typeof parsed !== 'object') return;
-        parsed[id] = open;
-        localStorage.setItem(SETTINGS_CATEGORY_STORAGE_KEY, JSON.stringify(parsed));
+        localStorage.setItem(SETTINGS_TAB_STORAGE_KEY, tabId);
       } catch {}
     }
 
-    /** 设置页大类：标题可折叠，记住展开状态，组内仍复用原有开关行。 */
-    function SettingsCategory({ id, title, hint, defaultOpen = false, children }) {
-      const [open, setOpen] = useState(() => readSettingsCategoryOpen(id, defaultOpen));
-      const panelId = `dsh-au-settings-cat-${id}`;
+    /** 紧凑分组卡片：同场景设置项收入一张卡片，减少纵向杂乱分割。 */
+    function SettingsCard({ label, children }) {
       return h(
         'div',
-        { className: `dsh-au-settings-category${open ? ' is-open' : ''}`, 'data-category': id },
-        h(
-          'button',
-          {
-            type: 'button',
-            className: 'dsh-au-settings-category-toggle',
-            'aria-expanded': open,
-            'aria-controls': panelId,
-            onClick: () => {
-              const next = !open;
-              setOpen(next);
-              writeSettingsCategoryOpen(id, next);
-            },
-          },
-          h('span', { className: 'dsh-au-settings-category-title' }, title),
-          h('span', { className: 'dsh-au-settings-category-hint' }, open ? '' : hint),
-          h(DeviceBarChevron, { expanded: open })
-        ),
-        h('div', { id: panelId, className: 'dsh-au-settings-category-body', hidden: !open }, children)
+        { className: 'dsh-au-settings-section-block' },
+        label ? h('div', { className: 'dsh-au-settings-card-label' }, label) : null,
+        h('div', { className: 'dsh-au-settings-card' }, children)
       );
     }
 
@@ -2989,7 +3010,7 @@
         h('h3', { id: titleId }, '窗口位置与大小'),
         h(SettingsItem, {
           title: '启动时还原窗口',
-          description: '记住关闭前的位置、大小和所在显示器，下次启动自动还原；最大化时直接还原为系统最大化。',
+          description: '记住关闭前的窗口位置、大小与显示器，下次启动自动还原。',
           hint,
           control: h(
             'button',
@@ -3014,12 +3035,12 @@
       return h(FeatureSwitchGroup, {
         id: 'sidebar-workbench',
         heading: '侧边栏入口',
-        title: '在侧边栏显示 DSH AU',
-        description: '打开后在左侧边栏顶部导航区添加「DSH AU」入口，点击即可打开设置弹窗并切换到 DSH AU。',
+        title: '在侧边栏显示 dsh-au',
+        description: '在左侧边栏顶部导航区添加「dsh-au」入口，一键打开本设置页。',
         checked: enabled,
         disabled: !features.loaded || features.busy,
         onToggle: () => { void saveSidebarWorkbenchFeature(!enabled); },
-        hint: features.error || (enabled ? '已开启：左侧边栏已显示「DSH AU」入口。' : '已关闭：侧边栏不显示「DSH AU」入口。'),
+        hint: features.error || '',
       });
     }
 
@@ -3041,8 +3062,8 @@
         h('h3', { id: titleId }, '结构化汇报与步骤卡片'),
         h(SettingsItem, {
           title: '结构化汇报与步骤卡片（实验）',
-          description: '开启后将聊天中的 au-steps 步骤清单与 au-report 总结汇报渲染为交互卡片；支持直接修改本机默认标题，或复制 AI 提示词定制跨机模板。',
-          hint: features.error || (titleSaved ? '默认标题已保存并生效。' : (enabled ? '已开启：聊天中的 au-steps 步骤清单与 au-report 汇报将渲染为专属卡片样式。' : '已关闭：聊天中的 au-steps 与 au-report 保持原生代码块文本展示。')),
+          description: '将聊天中的 au-steps 步骤清单与 au-report 总结汇报渲染为交互卡片，支持自定义默认标题。',
+          hint: features.error || (titleSaved ? '默认标题已保存并生效。' : ''),
           control: h('button', {
             type: 'button', role: 'switch', className: 'dsh-au-switch', 'aria-checked': enabled, 'aria-labelledby': titleId,
             disabled: !features.loaded || features.busy, onClick: () => { void savePlainReportCardFeature(!enabled); },
@@ -3086,9 +3107,11 @@
           const itemTitleId = `dsh-au-feature-sidebar-ext-${ext.id}`;
           return h(SettingsItem, {
             key: ext.id,
-            title: `在侧边栏挂载 ${ext.title}`,
-            description: `控制本机是否在左侧边栏加载「${ext.title}」扩展（${ext.id}）。关闭后立即卸载且不再轮询，仅作单机备份保存，不会云端共享到其他电脑。`,
-            hint: features.error || (enabled ? '已开启：当前电脑侧边栏已挂载该扩展。' : '已关闭：当前电脑侧边栏不挂载该扩展。'),
+            title: `侧边栏挂载 ${ext.title}`,
+            badge: '用户自定义',
+            badgeTitle: '来自用户同步仓库的自定义扩展，非官方内置功能',
+            description: `控制本机左侧边栏是否加载「${ext.title}」扩展（${ext.id}），关闭后立即卸载且仅本机生效。`,
+            hint: features.error || '',
             control: h(
               'button',
               {
@@ -3115,42 +3138,229 @@
         id: 'session-handoff',
         heading: '跨对话交接',
         title: '启用跨对话交接',
-        description: '开启后在聊天代码块右上角显示「新对话」快捷按钮，并允许调用跨设备新开对话工具；关闭时不注入代码块按钮。',
+        description: '在聊天代码块右上角显示「新对话」按钮，支持跨设备新开空白对话交接任务。',
         checked: enabled,
         disabled: !features.loaded || features.busy,
         onToggle: () => { void saveSessionHandoffFeature(!enabled); },
-        hint: features.error || (enabled ? '已开启：代码块右上角显示「新对话」快捷按钮。' : '已关闭：不注入代码块按钮。'),
+        hint: features.error || '',
       });
     }
 
-    /** 设置页按使用频率分组：日常工作台、对话权限默认展开，快捷键和同步默认收起。 */
-    function AuSettingsSection() {
+    function AuThemeSettingsGroup() {
+      const themeState = useAuTheme();
+      const activeFamily = AU_THEME_FAMILIES.find((item) => item.id === themeState.family) || AU_THEME_FAMILIES[0];
+      const hostSchemeText = themeState.hostDark ? '深色' : '浅色';
+      const effectiveSchemeText = themeState.scheme === 'dark' ? '深色' : '浅色';
+      const titleId = 'dsh-au-appearance-theme-title';
       return h(
-        'div',
-        { className: 'dsh-au-settings-page' },
-        h(SettingsCategory, { id: 'workspace', title: '工作台', hint: '远程 · 侧边栏 · 待办 · 移动端 · 窗口', defaultOpen: true },
-          h(RemoteManagementFeatureGroup),
-          h(SidebarWorkbenchFeatureGroup),
-          h(SidebarExtensionsFeatureGroup),
-          h(TodoFeatureGroup),
-          h(MobileFeatureGroup),
-          h(WindowMemoryFeatureGroup),
-          h(LockRemoteFeatureGroup)
-        ),
-        h(SettingsCategory, { id: 'conversation', title: '对话与权限', hint: '权限 · 目标 · 续跑 · 交接 · 卡片', defaultOpen: true },
-          h(FullAccessFeatureGroup),
-          h(GoalCreationFeatureGroup),
-          h(AutoContinueFeatureGroup),
-          h(SessionHandoffFeatureGroup),
-          h(PlainReportCardFeatureGroup)
-        ),
-        h(SettingsCategory, { id: 'shortcuts', title: '快捷操作', hint: '快捷键 · 模型', defaultOpen: false },
-          h(ShortcutSettingsSection),
-          h(ModelShortcutSettingsSection)
-        ),
-        h(SettingsCategory, { id: 'sync', title: '同步', hint: '官方设置与云插件', defaultOpen: false },
-          h(CloudSyncFeatureGroup)
+        'section',
+        { className: 'dsh-au-settings-group', 'aria-labelledby': titleId },
+        h('h3', { id: titleId }, 'Au 设计系统主题'),
+        h('div', { className: 'dsh-au-settings-item' },
+          h('div', { className: 'dsh-au-settings-item-head' },
+            h('span', { className: 'dsh-au-settings-title' }, '插件外观与双维主题'),
+            h('span', { className: 'dsh-au-settings-category-hint' }, describeAuThemeChoice(themeState))
+          ),
+          h('p', { className: 'dsh-au-settings-desc' }, '设计风格与明暗模式独立控制：可在「DSH 风格 / 手账」间自由切换，并单独选择跟随宿主自动昼夜切换或锁定浅色/深色，与顶栏「主题」浮层实时同步。'),
+          h('div', { className: 'dsh-au-theme-mode-bar' },
+            h('div', { className: 'dsh-au-theme-mode-info' },
+              h('strong', null, '明暗模式'),
+              h('span', null, themeState.isAuto
+                ? `当前宿主为${hostSchemeText}，已自动生效「${activeFamily.label} · ${effectiveSchemeText}」，随宿主昼夜实时切换。`
+                : `当前宿主为${hostSchemeText}，已锁定${effectiveSchemeText}模式（不受宿主明暗影响）。`)
+            ),
+            h('div', { className: 'dsh-au-theme-seg', role: 'radiogroup', 'aria-label': '选择明暗模式' },
+              AU_THEME_SCHEME_MODES.map((mode) => {
+                const selected = themeState.schemeMode === mode.id;
+                return h('button', {
+                  key: mode.id,
+                  type: 'button',
+                  role: 'radio',
+                  'aria-checked': selected,
+                  'data-theme-scheme-mode': mode.id,
+                  className: `dsh-au-theme-seg-btn${selected ? ' is-active' : ''}`,
+                  onClick: () => setAuThemeSchemeMode(mode.id),
+                }, mode.label);
+              })
+            )
+          ),
+          h('div', { className: 'dsh-au-theme-settings-grid', role: 'radiogroup', 'aria-label': '选择设计风格' },
+            AU_THEME_FAMILIES.map((fam) => {
+              const selected = themeState.family === fam.id;
+              const swatches = getAuThemeSwatches(fam.id, themeState.scheme);
+              return h('button', {
+                key: fam.id,
+                type: 'button',
+                role: 'radio',
+                'aria-checked': selected,
+                'data-theme-family': fam.id,
+                className: `dsh-au-theme-card${selected ? ' is-active' : ''}`,
+                onClick: () => setAuThemeFamily(fam.id),
+              },
+                h('div', {
+                  className: 'dsh-au-theme-card-preview',
+                  'data-preview-family': fam.id,
+                  'data-preview-scheme': themeState.scheme,
+                  style: { backgroundColor: swatches[0] },
+                  'aria-hidden': 'true',
+                },
+                  h('span', {
+                    className: 'dsh-au-theme-card-preview-pill',
+                    style: { background: swatches[1], border: `1px solid ${swatches[2]}` },
+                  }),
+                  h('span', { className: 'dsh-au-theme-card-preview-bars' },
+                    h('span', { className: 'dsh-au-theme-card-preview-dot', style: { background: swatches[2] } }),
+                    h('span', { className: 'dsh-au-theme-card-preview-dot', style: { background: swatches[3] } })
+                  )
+                ),
+                h('div', { className: 'dsh-au-theme-card-head' },
+                  h('span', { className: 'dsh-au-theme-card-name' }, fam.label),
+                  h('span', { className: 'dsh-au-theme-card-badge' }, selected ? '当前' : effectiveSchemeText)
+                ),
+                h('span', { className: 'dsh-au-theme-card-desc' }, fam.desc),
+                h('div', { className: 'dsh-au-theme-card-foot' },
+                  h('span', { className: 'dsh-au-theme-card-trait' }, fam.trait),
+                  h('span', { className: 'dsh-au-theme-card-scheme-tag' }, `${fam.shortLabel} · ${effectiveSchemeText}`)
+                )
+              );
+            })
+          )
         )
       );
     }
 
+    /** 设置页顶部 4 分段页签 + 紧凑分组卡片；4 个面板常驻挂载并用 hidden 切换，确保跨入口弹窗随时响应。 */
+    function AuSettingsSection() {
+      const [activeTab, setActiveTab] = useState(readActiveSettingsTab);
+      const selectTab = useCallback((tabId) => {
+        setActiveTab(tabId);
+        writeActiveSettingsTab(tabId);
+      }, []);
+
+      useEffect(() => {
+        if (typeof window === 'undefined') return undefined;
+        const onModalOpen = (event) => {
+          const anchor = event?.detail?.anchor;
+          if (anchor === 'shortcuts' || anchor === 'modelShortcuts') selectTab('shortcutsSync');
+        };
+        const onCloudSyncOpen = () => {
+          selectTab('shortcutsSync');
+        };
+        window.addEventListener('dsh-au-open-settings-modal', onModalOpen);
+        window.addEventListener('dsh-au-open-cloud-sync-modal', onCloudSyncOpen);
+        return () => {
+          window.removeEventListener('dsh-au-open-settings-modal', onModalOpen);
+          window.removeEventListener('dsh-au-open-cloud-sync-modal', onCloudSyncOpen);
+        };
+      }, [selectTab]);
+
+      return h(
+        'div',
+        { className: 'dsh-au-settings-page' },
+        h(
+          'div',
+          { className: 'dsh-au-settings-tabs', role: 'tablist', 'aria-label': 'dsh-au 设置分类' },
+          SETTINGS_TABS.map((tab) => {
+            const selected = activeTab === tab.id;
+            return h(
+              'button',
+              {
+                key: tab.id,
+                type: 'button',
+                role: 'tab',
+                id: `dsh-au-settings-tab-${tab.id}`,
+                'aria-selected': selected,
+                'aria-controls': `dsh-au-settings-panel-${tab.id}`,
+                'data-settings-tab': tab.id,
+                className: `dsh-au-settings-tab${selected ? ' is-active' : ''}`,
+                onClick: (event) => {
+                  if (event && typeof event.stopPropagation === 'function') event.stopPropagation();
+                  clearPendingCloudSyncModalFlag();
+                  selectTab(tab.id);
+                },
+              },
+              h('span', { className: 'dsh-au-settings-tab-label' }, tab.label),
+              h('span', { className: 'dsh-au-settings-tab-hint' }, tab.hint)
+            );
+          })
+        ),
+        h(
+          'div',
+          {
+            id: 'dsh-au-settings-panel-workspace',
+            role: 'tabpanel',
+            'aria-labelledby': 'dsh-au-settings-tab-workspace',
+            'data-settings-panel': 'workspace',
+            className: 'dsh-au-settings-panel',
+            hidden: activeTab !== 'workspace',
+          },
+          h(SettingsCard, { label: '多机与远程' },
+            h(RemoteManagementFeatureGroup),
+            h(LockRemoteFeatureGroup)
+          ),
+          h(SettingsCard, { label: '侧边栏与扩展' },
+            h(SidebarWorkbenchFeatureGroup),
+            h(SidebarExtensionsFeatureGroup),
+            h(TodoFeatureGroup)
+          ),
+          h(SettingsCard, { label: '设备与窗口' },
+            h(MobileFeatureGroup),
+            h(WindowMemoryFeatureGroup)
+          )
+        ),
+        h(
+          'div',
+          {
+            id: 'dsh-au-settings-panel-conversation',
+            role: 'tabpanel',
+            'aria-labelledby': 'dsh-au-settings-tab-conversation',
+            'data-settings-panel': 'conversation',
+            className: 'dsh-au-settings-panel',
+            hidden: activeTab !== 'conversation',
+          },
+          h(SettingsCard, { label: '权限与目标' },
+            h(FullAccessFeatureGroup),
+            h(GoalCreationFeatureGroup)
+          ),
+          h(SettingsCard, { label: '自动续跑' },
+            h(AutoContinueFeatureGroup)
+          ),
+          h(SettingsCard, { label: '交接与汇报' },
+            h(SessionHandoffFeatureGroup),
+            h(PlainReportCardFeatureGroup)
+          )
+        ),
+        h(
+          'div',
+          {
+            id: 'dsh-au-settings-panel-shortcutsSync',
+            role: 'tabpanel',
+            'aria-labelledby': 'dsh-au-settings-tab-shortcutsSync',
+            'data-settings-panel': 'shortcutsSync',
+            className: 'dsh-au-settings-panel',
+            hidden: activeTab !== 'shortcutsSync',
+          },
+          h(SettingsCard, { label: '快捷操作' },
+            h(ShortcutSettingsSection),
+            h(ModelShortcutSettingsSection)
+          ),
+          h(SettingsCard, { label: '云端同步与仓库' },
+            h(CloudSyncFeatureGroup, { isTabActive: activeTab === 'shortcutsSync' })
+          )
+        ),
+        h(
+          'div',
+          {
+            id: 'dsh-au-settings-panel-appearance',
+            role: 'tabpanel',
+            'aria-labelledby': 'dsh-au-settings-tab-appearance',
+            'data-settings-panel': 'appearance',
+            className: 'dsh-au-settings-panel',
+            hidden: activeTab !== 'appearance',
+          },
+          h(SettingsCard, { label: '双维主题（2 套风格 × 明暗模式）' },
+            h(AuThemeSettingsGroup)
+          )
+        )
+      );
+    }

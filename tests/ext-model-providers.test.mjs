@@ -270,3 +270,27 @@ test('图片附件只带内容编号时：按附件服务或本地附件仓库�
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test('纯工作台扩展（无 sidebar 入口）即使实现了 listModels 也不会注册为模型提供方', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-au-ext-workbench-only-'));
+  const ownerFilePath = join(root, 'owners.json');
+  const dir = join(root, 'dsh-sync', 'extensions', 'wb-only');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'extension.json'), JSON.stringify({ id: 'wb-only', title: '纯工作台管理页' }), 'utf8');
+  writeFileSync(join(dir, 'client.js'), 'return () => ({ renderCenter: () => null });', 'utf8');
+  writeFileSync(join(dir, 'server.js'), `
+    export async function handleAction({ action }) {
+      if (action === 'listModels') return { ok: true, models: [{ id: 'fake', name: 'Fake' }], defaultModelId: 'fake' };
+      return { ok: true };
+    }
+  `, 'utf8');
+  const llm = createMockLlm();
+  const dispose = installExtNativeSessionBridge({ llm }, { syncRepoRoot: root, ownerFilePath });
+  try {
+    const routes = await dispose.refreshExtModelProviders();
+    assert.deepEqual(routes, []);
+  } finally {
+    dispose();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

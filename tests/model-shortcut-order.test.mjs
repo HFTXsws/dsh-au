@@ -172,7 +172,7 @@ function createHarness(t, { saveFailure = false } = {}) {
   render();
   const nodes = () => walk(tree);
   const handleAt = (index) => nodes().filter((node) => node.props?.className === 'dsh-au-model-shortcut-drag-handle')[index];
-  const selectAt = (index) => nodes().filter((node) => node.type === 'select' && node.props?.className === 'dsh-au-model-shortcut-select')[index];
+  const selectAt = (index) => nodes().filter((node) => typeof node.type === 'function' && node.props?.className === 'dsh-au-model-shortcut-select')[index];
   const ready = (async () => {
     for (let attempt = 0; attempt < 20; attempt += 1) {
       if (mod.apply.modelShortcuts.modelShortcutsStore.snapshot.loaded && selectAt(0)?.props.disabled === false) return;
@@ -294,7 +294,7 @@ test('保存失败恢复原顺序并保留原配置', async (t) => {
   ]);
   const restored = h.render();
   const values = walk(restored)
-    .filter((node) => node.type === 'select' && node.props?.className === 'dsh-au-model-shortcut-select')
+    .filter((node) => typeof node.type === 'function' && node.props?.className === 'dsh-au-model-shortcut-select')
     .map((node) => node.props.value);
   assert.deepEqual(values.map((value) => value.split('\u0000')[1] || null), h.config.slots.map((slot) => slot?.model || null));
 });

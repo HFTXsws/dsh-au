@@ -20,13 +20,13 @@
       }
     }
 
-    function PrivateExtensionRunner({ ext, active, parentSeq, runtimesRef, onExtUpdate }) {
+    function PrivateExtensionRunner({ ext, active, inGroupActive = false, parentSeq, runtimesRef, onExtUpdate }) {
       const compiled = useMemo(() => compilePrivateExtension(ext?.clientScript), [ext?.clientScript]);
       const callExt = useCallback(
         (subAction, payload = {}) => callApi('extAction', { extId: ext.id, subAction, payload }),
         [ext.id]
       );
-      const runtime = compiled ? compiled.useExtension({ id: ext.id, title: ext.title, active, callExt }) : null;
+      const runtime = compiled ? compiled.useExtension({ id: ext.id, title: ext.title, active, inGroupActive, callExt }) : null;
       runtimesRef.current[ext.id] = runtime;
       const lastParentSeqRef = useRef(-1);
       useEffect(() => {
@@ -83,7 +83,12 @@
       const [selectedServiceId, setSelectedServiceId] = useState('dsh_bridge');
        const [selectedPluginId, setSelectedPluginId] = useState('');
        const [pluginView, setPluginView] = useState('local');
-       const [serviceView, setServiceView] = useState('local');
+       const [serviceView, setServiceViewState] = useState('local');
+       const [serviceRunningFilter, setServiceRunningFilter] = useState('all');
+       const setServiceView = useCallback((nextView) => {
+         setServiceViewState(nextView);
+         setServiceRunningFilter('all');
+       }, []);
        const [pluginSaving, setPluginSaving] = useState(false);
        const [pluginNotice, setPluginNotice] = useState(readPluginNotice);
         const [pluginNoticeOwner, setPluginNoticeOwner] = useState(readPluginNoticeOwner);
@@ -123,6 +128,26 @@
       const triggerExtRender = useCallback(() => setExtRenderTick((n) => n + 1), []);
       const privateExtensions = (Array.isArray(wb?.privateExtensions) ? wb.privateExtensions : [])
         .filter((ext) => !Array.isArray(ext?.surfaces) || ext.surfaces.includes('workbench'));
+      const modelExtensions = privateExtensions.filter((ext) => ext?.workbenchGroup === 'models');
+      const standaloneExtensions = privateExtensions.filter((ext) => ext?.workbenchGroup !== 'models');
+      const MODEL_HUB_LAST_EXT_KEY = 'dsh-au:wb-active-model-ext';
+      const [selectedModelExtId, setSelectedModelExtIdState] = useState(() => {
+        try {
+          return (typeof localStorage !== 'undefined' && localStorage.getItem(MODEL_HUB_LAST_EXT_KEY)) || '';
+        } catch {
+          return '';
+        }
+      });
+      const setSelectedModelExtId = useCallback((nextId) => {
+        const val = typeof nextId === 'string' ? nextId : '';
+        setSelectedModelExtIdState(val);
+        try {
+          if (typeof localStorage !== 'undefined') localStorage.setItem(MODEL_HUB_LAST_EXT_KEY, val);
+        } catch {}
+      }, []);
+      const activeModelExtId = modelExtensions.some((ext) => ext.id === selectedModelExtId)
+        ? selectedModelExtId
+        : (modelExtensions[0]?.id || '');
 
       const refreshWorkbench = useCallback(async (force = false) => {
         const refreshRevision = ++refreshRevisionRef.current;
@@ -698,6 +723,7 @@
       const confirmRestorePlugins = async (machineId = '') => {
         persistPluginSyncing(true);
         setPluginSaving(true);
+        showPluginNotice('正在后台工作线程批量还原插件与配置，期间不会卡死对话，请稍候…', '__batch__');
         try {
           const res = await callApi('restoreMachinePlugins', {
             machineId,
@@ -803,6 +829,7 @@
       const syncCloudPluginToCurrentMachine = async (pluginId) => {
         persistPluginSyncing(true);
         setPluginSaving(true);
+        showPluginNotice('正在后台工作线程同步该插件与配置，期间不会卡死对话，请稍候…', pluginId);
         try {
           const res = await callApi('syncCloudPluginToCurrentMachine', { pluginId, dshProfile: activeDshProfile });
           if (!res?.ok) throw pluginResultError(res, '插件同步失败');
@@ -836,7 +863,7 @@
       // 渲染函数拆到 09-workbench-views.js，这里一次性把状态与处理函数交给它们。
       const scope = {
         wb, activeTab, selectedCode, setSelectedCode, selectedServiceId, setSelectedServiceId,
-        setSelectedPluginId, setPluginView, setServiceView, serviceView, pluginSaving, pluginNotice, pluginNoticeOwner, menuParamValues,
+        setSelectedPluginId, setPluginView, setServiceView, serviceView, serviceRunningFilter, setServiceRunningFilter, pluginSaving, pluginNotice, pluginNoticeOwner, menuParamValues,
         setMenuParamValues, dshProfile: activeDshProfile, setDshProfile, scrcpyDevice,
         setScrcpyDevice, stdinText, setStdinText, busySvcId, pendingDeleteSvc, serviceNotice,
         copiedLog, debugExpanded, setDebugExpanded, savingServiceFlag, selectedAiServiceIds, aiSyncPromptVisible, setAiSyncPromptVisible,
@@ -854,23 +881,56 @@
         renderActiveExtensionCenter: () => {
           const extId = typeof activeTab === 'string' && activeTab.startsWith('ext:') ? activeTab.slice(4) : '';
           const rt = extId ? extRuntimesRef.current[extId] : null;
+          if (rt?.modelManager) return h(ModelManagerCenter, { spec: rt.modelManager });
           return rt?.renderCenter ? rt.renderCenter() : null;
         },
         renderActiveExtensionInspector: () => {
           const extId = typeof activeTab === 'string' && activeTab.startsWith('ext:') ? activeTab.slice(4) : '';
           const rt = extId ? extRuntimesRef.current[extId] : null;
+          if (rt?.modelManager) return h(ModelManagerInspector, { spec: rt.modelManager });
           return rt?.renderInspector ? rt.renderInspector() : null;
+        },
+        renderModelHubCenter: () => {
+          const activeRt = activeModelExtId ? extRuntimesRef.current[activeModelExtId] : null;
+          return h(React.Fragment, null, [
+            h(ModelManagerProviderBar, {
+              key: 'provider-bar',
+              providers: modelExtensions,
+              activeId: activeModelExtId,
+              runtimes: extRuntimesRef.current,
+              onSelect: (extId) => setSelectedModelExtId(extId),
+            }),
+            activeRt?.modelManager
+              ? h(ModelManagerCenter, { key: `mm-${activeModelExtId}`, spec: activeRt.modelManager })
+              : (activeRt?.renderCenter ? activeRt.renderCenter() : h('div', { key: 'empty', className: 'dsh-au-mm-empty' }, '暂无可用的模型厂商扩展。')),
+          ]);
+        },
+        renderModelHubInspector: () => {
+          const activeRt = activeModelExtId ? extRuntimesRef.current[activeModelExtId] : null;
+          if (activeRt?.modelManager) return h(ModelManagerInspector, { key: `mm-insp-${activeModelExtId}`, spec: activeRt.modelManager });
+          return activeRt?.renderInspector ? activeRt.renderInspector() : null;
         },
       };
       // 左栏页签与顶栏共用同一套 16px 线性图标：图标占固定槽位，标题过长也不推挤右侧计数。
-      const navItem = (tab, key, icon, label, count) => h(
+      const navItem = (tab, key, icon, label, count, { custom = false, title = '' } = {}) => h(
         'button',
-        { key, type: 'button', className: `dsh-au-wb-navbtn ${activeTab === tab ? 'active' : ''}`, onClick: () => setActiveTab(tab) },
+        {
+          key,
+          type: 'button',
+          className: `dsh-au-wb-navbtn${custom ? ' is-custom' : ''} ${activeTab === tab ? 'active' : ''}`,
+          ...(title ? { title } : {}),
+          onClick: () => setActiveTab(tab),
+        },
         h('span', { className: 'dsh-au-nav-main' }, [
           h('span', { key: 'icon', className: 'dsh-au-nav-icon' }, icon),
           h('span', { key: 'label', className: 'dsh-au-nav-label' }, label),
         ]),
-        h('span', { className: 'dsh-au-nav-count' }, `${count}`)
+        custom
+          ? h('span', { className: 'dsh-au-nav-tail' }, [
+              h('span', { key: 'custom', className: 'dsh-au-nav-custom-tag' }, '自定义'),
+              h('span', { key: 'cnt', className: 'dsh-au-nav-count' }, `${count}`),
+            ])
+          : h('span', { className: 'dsh-au-nav-count' }, `${count}`)
       );
 
       const workbenchBox = h(
@@ -882,7 +942,10 @@
         privateExtensions.map((ext) => h(PrivateExtensionRunner, {
           key: `ext-runner-${ext.id}`,
           ext,
-          active: activeTab === `ext:${ext.id}`,
+          active: ext.workbenchGroup === 'models'
+            ? (activeTab === 'models' && activeModelExtId === ext.id)
+            : activeTab === `ext:${ext.id}`,
+          inGroupActive: ext.workbenchGroup === 'models' && activeTab === 'models',
           parentSeq: parentExtSeqRef.current,
           runtimesRef: extRuntimesRef,
           onExtUpdate: triggerExtRender,
@@ -890,19 +953,24 @@
         h(
           'header',
           { className: 'dsh-au-wb-head' },
-          h('input', {
-            className: 'dsh-au-wb-search',
-            placeholder: '输入菜单序号、服务名或关键字检索...',
-            value: search,
-            // 开窗不主动聚焦，避免移动端自动弹出键盘；用户仍可点击搜索。
-            autoFocus: false,
-            onChange: (e) => {
-              const v = e.target.value;
-              setSearch(v);
-              const found = findMenuItem(v.trim());
-              if (found) setSelectedCode(found.item.code);
-            },
-          }),
+          activeTab === 'models'
+            ? h('div', { className: 'dsh-au-wb-head-title' }, [
+              h('strong', { key: 't' }, '模型管理'),
+              h('span', { key: 's', className: 'dsh-au-wb-head-sub' }, `已挂载 ${modelExtensions.length} 个模型厂商`),
+            ])
+            : h('input', {
+              className: 'dsh-au-wb-search',
+              placeholder: '输入菜单序号、服务名或关键字检索...',
+              value: search,
+              // 开窗不主动聚焦，避免移动端自动弹出键盘；用户仍可点击搜索。
+              autoFocus: false,
+              onChange: (e) => {
+                const v = e.target.value;
+                setSearch(v);
+                const found = findMenuItem(v.trim());
+                if (found) setSelectedCode(found.item.code);
+              },
+            }),
           h(
             'div',
             { style: { display: 'flex', alignItems: 'center', gap: '8px' } },
@@ -938,18 +1006,48 @@
           h(
             'nav',
             { className: 'dsh-au-wb-nav' },
-            navItem('fav', 'nav-fav', h(StarIcon), '常用收藏', favorites.length),
             navItem('services', 'nav-services', h(ServicesIcon), '后台服务管理', localServices.length),
             navItem('plugins', 'nav-plugins', h(PluginIcon), '插件管理', localDshPlugins.length),
-            privateExtensions.map((ext) => {
+            modelExtensions.length > 0
+              ? navItem('models', 'nav-models', h(ModelHubIcon), '模型管理', modelExtensions.length)
+              : null,
+            standaloneExtensions.length > 0
+              ? h('div', { key: 'nav-custom-sec', className: 'dsh-au-nav-section' }, [
+                  h('span', { key: 'lbl' }, '自定义扩展'),
+                  h('span', { key: 'cnt', className: 'dsh-au-nav-section-count' }, `${standaloneExtensions.length}`),
+                ])
+              : null,
+            standaloneExtensions.map((ext) => {
               const tabKey = `ext:${ext.id}`;
               const iconNode = ext.iconSvg
                 ? h('span', { style: { display: 'inline-flex', width: '16px', height: '16px' }, dangerouslySetInnerHTML: { __html: ext.iconSvg } })
                 : h(ExtensionIcon);
-              const badge = extRuntimesRef.current[ext.id]?.badge ?? '—';
-              return navItem(tabKey, `nav-ext-${ext.id}`, iconNode, ext.title, badge);
+              const rawBadge = extRuntimesRef.current[ext.id]?.badge;
+              const badge = rawBadge !== undefined && rawBadge !== null && rawBadge !== '' && rawBadge !== '—'
+                ? String(rawBadge)
+                : '';
+              return h(
+                'button',
+                {
+                  key: `nav-ext-${ext.id}`,
+                  type: 'button',
+                  className: `dsh-au-wb-navbtn is-custom ${activeTab === tabKey ? 'active' : ''}`,
+                  'data-custom-ext': ext.id,
+                  title: `用户自定义扩展：${ext.title}`,
+                  onClick: () => setActiveTab(tabKey),
+                },
+                h('span', { className: 'dsh-au-nav-main' }, [
+                  h('span', { key: 'icon', className: 'dsh-au-nav-icon' }, iconNode),
+                  h('span', { key: 'label', className: 'dsh-au-nav-label' }, ext.title),
+                ]),
+                badge ? h('span', { className: 'dsh-au-nav-count' }, badge) : null
+              );
             }),
-            navItem('all', 'nav-all', h(CommandMenuIcon), '全部菜单指令', totalMenuItems),
+            standaloneExtensions.length > 0
+              ? h('div', { key: 'nav-custom-div', className: 'dsh-au-nav-divider', 'aria-hidden': true })
+              : null,
+            navItem('fav', 'nav-fav', h(StarIcon), '常用扩展', favorites.length),
+            navItem('all', 'nav-all', h(CommandMenuIcon), '扩展脚本管理', totalMenuItems),
             // 菜单分组是二级项：用同尺寸圆点占住图标槽位，标题仍与上面四个页签左对齐。
             groups.map((g) => h(
               'button',
@@ -985,4 +1083,3 @@
     function UnifiedWorkbenchPanel() {
       return h(UnifiedWorkbenchModal, { initialTab: 'fav', embedded: true });
     }
-

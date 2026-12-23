@@ -58,12 +58,12 @@ test('config-store 持久化并归一化本机 gitWatchDirs，重启重读不丢
   }
 });
 
-test('Alt+3（macOS 为 Ctrl+3）默认绑定到 gitStatus.open 且在受控 iframe 中可转发', () => {
+test('Alt+4（macOS 为 Ctrl+4）默认绑定到 gitStatus.open 且在受控 iframe 中可转发', () => {
   const { mod: winMod } = loadClientModule({ navigator: { platform: 'Win32', userAgent: 'Windows' } });
   winMod.shortcuts.setShortcutOverrides({}, { persist: false });
   winMod.shortcuts.setShortcutsEnabled(true, { persist: false });
   assert.equal(
-    winMod.shortcuts.findShortcutAction({ code: 'Digit3', altKey: true, ctrlKey: false, shiftKey: false, metaKey: false }),
+    winMod.shortcuts.findShortcutAction({ code: 'Digit4', altKey: true, ctrlKey: false, shiftKey: false, metaKey: false }),
     'gitStatus.open',
   );
   const actionDef = winMod.shortcuts.SHORTCUT_ACTIONS.find((item) => item.id === 'gitStatus.open');
@@ -73,7 +73,7 @@ test('Alt+3（macOS 为 Ctrl+3）默认绑定到 gitStatus.open 且在受控 ifr
   macMod.shortcuts.setShortcutOverrides({}, { persist: false });
   macMod.shortcuts.setShortcutsEnabled(true, { persist: false });
   assert.equal(
-    macMod.shortcuts.findShortcutAction({ code: 'Digit3', altKey: false, ctrlKey: true, shiftKey: false, metaKey: false }),
+    macMod.shortcuts.findShortcutAction({ code: 'Digit4', altKey: false, ctrlKey: true, shiftKey: false, metaKey: false }),
     'gitStatus.open',
   );
 });
@@ -277,8 +277,13 @@ test('dispatchWorkbenchShortcut("gitStatus") 会真正派发工作台快捷键�
     assert.equal(dispatched[0]?.type, 'dsh-au:open-workbench');
     assert.deepEqual(dispatched[0]?.detail, { tab: 'gitStatus' });
 
+    mod.dispatchWorkbenchShortcut('extModal');
+    assert.equal(dispatched.length, 2);
+    assert.equal(dispatched[1]?.type, 'dsh-au:open-workbench');
+    assert.deepEqual(dispatched[1]?.detail, { tab: 'extModal' });
+
     mod.dispatchWorkbenchShortcut('unknown-tab');
-    assert.equal(dispatched.length, 1);
+    assert.equal(dispatched.length, 2);
   } finally {
     if (prevCustomEvent === undefined) delete globalThis.CustomEvent;
     else globalThis.CustomEvent = prevCustomEvent;
@@ -396,13 +401,33 @@ test('共享选择器 06b-session-picker 被 GitWatchModal 与 SessionHandoffMod
     selectedProvider: 'anthropic',
     selectedModel: 'claude-sonnet-4',
     selectedEffort: 'high',
-    catalogOpen: true,
+    catalogOpen: false,
   }));
   const modelJson = JSON.stringify(modelTree);
   assert.match(modelJson, /dsh-au-sp-model-grid/);
   assert.match(modelJson, /dsh-au-sp-catalog-drawer/);
   assert.match(modelJson, /dsh-au-sp-effort-bar/);
   assert.match(modelJson, /"data-vendor":"anthropic"/);
+
+  // 2b. 切换至全部模型列表视图：整页替换为带搜索的分组列表且不含原生 <select>
+  const fullCatalogTree = renderTree(mod.sessionPickerUi.SessionModelPicker({
+    catalog: {
+      defaultModel: { provider: 'deepseek', model: 'deepseek-reasoner', label: 'DeepSeek R1' },
+      models: [{ provider: 'anthropic', model: 'claude-sonnet-4', label: 'Claude Sonnet 4', efforts: [{ id: 'low', name: 'low' }, { id: 'high', name: 'high' }], defaultEffort: 'low' }],
+      groups: [{ provider: 'anthropic', providerLabel: 'Anthropic', models: [{ model: 'claude-sonnet-4', label: 'Claude Sonnet 4' }] }],
+      shortcuts: [{ number: 1, provider: 'anthropic', providerLabel: 'Anthropic', model: 'claude-sonnet-4', label: 'Claude Sonnet 4', reasoningEffort: 'high', effortLabel: 'high', vendor: 'anthropic' }],
+    },
+    useDefaultModel: false,
+    selectedProvider: 'anthropic',
+    selectedModel: 'claude-sonnet-4',
+    selectedEffort: 'high',
+    catalogOpen: true,
+  }));
+  const fullCatalogJson = JSON.stringify(fullCatalogTree);
+  assert.match(fullCatalogJson, /dsh-au-sp-catalog-list/);
+  assert.match(fullCatalogJson, /搜索模型名称、ID 或厂商/);
+  assert.match(fullCatalogJson, /dsh-au-sp-effort-bar/);
+  assert.doesNotMatch(fullCatalogJson, /"type":"select"/);
 
   // 3. GitWatchModal 具备中部滚动容器 .dsh-au-git-content；样式表包含双模滚动条与窄屏单流规则
   const gitJson = JSON.stringify(renderTree(mod.gitWatch.GitWatchModal({ onClose: () => {} })));
@@ -454,4 +479,92 @@ test('GitWatchModal 在远程设备视图下展示远程徽章、禁用终端动
     if (prevStorage === undefined) delete globalThis.localStorage;
     else globalThis.localStorage = prevStorage;
   }
+});
+
+test('共享工作区/模型选择器与 Loading 重构：选中工作区自动置顶、Au Loading 原语及新对话左右双栏', () => {
+  const code = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8');
+  const patched = code.replace(
+    'shortcuts: shortcutHelpers };',
+    'shortcuts: shortcutHelpers, sessionPickerUi };',
+  );
+  let definition = null;
+  const win = {
+    navigator: { platform: 'Win32', userAgent: 'Windows' },
+    __ModuleLoader__: { load: (def) => { definition = def; } },
+  };
+  new Function('window', 'navigator', patched)(win, win.navigator);
+  const fakeReact = {
+    createElement: (type, props, ...children) => ({ type, props: props || {}, children }),
+    Fragment: Symbol('Fragment'),
+    useState: (init) => [typeof init === 'function' ? init() : init, () => {}],
+    useEffect: () => {},
+    useCallback: (fn) => fn,
+    useMemo: (fn) => fn(),
+    useRef: (value) => ({ current: value }),
+  };
+  const mod = definition.factory((id) => {
+    if (id === 'react') return fakeReact;
+    if (id === 'react-dom') return { createPortal: (el) => el };
+    throw new Error(`未预期的 require：${id}`);
+  });
+  const sp = mod.sessionPickerUi;
+  assert.equal(typeof sp?.SessionLoadingBox, 'function');
+  assert.equal(typeof sp?.SessionWorkspacePicker, 'function');
+  assert.equal(typeof sp?.SessionModelPicker, 'function');
+
+  // 1. SessionLoadingBox 使用 Au 设计系统受管 Loading 原语（纯净居中无骨架）
+  const loadTree = JSON.stringify(sp.SessionLoadingBox({ text: '正在加载…' }));
+  assert.match(loadTree, /au-loading/);
+  assert.match(loadTree, /au-spinner/);
+  assert.doesNotMatch(loadTree, /au-skeleton/);
+
+  // 2. SessionWorkspacePicker 自动将当前选中的工作区置顶并标记「当前」
+  const wsTree = sp.SessionWorkspacePicker({
+    workspaces: [
+      { workspaceId: 'ws-a', title: 'Alpha', path: '/a' },
+      { workspaceId: 'ws-b', title: 'Beta', path: '/b' },
+      { workspaceId: 'ws-c', title: 'Gamma', path: '/c' },
+    ],
+    selectedWorkspaceId: 'ws-c',
+  });
+  const wsJson = JSON.stringify(wsTree);
+  const idxGamma = wsJson.indexOf('"Gamma"');
+  const idxDefault = wsJson.indexOf('"默认工作区"');
+  assert.ok(idxGamma > 0 && idxDefault > 0 && idxGamma < idxDefault, '当前选中的工作区 Gamma 必须置顶排在默认工作区之前');
+  assert.match(wsJson, /"当前"/);
+
+  // 3. SessionModelPicker 包裹等高对称卡片壳并复用 Au 加载行
+  const expandFn = (node) => {
+    if (!node || typeof node !== 'object') return node;
+    if (Array.isArray(node)) return node.map(expandFn);
+    if (typeof node.type === 'function') return expandFn(node.type(node.props || {}));
+    return { ...node, children: Array.isArray(node.children) ? node.children.map(expandFn) : node.children };
+  };
+  const modelJson = JSON.stringify(expandFn(sp.SessionModelPicker({
+    catalog: { groups: [], models: [], defaultModel: null, shortcuts: [] },
+    loading: true,
+  })));
+  assert.match(modelJson, /dsh-au-sp-model-card/);
+  assert.match(modelJson, /dsh-au-sp-inner-loading/);
+  assert.match(modelJson, /au-spinner/);
+
+  // 4. 发到新对话弹窗采用左右双栏结构（右栏独立放 Prompt）
+  assert.match(code, /dsh-au-handoff-left/);
+  assert.match(code, /dsh-au-handoff-right/);
+  assert.match(code, /dsh-au-handoff-prompt-section/);
+  assert.match(code, /dsh-au-sp-launch-scroll/);
+  assert.match(code, /dsh-au-handoff-md-preview/);
+  assert.match(code, /hasMarkdownSyntax/);
+
+  // 5. 共享选择器支持竖屏/窄屏折叠态（展示摘要胶囊与展开箭头）
+  const collapsedWs = JSON.stringify(expandFn(sp.SessionWorkspacePicker({
+    workspaces: [{ workspaceId: 'ws-a', title: 'demo-workspace', path: '/a' }],
+    selectedWorkspaceId: 'ws-a',
+    collapsible: true,
+    defaultCollapsed: true,
+  })));
+  assert.match(collapsedWs, /dsh-au-sp-collapse-trigger is-collapsed/);
+  assert.match(collapsedWs, /dsh-au-sp-collapse-val/);
+  assert.match(collapsedWs, /demo-workspace/);
+  assert.doesNotMatch(collapsedWs, /dsh-au-sp-ws-card/);
 });

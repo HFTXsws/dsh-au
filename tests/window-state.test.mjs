@@ -5,7 +5,14 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadConfig, saveConfig } from '../lib/config-store.js';
-import { machineFilePath, saveMachineSettingsBackup, writeActivePointer } from '../lib/local-bindings.js';
+import {
+  loadLocalWindowGeometry,
+  machineFilePath,
+  saveLocalWindowGeometry,
+  saveMachineSettingsBackup,
+  windowGeometryFilePath,
+  writeActivePointer,
+} from '../lib/local-bindings.js';
 import {
   DEFAULT_WINDOW_STATE,
   isSameWindowGeometry,
@@ -272,35 +279,40 @@ test('saveMachineSettingsBackup 重复写入仅 savedAt 不同或未变更内容
   }, machineId);
   assert.equal(first.ok, true);
 
-  // 单机备份进 Git，不写入易变的 updatedAt 与 windowGeometry.savedAt
+  // 窗口大小位置仅写入 Git 忽略的 local/window-geometry.json，绝不写入受 Git 跟踪的 machines/<machineId>.json
   const filePath = machineFilePath(machineId);
+  const geomFile = windowGeometryFilePath();
   const firstWritten = JSON.parse(readFileSync(filePath, 'utf8'));
   assert.equal(Object.hasOwn(firstWritten, 'updatedAt'), false);
-  assert.equal(Object.hasOwn(firstWritten.windowGeometry, 'savedAt'), false);
-  const firstRaw = readFileSync(filePath, 'utf8');
+  assert.equal(Object.hasOwn(firstWritten, 'windowGeometry'), false);
+  const machineRawAfterFirst = readFileSync(filePath, 'utf8');
 
-  // 兼容历史遗留含 updatedAt/savedAt 的文件：仅时间戳不同时仍跳过写盘
-  const legacy = {
-    ...firstWritten,
-    updatedAt: '2020-01-01T00:00:00.000Z',
-    windowGeometry: { ...firstWritten.windowGeometry, savedAt: '2026-01-01T00:00:00.000Z' },
-  };
-  const legacyRaw = `${JSON.stringify(legacy, null, 2)}\n`;
-  writeFileSync(filePath, legacyRaw, 'utf8');
+  const firstGeomWritten = JSON.parse(readFileSync(geomFile, 'utf8'));
+  assert.equal(Object.hasOwn(firstGeomWritten.windowGeometry, 'savedAt'), false);
+  assert.equal(firstGeomWritten.windowGeometry.bounds.width, 1280);
+  const firstGeomRaw = readFileSync(geomFile, 'utf8');
 
-  // 1. 仅 windowGeometry.savedAt 变化：不写盘
-  const sameGeomNewTs = saveMachineSettingsBackup({
-    windowGeometry: { ...initialGeom, savedAt: '2026-11-28T12:00:00.000Z' },
-  }, machineId);
+  // 1. 仅 windowGeometry.savedAt 变化：local 文件与 machines 文件均不重写
+  const sameGeomNewTs = saveLocalWindowGeometry({ ...initialGeom, savedAt: '2026-11-28T12:00:00.000Z' });
   assert.equal(sameGeomNewTs.ok, true);
-  assert.equal(readFileSync(filePath, 'utf8'), legacyRaw);
+  assert.equal(sameGeomNewTs.unchanged, true);
+  assert.equal(readFileSync(geomFile, 'utf8'), firstGeomRaw);
+  assert.equal(readFileSync(filePath, 'utf8'), machineRawAfterFirst);
 
-  // 2. 传入其他未变更字段：同样跳过写盘
+  // 2. 传入其他未变更字段（且原文件带 CRLF 换行符）：跳过写盘且不破坏 CRLF
+  const crlfRaw = machineRawAfterFirst.replace(/\n/g, '\r\n');
+  writeFileSync(filePath, crlfRaw, 'utf8');
   const sameFlag = saveMachineSettingsBackup({ disconnectRemotesOnLock: false }, machineId);
   assert.equal(sameFlag.ok, true);
-  assert.equal(readFileSync(filePath, 'utf8'), legacyRaw);
+  assert.equal(readFileSync(filePath, 'utf8'), crlfRaw);
 
-  // 3. 发生真实窗口尺寸变化（A→B）：正常写盘并剥离旧时间戳；再变回原尺寸（B→A）：字节级零 diff
+  // 真实修改 machines 字段时保留既有文件的 CRLF 换行风格，杜绝 Windows 下纯换行符幽灵 diff
+  const toggled = saveMachineSettingsBackup({ disconnectRemotesOnLock: true }, machineId);
+  assert.equal(toggled.ok, true);
+  assert.equal(readFileSync(filePath, 'utf8').includes('\r\n'), true);
+  const machineAfterToggle = readFileSync(filePath, 'utf8');
+
+  // 3. 发生真实窗口尺寸变化（A→B→A）：只更新 local/window-geometry.json，machines/<machineId>.json 字节级零改动
   const movedGeom = {
     ...initialGeom,
     bounds: { ...initialGeom.bounds, width: 1360 },
@@ -308,18 +320,16 @@ test('saveMachineSettingsBackup 重复写入仅 savedAt 不同或未变更内容
   };
   const updated = saveMachineSettingsBackup({ windowGeometry: movedGeom }, machineId);
   assert.equal(updated.ok, true);
-  const after = JSON.parse(readFileSync(filePath, 'utf8'));
-  assert.equal(after.windowGeometry.bounds.width, 1360);
-  assert.equal(Object.hasOwn(after, 'updatedAt'), false);
-  assert.equal(Object.hasOwn(after.windowGeometry, 'savedAt'), false);
+  assert.equal(readFileSync(filePath, 'utf8'), machineAfterToggle);
+  const afterGeom = loadLocalWindowGeometry(machineId);
+  assert.equal(afterGeom.bounds.width, 1360);
+  assert.equal(Object.hasOwn(afterGeom, 'savedAt'), false);
 
-  const reverted = saveMachineSettingsBackup({
-    windowGeometry: { ...initialGeom, savedAt: '2026-12-15T02:44:40.096Z' },
-  }, machineId);
+  const reverted = saveLocalWindowGeometry({ ...initialGeom, savedAt: '2026-12-15T02:44:40.096Z' });
   assert.equal(reverted.ok, true);
-  assert.equal(readFileSync(filePath, 'utf8'), firstRaw);
+  assert.equal(readFileSync(geomFile, 'utf8'), firstGeomRaw);
 
-  // 4. 最大化态下同屏出现 Windows 边框 1~8px 坐标抖动：isSameWindowGeometry 判为一致，且备份写盘跳过
+  // 4. 最大化态下同屏出现 Windows 边框 1~8px 坐标抖动：isSameWindowGeometry 判为一致，且跳过写盘
   const maxGeomA = {
     bounds: { x: 0, y: 0, width: 1920, height: 1040 },
     display: DISPLAY,
@@ -337,17 +347,17 @@ test('saveMachineSettingsBackup 重复写入仅 savedAt 不同或未变更内容
   assert.equal(isSameWindowGeometry(maxGeomA, maxGeomJitter), true);
   assert.equal(isSameWindowGeometry(maxGeomA, { ...maxGeomJitter, display: SECOND_DISPLAY }), false);
 
-  saveMachineSettingsBackup({ windowGeometry: maxGeomA }, machineId);
-  const pinnedMaxRaw = readFileSync(filePath, 'utf8');
+  saveLocalWindowGeometry(maxGeomA);
+  const pinnedMaxRaw = readFileSync(geomFile, 'utf8');
 
-  const jitterRes = saveMachineSettingsBackup({ windowGeometry: maxGeomJitter }, machineId);
+  const jitterRes = saveLocalWindowGeometry(maxGeomJitter);
   assert.equal(jitterRes.ok, true);
-  assert.equal(readFileSync(filePath, 'utf8'), pinnedMaxRaw);
+  assert.equal(jitterRes.unchanged, true);
+  assert.equal(readFileSync(geomFile, 'utf8'), pinnedMaxRaw);
 
-  // 5. 最大化切换到另一块显示器：真实变化，正常写盘
-  const movedDisplayRes = saveMachineSettingsBackup({
-    windowGeometry: { ...maxGeomJitter, display: SECOND_DISPLAY },
-  }, machineId);
+  // 5. 最大化切换到另一块显示器：更新 local/window-geometry.json，不碰 machines/<machineId>.json
+  const movedDisplayRes = saveLocalWindowGeometry({ ...maxGeomJitter, display: SECOND_DISPLAY });
   assert.equal(movedDisplayRes.ok, true);
-  assert.notEqual(readFileSync(filePath, 'utf8'), pinnedMaxRaw);
+  assert.notEqual(readFileSync(geomFile, 'utf8'), pinnedMaxRaw);
+  assert.equal(readFileSync(filePath, 'utf8'), machineAfterToggle);
 });

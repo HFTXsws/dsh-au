@@ -26,7 +26,7 @@
       if (l?.type === 'prompt' || trimmed.startsWith('查询失败') || trimmed.startsWith('[!]') || (trimmed.startsWith('[执行结束]') && !trimmed.includes('退出码: 0'))) {
         return h('div', { key: idx, className: 'dsh-au-log-err' }, trimmed);
       }
-      return h('div', { key: idx, style: { color: l.type === 'cmd' ? '#10b981' : '#e2e8f0', fontWeight: l.type === 'cmd' ? 700 : 400 } }, text);
+      return h('div', { key: idx, style: { color: l.type === 'cmd' ? 'var(--dsh-au-log-cmd, #10b981)' : 'var(--dsh-au-log-fg, #e2e8f0)', fontWeight: l.type === 'cmd' ? 700 : 400 } }, text);
     };
 
     const renderMenuCard = (scope, it, groupTitle) => {
@@ -46,7 +46,10 @@
           },
         },
         h('div', { className: 'dsh-au-card-head' }, [
-          h('span', { key: 'id', className: 'dsh-au-card-id' }, groupTitle ? `#${it.code} · ${groupTitle}` : `#${it.code}`),
+          h('span', { key: 'id', className: 'dsh-au-card-id', style: { display: 'inline-flex', alignItems: 'center', gap: '6px' } }, [
+            h('span', { key: 'code' }, groupTitle ? `#${it.code} · ${groupTitle}` : `#${it.code}`),
+            h('span', { key: 'custom', className: 'dsh-au-nav-custom-tag', title: '用户自定义注册的扩展脚本' }, '自定义'),
+          ]),
           h('button', {
             key: 'fav', type: 'button', className: 'dsh-au-card-btn',
             'data-tone': isFav ? 'on' : undefined,
@@ -299,15 +302,29 @@
       }, copied ? '✓ 已复制' : label);
     }
 
+    /**
+     * 按服务运行状态做三态过滤：
+     * - all：全部（含冷启动探测中 running === null）
+     * - running：仅 running === true
+     * - stopped：仅 running === false（探测中绝不误判为未运行）
+     */
+    const filterServicesByRunningState = (list, filter) => {
+      const items = Array.isArray(list) ? list : [];
+      if (filter === 'running') return items.filter((svc) => svc?.running === true);
+      if (filter === 'stopped') return items.filter((svc) => svc?.running === false);
+      return items;
+    };
+
     const renderCenterContent = (scope) => {
-      const { wb, activeTab, renderActiveExtensionCenter, setPluginView, setServiceView, serviceNotice, groups, services, favorites, dshPlugins, localDshPlugins, isCloudPluginTab, isCloudServiceTab, isBackupServiceTab, localBinding, machineBackups, localBindingServiceIds, serviceView, currentHostKey, currentMachinePluginIds, activePluginList, localServices, cloudServices, visibleServices, runningCount, selectedAiServiceIds, aiSyncPromptVisible, aiSyncPrompt, aiSyncPromptCopied, showAiSyncPrompt, copyAiSyncPrompt, setAiSyncPromptVisible, pluginSaving, pluginNotice, pluginNoticeOwner, selectedPlugin, pluginRestorePreview, setPluginRestorePreview, previewRestorePlugins, confirmRestorePlugins, runPluginDoctor, q, matchMenu, matchService } = scope;
+      const { wb, activeTab, renderActiveExtensionCenter, renderModelHubCenter, setPluginView, setServiceView, serviceRunningFilter = 'all', setServiceRunningFilter, serviceNotice, groups, services, favorites, dshPlugins, localDshPlugins, isCloudPluginTab, isCloudServiceTab, isBackupServiceTab, localBinding, machineBackups, localBindingServiceIds, serviceView, currentHostKey, currentMachinePluginIds, activePluginList, localServices, cloudServices, visibleServices, runningCount, selectedAiServiceIds, aiSyncPromptVisible, aiSyncPrompt, aiSyncPromptCopied, showAiSyncPrompt, copyAiSyncPrompt, setAiSyncPromptVisible, pluginSaving, pluginNotice, pluginNoticeOwner, selectedPlugin, pluginRestorePreview, setPluginRestorePreview, previewRestorePlugins, confirmRestorePlugins, runPluginDoctor, q, matchMenu, matchService } = scope;
+      if (activeTab === 'models' && typeof renderModelHubCenter === 'function') return renderModelHubCenter();
       if (typeof activeTab === 'string' && activeTab.startsWith('ext:')) return renderActiveExtensionCenter();
       const menuUnconfigured = wb?.menuSpec?.configured === false;
       const isMenuTab = activeTab === 'fav' || activeTab === 'all' || groups.some((g) => g.id === activeTab);
       if (isMenuTab && menuUnconfigured) {
         return h('section', { className: 'dsh-au-quota-shell', role: 'status' }, [
           h('strong', { key: 'title' }, '未配置私人同步仓库'),
-          h('span', { key: 'text', style: { color: '#fbbf24', fontSize: '15px' } }, wb?.menuSpec?.message || '未配置私人同步仓库 (syncRepoRoot)'),
+          h('span', { key: 'text', style: { color: 'var(--dsh-au-warn, #fbbf24)', fontSize: '15px' } }, wb?.menuSpec?.message || '未配置私人同步仓库 (syncRepoRoot)'),
           h('div', { key: 'actions', className: 'dsh-au-act', style: { marginTop: '8px' } }, [
             h(AiPromptCopyButton, {
               key: 'ai-menu',
@@ -327,7 +344,7 @@
         const batchNotice = (pluginNoticeOwner === '__batch__' || !selectedPlugin) ? pluginNotice : '';
         const formatPreviewList = (items = []) => items.map((item) => item.name || item.package || item.id).join('、');
         return h(React.Fragment, null, [
-          h('div', { key: 'tabs', style: { display: 'flex', gap: '7px', paddingBottom: '3px', borderBottom: '1px solid #1f2637', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' } }, [
+          h('div', { key: 'tabs', style: { display: 'flex', gap: '7px', paddingBottom: '3px', borderBottom: '1px solid var(--dsh-au-border, #1f2637)', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' } }, [
             h('div', { key: 'view-pills', style: { display: 'flex', gap: '7px' } }, [
               h('button', { key: 'local', type: 'button', className: `dsh-au-wb-pill ${!isCloudPluginTab ? 'sel' : ''}`, onClick: () => setPluginView('local') }, `本机插件 ${localDshPlugins.length}`),
               h('button', { key: 'cloud', type: 'button', className: `dsh-au-wb-pill ${isCloudPluginTab ? 'sel' : ''}`, onClick: () => setPluginView('cloud') }, `云插件 ${dshPlugins.length}`),
@@ -349,18 +366,18 @@
           ]),
           h('section', { key: 'notice', className: 'dsh-au-quota-shell' }, [
             h('strong', { key: 'title' }, isCloudPluginTab ? `云插件 · 当前电脑已接入 ${currentMachinePluginIds.length}/${dshPlugins.length} 项` : `本机插件 · 已识别 ${localDshPlugins.length} 项`),
-            h('span', { key: 'text', style: { color: batchNotice ? '#34d399' : '#94a3b8', fontSize: '15px' } }, batchNotice || (isCloudPluginTab
+            h('span', { key: 'text', style: { color: batchNotice ? 'var(--dsh-au-ok, #34d399)' : 'var(--dsh-au-text-sub, #94a3b8)', fontSize: '15px' } }, batchNotice || (isCloudPluginTab
               ? '选中插件后在详情面板操作；也可点击右上角「一键还原到本地」从云端一键恢复全部云插件与配置。'
               : '选中插件后在详情面板操作；同步到云后其他电脑才可选。')),
           ]),
-          pluginRestorePreview ? h('section', { key: 'restore-preview-box', className: 'dsh-au-quota-shell', style: { borderColor: '#3b82f6' } }, [
+          pluginRestorePreview ? h('section', { key: 'restore-preview-box', className: 'dsh-au-quota-shell', style: { borderColor: 'var(--dsh-au-accent, #3b82f6)' } }, [
             h('strong', { key: 'title' }, `还原前差异预览 · 来源：${pluginRestorePreview.machineId || '云端插件清单'}`),
-            h('div', { key: 'summary', style: { color: '#cbd5e1', fontSize: '14px', lineHeight: 1.6 } }, [
+            h('div', { key: 'summary', style: { color: 'var(--dsh-au-text, #cbd5e1)', fontSize: '14px', lineHeight: 1.6 } }, [
               h('div', { key: 'install' }, `待安装 (${pluginRestorePreview.toInstall.length})：${formatPreviewList(pluginRestorePreview.toInstall) || '无'}`),
               h('div', { key: 'enable' }, `待启用 (${pluginRestorePreview.toEnable.length})：${formatPreviewList(pluginRestorePreview.toEnable) || '无'}`),
               h('div', { key: 'config' }, `配置更新 (${pluginRestorePreview.toUpdateConfig.length})：${formatPreviewList(pluginRestorePreview.toUpdateConfig) || '无'}`),
               h('div', { key: 'unchanged' }, `已就绪 (${pluginRestorePreview.unchanged.length})：${formatPreviewList(pluginRestorePreview.unchanged) || '无'}`),
-              pluginRestorePreview.bundleOrderChanged ? h('div', { key: 'order', style: { color: '#38bdf8' } }, '加载顺序：将按备份记录的 bundles 顺序重新对齐') : null,
+              pluginRestorePreview.bundleOrderChanged ? h('div', { key: 'order', style: { color: 'var(--dsh-au-info, #38bdf8)' } }, '加载顺序：将按备份记录的 bundles 顺序重新对齐') : null,
             ].filter(Boolean)),
             h('div', { key: 'actions', className: 'dsh-au-act' }, [
               h('button', {
@@ -387,9 +404,15 @@
           if (service.running) return 0;
           return localBindingServiceIds.includes(service.id) ? 1 : 2;
         };
-        const filtered = visibleServices
+        const matchedServices = visibleServices
           .filter((s) => matchService(s))
           .sort((a, b) => serviceSortRank(a) - serviceSortRank(b));
+        const matchedRunningCount = matchedServices.filter((s) => s.running === true).length;
+        const matchedStoppedCount = matchedServices.filter((s) => s.running === false).length;
+        const matchedCheckingCount = matchedServices.filter((s) => s.running === null || s.running === undefined).length;
+        const filtered = isBackupServiceTab
+          ? matchedServices
+          : filterServicesByRunningState(matchedServices, serviceRunningFilter);
         // 「已接入」只数当前机器绑定 JSON 里登记的云服务。
         const connectedCloudCount = cloudServices.filter((s) => localBindingServiceIds.includes(s.id)).length;
         // 绑定文件的短形式（machines/<id>.json）：整条相对路径会把标题一行撑爆。
@@ -398,7 +421,7 @@
         const hasLocalBinding = localBinding?.exists === true;
         const localPlatformLabel = { win32: 'Windows', darwin: 'macOS', linux: 'Linux' }[wb?.platformOs || ''] || '';
         return h(React.Fragment, null, [
-          h('div', { key: 'tabs', style: { display: 'flex', gap: '7px', paddingBottom: '3px', borderBottom: '1px solid #1f2637', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' } }, [
+          h('div', { key: 'tabs', style: { display: 'flex', gap: '7px', paddingBottom: '3px', borderBottom: '1px solid var(--dsh-au-border, #1f2637)', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' } }, [
             h('div', { key: 'view-pills', style: { display: 'flex', gap: '7px' } }, [
               h('button', { key: 'local', type: 'button', className: `dsh-au-wb-pill ${serviceView === 'local' ? 'sel' : ''}`, onClick: () => setServiceView('local') }, `本机服务 ${localServices.length}`),
               // 第三层：云备份。定义在云服务，本机事实在云备份，当前用哪份由本机指针决定。
@@ -425,7 +448,7 @@
             h('strong', { key: 'title' }, isBackupServiceTab
               ? `云备份 · 共 ${machineBackups.length} 份`
               : (isCloudServiceTab ? `云服务 · 当前电脑已接入 ${connectedCloudCount}/${cloudServices.length} 项` : `本机服务 · 运行中 ${runningCount}/${localServices.length} 项`)),
-            h('span', { key: 'text', style: { color: '#94a3b8', fontSize: '15px' } }, serviceNotice?.text || (isBackupServiceTab
+            h('span', { key: 'text', style: { color: 'var(--dsh-au-text-sub, #94a3b8)', fontSize: '15px' } }, serviceNotice?.text || (isBackupServiceTab
               ? (hasLocalBinding
                 ? `当前使用：${bindingLabel} · 备份随仓库提交；切换只改本机指针，不动任何一份备份内容。`
                 : `当前电脑尚未生成本机绑定（预期文件：${bindingLabel || 'sync/machines/<machineId>.json'}）；保存本机绑定后会写入该文件。`)
@@ -457,12 +480,41 @@
               h('button', { key: 'copy', type: 'button', className: 'dsh-au-btn primary', onClick: () => void copyAiSyncPrompt() }, aiSyncPromptCopied ? '✓ 已复制' : '复制 Prompt'),
             ]) : null,
           ]) : null,
+          !isBackupServiceTab ? h('div', { key: 'running-filter', className: 'dsh-au-svc-filter-bar', role: 'group', 'aria-label': '按运行状态筛选服务' }, [
+            h('div', { key: 'pills', className: 'dsh-au-svc-filter-pills' }, [
+              ['all', `全部 ${matchedServices.length}`],
+              ['running', `运行中 ${matchedRunningCount}`],
+              ['stopped', `未运行 ${matchedStoppedCount}`],
+            ].map(([val, label]) => h('button', {
+              key: val,
+              type: 'button',
+              className: `dsh-au-wb-pill ${serviceRunningFilter === val ? 'sel' : ''}`,
+              'aria-pressed': serviceRunningFilter === val,
+              'data-service-filter': val,
+              onClick: () => setServiceRunningFilter && setServiceRunningFilter(val),
+            }, label))),
+            matchedCheckingCount > 0 && serviceRunningFilter !== 'all'
+              ? h('span', { key: 'checking-note', className: 'dsh-au-svc-filter-note' }, `另有 ${matchedCheckingCount} 项检测中`)
+              : null,
+          ]) : null,
           isBackupServiceTab
             ? (machineBackups.length
               ? h('div', { key: 'grid', className: 'dsh-au-wb-grid' }, machineBackups.map((backup) => renderBackupCard(scope, backup)))
               : h('div', { key: 'empty', className: 'dsh-au-remote-empty' }, '还没有云备份：保存一次本机绑定就会生成 sync/machines/<machineId>.json。'))
-            : (filtered.length ? h('div', { key: 'grid', className: 'dsh-au-wb-grid' }, filtered.map((svc) => renderServiceCard(scope, svc))) : h('div', { key: 'empty', className: 'dsh-au-remote-empty' },
-              isCloudServiceTab ? '没有匹配的云服务。' : '本机当前没有可显示的服务（未接入本机的目录项不占位）。')),
+            : (filtered.length
+              ? h('div', { key: 'grid', className: 'dsh-au-wb-grid' }, filtered.map((svc) => renderServiceCard(scope, svc)))
+              : h('div', { key: 'empty', className: 'dsh-au-remote-empty' }, serviceRunningFilter !== 'all'
+                ? [
+                  h('span', { key: 'msg' }, serviceRunningFilter === 'running' ? '当前没有运行中的服务。' : '当前没有未运行的服务。'),
+                  setServiceRunningFilter ? h('button', {
+                    key: 'reset',
+                    type: 'button',
+                    className: 'dsh-au-wb-pill',
+                    style: { marginLeft: '8px' },
+                    onClick: () => setServiceRunningFilter('all'),
+                  }, '查看全部') : null,
+                ]
+                : (isCloudServiceTab ? '没有匹配的云服务。' : '本机当前没有可显示的服务（未接入本机的目录项不占位）。'))),
         ]);
       }
       if (activeTab === 'fav') {
@@ -481,7 +533,7 @@
         return h(
           'div',
           { key: g.id, style: { display: 'flex', flexDirection: 'column', gap: '8px' } },
-          h('div', { style: { fontWeight: 600, fontSize: '12.5px', color: '#94a3b8', borderBottom: '1px solid #1f2637', paddingBottom: '4px' } }, `${g.title} (${items.length})`),
+          h('div', { style: { fontWeight: 600, fontSize: '12.5px', color: 'var(--dsh-au-text-sub, #94a3b8)', borderBottom: '1px solid var(--dsh-au-border, #1f2637)', paddingBottom: '4px' } }, `${g.title} (${items.length})`),
           h('div', { className: 'dsh-au-wb-grid' }, items.map((it) => renderMenuCard(scope, it, '')))
         );
       });
@@ -500,7 +552,7 @@
         params.map((param) => {
           const value = resolveMenuParamValue(param, menuParamValues || {}, platformOs);
           const options = menuParamOptions(param, platformOs);
-          const label = h('div', { key: 'label', style: { fontSize: '12px', color: '#94a3b8', fontWeight: 600 } }, param.label || param.name);
+          const label = h('div', { key: 'label', style: { fontSize: '12px', color: 'var(--dsh-au-text-sub, #94a3b8)', fontWeight: 600 } }, param.label || param.name);
           if (param.type === 'text') {
             return h('div', { key: param.name, style: { display: 'flex', flexDirection: 'column', gap: '5px' } }, [
               label,
@@ -558,7 +610,7 @@
 
       return h(
         'section',
-        { style: { marginTop: 'auto', borderTop: '1px solid #1f2637', paddingTop: '10px' } },
+        { style: { marginTop: 'auto', borderTop: '1px solid var(--dsh-au-border, #1f2637)', paddingTop: '10px' } },
         h(
           'button',
           {
@@ -574,14 +626,14 @@
         debugExpanded ? h(
           'div',
           { style: { display: 'flex', flexDirection: 'column', gap: '8px', paddingTop: '10px' } },
-          preview ? h('div', { style: { padding: '10px 12px', borderRadius: '6px', background: '#0b0d12', border: '1px solid #1f2637', fontFamily: 'Consolas,monospace', fontSize: '15.5px', color: '#10b981', wordBreak: 'break-all' } }, preview) : null,
-          scriptPath ? h('div', { style: { fontSize: '14.5px', fontFamily: 'Consolas,monospace', color: '#94a3b8', wordBreak: 'break-all' } }, `脚本路径: ${scriptPath}`) : null,
-          configPath ? h('div', { style: { fontSize: '14.5px', fontFamily: 'Consolas,monospace', color: '#64748b', wordBreak: 'break-all' } }, `配置路径: ${configPath}`) : null,
-          cacheDir ? h('div', { style: { fontSize: '14.5px', fontFamily: 'Consolas,monospace', color: '#64748b', wordBreak: 'break-all' } }, `缓存目录: ${cacheDir}`) : null,
+          preview ? h('div', { style: { padding: '10px 12px', borderRadius: '6px', background: 'var(--dsh-au-log-bg, #0b0d12)', border: '1px solid var(--dsh-au-log-border, #1f2637)', fontFamily: 'Consolas,monospace', fontSize: '15.5px', color: 'var(--dsh-au-log-cmd, #10b981)', wordBreak: 'break-all' } }, preview) : null,
+          scriptPath ? h('div', { style: { fontSize: '14.5px', fontFamily: 'Consolas,monospace', color: 'var(--dsh-au-text-sub, #94a3b8)', wordBreak: 'break-all' } }, `脚本路径: ${scriptPath}`) : null,
+          configPath ? h('div', { style: { fontSize: '14.5px', fontFamily: 'Consolas,monospace', color: 'var(--dsh-au-muted, #64748b)', wordBreak: 'break-all' } }, `配置路径: ${configPath}`) : null,
+          cacheDir ? h('div', { style: { fontSize: '14.5px', fontFamily: 'Consolas,monospace', color: 'var(--dsh-au-muted, #64748b)', wordBreak: 'break-all' } }, `缓存目录: ${cacheDir}`) : null,
           h(
             'div',
             { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' } },
-            h('span', { style: { fontSize: '15.5px', color: '#94a3b8', fontWeight: 600 } }, '原始输出日志'),
+            h('span', { style: { fontSize: '15.5px', color: 'var(--dsh-au-text-sub, #94a3b8)', fontWeight: 600 } }, '原始输出日志'),
             h(
               'div',
               { style: { display: 'flex', gap: '6px' } },
@@ -592,15 +644,16 @@
           h(
             'div',
             { className: 'dsh-au-wb-term' },
-            logs.length > 0 ? logs.map((l, idx) => renderStyledLogLine(scope, l, idx)) : h('div', { style: { color: '#64748b' } }, emptyText)
+            logs.length > 0 ? logs.map((l, idx) => renderStyledLogLine(scope, l, idx)) : h('div', { style: { color: 'var(--dsh-au-muted, #64748b)' } }, emptyText)
           )
         ) : null
       );
     };
 
     const renderInspector = (scope) => {
-      const { wb, activeTab, renderActiveExtensionInspector, pluginSaving, pluginNotice, pluginNoticeOwner, scrcpyDevice, setScrcpyDevice, stdinText, setStdinText, busySvcId, pendingDeleteSvc, pendingDeletePlugin, removePluginFromCloud, serviceNotice, services, dshPlugins, localDshPlugins, isCloudPluginTab, isCloudServiceTab, isBackupServiceTab, localBinding, machineBackups, localBindingServiceIds, currentHostKey, currentMachinePluginIds, selectedPlugin, cloudServiceIds, buildPreviewText, runMenu, openTerminal, clearLogs, sendStdin, toggleServiceFlag, toggleCloudServiceOnCurrentMachine, promoteServiceToCloud, removeServiceFromCloud, handleServiceControl, toggleCloudPluginOnCurrentMachine, promotePluginToCloud, syncCloudPluginToCurrentMachine, selectedMenu, selectedSvc } = scope;
+      const { wb, activeTab, renderActiveExtensionInspector, renderModelHubInspector, pluginSaving, pluginNotice, pluginNoticeOwner, scrcpyDevice, setScrcpyDevice, stdinText, setStdinText, busySvcId, pendingDeleteSvc, pendingDeletePlugin, removePluginFromCloud, serviceNotice, services, dshPlugins, localDshPlugins, isCloudPluginTab, isCloudServiceTab, isBackupServiceTab, localBinding, machineBackups, localBindingServiceIds, currentHostKey, currentMachinePluginIds, selectedPlugin, cloudServiceIds, buildPreviewText, runMenu, openTerminal, clearLogs, sendStdin, toggleServiceFlag, toggleCloudServiceOnCurrentMachine, promoteServiceToCloud, removeServiceFromCloud, handleServiceControl, toggleCloudPluginOnCurrentMachine, promotePluginToCloud, syncCloudPluginToCurrentMachine, selectedMenu, selectedSvc } = scope;
 
+      if (activeTab === 'models' && typeof renderModelHubInspector === 'function') return renderModelHubInspector();
       if (typeof activeTab === 'string' && activeTab.startsWith('ext:')) return renderActiveExtensionInspector();
 
       if (activeTab === 'plugins' && selectedPlugin) {
@@ -727,7 +780,7 @@
           },
           h('span', null, label),
           h('span', { className: 'dsh-au-kv-val' },
-            h('span', { className: 'dsh-au-dot', style: { background: on ? '#34d399' : '#475569' } }),
+            h('span', { className: 'dsh-au-dot', style: { background: on ? 'var(--dsh-au-ok, #34d399)' : 'var(--dsh-au-dot-off, #475569)' } }),
             valueText ?? (on ? '开启' : '关闭'))
         );
         return h(
@@ -790,7 +843,7 @@
           }, pendingDeleteSvc === selectedSvc.id ? '确认从云清单删除？（本机不受影响）' : '从云清单删除') : null,
           activeNotice
             ? h('div', { className: 'dsh-au-note', 'data-tone': activeNotice.tone || '', role: activeNotice.tone === 'err' ? 'alert' : 'status', 'aria-live': 'polite' }, [
-              activeNotice.tone === 'busy' ? h('span', { key: 'spin', className: 'dsh-au-svc-spinner', 'aria-hidden': true }) : null,
+              activeNotice.tone === 'busy' ? h('span', { key: 'spin', className: 'dsh-au-svc-spinner au-spinner au-spinner-sm', 'aria-hidden': true }) : null,
               h('span', { key: 'text' }, activeNotice.text),
             ])
             : null,
@@ -850,7 +903,7 @@
                       'div',
                       { key: rIdx, className: 'dsh-au-quota-row' },
                       h('span', null, r.label),
-                      h('span', { style: { color: r.tone === 'rose' ? '#f87171' : r.tone === 'amber' ? '#fbbf24' : r.tone === 'blue' ? '#93c5fd' : '#34d399' } }, r.value)
+                      h('span', { style: { color: r.tone === 'rose' ? 'var(--dsh-au-danger, #f87171)' : r.tone === 'amber' ? 'var(--dsh-au-warn, #fbbf24)' : r.tone === 'blue' ? 'var(--dsh-au-info, #93c5fd)' : 'var(--dsh-au-ok, #34d399)' } }, r.value)
                     ))
               ))
             )
@@ -868,8 +921,8 @@
                 ),
                 h(
                   'div',
-                  { style: { display: 'flex', alignItems: 'center', gap: '9px', color: '#cbd5e1', fontSize: '13.5px', fontWeight: 500, lineHeight: 1.4 } },
-                  h('div', { className: 'dsh-au-spinner', style: { width: '15px', height: '15px', flex: '0 0 auto' } }),
+                  { style: { display: 'flex', alignItems: 'center', gap: '9px', color: 'var(--dsh-au-text, #cbd5e1)', fontSize: '13.5px', fontWeight: 500, lineHeight: 1.4 } },
+                  h('div', { className: 'dsh-au-spinner au-spinner', style: { width: '15px', height: '15px', flex: '0 0 auto' } }),
                   h('span', { style: { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, '正在执行，等待结果…')
                 )
               )
@@ -877,8 +930,8 @@
             : null,
         childInputGuide ? h(
           'section',
-          { style: { display: 'flex', flexDirection: 'column', gap: '7px', padding: '10px', borderRadius: '8px', border: '1px solid rgba(59,130,246,.46)', background: 'rgba(59,130,246,.10)' } },
-          h('div', { style: { fontSize: '15px', color: '#dbeafe', fontWeight: 600 } }, `⌨ ${childInputGuide.text}`),
+          { style: { display: 'flex', flexDirection: 'column', gap: '7px', padding: '10px', borderRadius: '8px', border: '1px solid var(--dsh-au-sp-accent-border, rgba(59,130,246,.46))', background: 'var(--dsh-au-accent-soft, rgba(59,130,246,.10))' } },
+          h('div', { style: { fontSize: '15px', color: 'var(--dsh-au-text, #dbeafe)', fontWeight: 600 } }, `⌨ ${childInputGuide.text}`),
           h(
             'div',
             { style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } },
@@ -894,4 +947,3 @@
         renderDebugDetails(scope, { preview: expectedPreview, logs, onClearLogs: () => clearLogs(selectedMenu.code) })
       );
     };
-

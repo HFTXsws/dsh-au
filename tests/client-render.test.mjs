@@ -272,7 +272,7 @@ function makeWb() {
 
 const STATE_KEYS = [
   'wb', 'activeTab', 'search', 'osOverride', 'selectedCode', 'selectedServiceId',
-  'selectedPluginId', 'pluginView', 'serviceView', 'pluginSaving', 'pluginNotice', 'pluginNoticeOwner',
+  'selectedPluginId', 'pluginView', 'serviceView', 'serviceRunningFilter', 'pluginSaving', 'pluginNotice', 'pluginNoticeOwner',
   'menuParamValues',
   'dshProfile', 'scrcpyDevice', 'stdinText', 'busySvcId', 'busyMachineId', 'pendingDeleteSvc',
   'pendingDeletePlugin', 'serviceNotice', 'copiedLog', 'debugExpanded',
@@ -304,7 +304,7 @@ function renderCase(definition, testCase) {
   const state = {
     activeTab: 'fav', search: '', osOverride: '', selectedCode: '11',
     selectedServiceId: 'dsh_bridge', selectedPluginId: '', pluginView: 'local',
-    serviceView: 'local', pluginSaving: false, pluginNotice: '', pluginNoticeOwner: '', menuParamValues: { skills: ['skill-a'] },
+    serviceView: 'local', serviceRunningFilter: 'all', pluginSaving: false, pluginNotice: '', pluginNoticeOwner: '', menuParamValues: { skills: ['skill-a'] },
     dshProfile: 'kiro', scrcpyDevice: '', stdinText: '', busySvcId: '', busyMachineId: '', pendingDeleteSvc: '',
     serviceNotice: null, copiedLog: false, debugExpanded: false,
     selectedAiServiceIds: [], aiSyncPromptVisible: false, aiSyncPromptCopied: false, savingServiceFlag: null,

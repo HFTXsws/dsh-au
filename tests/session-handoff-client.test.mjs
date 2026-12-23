@@ -65,6 +65,7 @@ function loadSessionHandoffClient({
     'window',
     'document',
     'CustomEvent',
+    'AuSelect',
     `${source}\nreturn sessionHandoffClient;`,
   );
 
@@ -84,6 +85,7 @@ function loadSessionHandoffClient({
     fakeWindow,
     doc,
     CustomEventShim,
+    function AuSelect(props) { return fakeReact.createElement('button', { type: 'button', 'data-au-select': 'true', ...props }); },
   );
 
   return {

@@ -116,7 +116,7 @@ test('client mounts a root-resident top bar and preserves remote iframe instance
   // 标签点击展开设备栏；键盘切换可显式保留当前折叠态。
   // selectLocal 额外带来源诊断参数；这里只锁定 preserveTopbar 默认值仍为 false。
   assert.match(client, /const selectLocal = useCallback\(\(\{ preserveTopbar = false[,}][^)]*\} = \{\}\) => \{/);
-  assert.match(client, /const selectDevice = useCallback\(\(id, \{ preserveTopbar = false, targetUrl = '', navigateTopLevel = false \} = \{\}\) => \{/);
+  assert.match(client, /const selectDevice = useCallback\(\(id, \{ preserveTopbar = false, targetUrl = '', navigateTopLevel = false[,}][^)]*\} = \{\}\) => \{/);
   assert.match(client, /if \(!preserveTopbar\) setTopbarCollapsed\(false\)/);
   assert.match(client, /function dispatchDeviceSwitch\(direction, preserveTopbar = true\)/);
   // 由 DSH 快捷键服务处理浏览器事件，并通过内部事件统一本地与 iframe 内的切换。
@@ -192,20 +192,25 @@ test('client mounts a root-resident top bar and preserves remote iframe instance
    assert.match(client, /正在加载远程 DSH 界面：\$\{activeDev\.name\}（\$\{formatRouteTransportLabel\(activeDev\.selectedRoute\)\}）/);
   // 2026-10-28：保活、超时与回退改由 remote-frames.test.mjs 驱动真实组件行为，
   // 不再把旧回调签名或标签计时器当成行为保障。
-  // 手机上同源 POST 认证接力必须提交到受控 iframe，不能导航走控制端页面。
+  // 仅本机环境保留 POST /dsh-au/connect 兜底；非本机（useDirectNavigation）绝不再走 /dsh-au/connect，优先宿主桥接或纯净 URL 顶层直跳。
   assert.match(client, /function navigateToAuthenticatedRemote\(routeId, targetName = ''\)/);
   assert.match(client, /form\.action = '\/dsh-au\/connect'/);
   assert.match(client, /form\.target = targetName/);
-  assert.match(client, /if \(selectedDevice\?\.useDirectNavigation && compactMobile\)/);
-  assert.match(client, /navigateToAuthenticatedRemote\(routeId, frameName\)/);
+  assert.match(client, /if \(selectedDevice\.useDirectNavigation\)/);
+  assert.match(client, /window\.__dshAuHostBridge\?\.switchRemoteDevice/);
+  assert.match(client, /window\.__dshAuHostBridge\.switchRemoteDevice\(JSON\.stringify\(payload\)\)/);
+  assert.match(client, /window\.__dshAuOpenLocalSession/);
+  assert.match(client, /dsh-au:host-open-session/);
+  assert.match(client, /dsh_au_session/);
+  assert.doesNotMatch(client, /if \(selectedDevice\?\.useDirectNavigation && compactMobile\)/);
   // 浏览器顶栏整页跳到远程 DSH；桌面壳和侧栏远程对话走嵌页。
-  assert.match(client, /onClick: \(\) => selectDevice\(device\.id, \{ targetUrl: device\.targetUrl, navigateTopLevel: true \}\)/);
-  assert.match(client, /if \(!compactMobile && !isElectronShell\(\) && \(navigateTopLevel \|\| selectedDevice\.useDirectNavigation\)\)/);
-  assert.match(client, /selectDevice\(target\.id, \{ preserveTopbar: true, targetUrl: target\.targetUrl \|\| '' \}\)/);
+  assert.match(client, /onClick: \(\) => selectDevice\(device\.id, \{ targetUrl: device\.targetUrl, navigateTopLevel: true, reason: 'topbar-tab' \}\)/);
+  assert.match(client, /if \(!compactMobile && !isElectronShell\(\) && navigateTopLevel\)/);
+  assert.match(client, /selectDevice\(target\.id, \{[\s\S]*?preserveTopbar: true,[\s\S]*?targetUrl: target\.targetUrl \|\| ''/);
   assert.doesNotMatch(client, /selectDevice\(target\.id, \{[^}]*navigateTopLevel/);
   // 手机端从展开设备栏切换远端时不能自动收起，否则无法连续切换或返回控制端。
   assert.match(client, /用户从已展开的手机设备栏点选远端时，保留设备标签以便继续切换或返回。/);
-  assert.match(client, /if \(!preserveTopbar\) setTopbarCollapsed\(false\);[\s\S]*?reportClientEvent\('select-device', id\);/);
+  assert.match(client, /if \(!preserveTopbar\) setTopbarCollapsed\(false\);[\s\S]*?reportClientEvent\('select-device', id[,)]/);
   assert.match(client, /document\.documentElement\.setAttribute\('data-dsh-au-remote-active', 'true'\)/);
   // 仅由 DSH-AU 创建的远端 iframe 进入被控态；只转发设备切换按键，不挂载第二套界面。
   assert.match(client, /CONTROLLED_FRAME_NAME_PREFIX = 'dsh-au-controlled:'/);
@@ -343,10 +348,15 @@ test('client mounts a root-resident top bar and preserves remote iframe instance
   assert.match(client, /'所有电脑都看不到 · 不影响本机'/);
   assert.doesNotMatch(client, /pluginEnabledState/);
   assert.doesNotMatch(client, /className: 'dsh-au-card-foot', 'data-align': 'split'/);
-  // 左栏四个页签与顶栏共用同一套 16px 线性图标：插件管理不再缺图标，也不再混用 ★/⚙ 字符。
+  // 左栏页签与顶栏共用同一套 16px 线性图标：常用扩展与扩展脚本管理为内置入口（不带自定义标签），已注册扩展与脚本卡片带「自定义」标签。
   assert.match(client, /navItem\('plugins', 'nav-plugins', h\(PluginIcon\), '插件管理'/);
+  assert.match(client, /navItem\('fav', 'nav-fav', h\(StarIcon\), '常用扩展', favorites\.length\)/);
+  assert.match(client, /navItem\('all', 'nav-all', h\(CommandMenuIcon\), '扩展脚本管理', totalMenuItems\)/);
+  assert.match(client, /dsh-au-nav-custom-tag/);
   assert.match(client, /function StarIcon\(\)/);
   assert.doesNotMatch(client, /'★ 常用收藏'/);
+  assert.doesNotMatch(client, /'常用收藏'/);
+  assert.doesNotMatch(client, /'全部菜单指令'/);
   assert.doesNotMatch(client, /'⚙ 后台服务管理'/);
   assert.match(client, /'自研'/);
   assert.match(client, /serviceView === 'cloud'/);

@@ -29,7 +29,7 @@
           'form',
           { className: 'dsh-au-card', onSubmit: submit },
           h('strong', { style: { fontSize: '15px' } }, `🔒 远程设备需要账号密码：${dev.name}`),
-          h('div', { style: { fontSize: '12px', color: '#9ca3af' } }, `地址：${dev.originUrl}（保存后本机代理将自动携带 Basic Auth 请求头，无需重复输入）`),
+          h('div', { style: { fontSize: '12px', color: 'var(--dsh-au-text-sub, #9ca3af)' } }, `地址：${dev.originUrl}（保存后本机代理将自动携带 Basic Auth 请求头，无需重复输入）`),
           h('input', { className: 'dsh-au-input', placeholder: 'Basic Auth 账号', value: username, onChange: (e) => setUsername(e.target.value), autoFocus: false }),
           h('input', { className: 'dsh-au-input', type: 'password', placeholder: 'Basic Auth 密码', value: password, onChange: (e) => setPassword(e.target.value) }),
           h(
@@ -48,7 +48,7 @@
         { className: 'dsh-au-center' },
         h('div', { className: 'dsh-au-card' }, [
           h('strong', { key: 'title', style: { fontSize: '15px' } }, `无法访问远程设备：${dev.name}`),
-          h('div', { key: 'hint', style: { fontSize: '12px', color: '#9ca3af' } }, '已保留本机凭据。请检查 VPN、当前网络或远端服务状态后再刷新。'),
+          h('div', { key: 'hint', style: { fontSize: '12px', color: 'var(--dsh-au-text-sub, #9ca3af)' } }, '已保留本机凭据。请检查 VPN、当前网络或远端服务状态后再刷新。'),
         ])
       );
     }
@@ -67,7 +67,7 @@
       return h('div', { className: 'dsh-au-mask', onClick: (event) => { if (event.target === event.currentTarget) onClose(); } },
         h('form', { className: 'dsh-au-card', onSubmit: submit }, [
           h('strong', { key: 'title', style: { fontSize: '15px' } }, initial?.id ? '编辑手动设备' : '新增手动设备'),
-          err ? h('div', { key: 'error', style: { color: '#f87171', fontSize: '12px' } }, err) : null,
+          err ? h('div', { key: 'error', style: { color: 'var(--dsh-au-danger, #f87171)', fontSize: '12px' } }, err) : null,
           h('input', { key: 'name', className: 'dsh-au-input', placeholder: '设备名称，如 example-mac', value: name, onChange: (event) => setName(event.target.value), autoFocus: false }),
           h('div', { key: 'actions', style: { display: 'flex', justifyContent: 'flex-end', gap: '8px' } }, [
             h('button', { key: 'cancel', type: 'button', className: 'dsh-au-btn', onClick: onClose }, '取消'),
@@ -112,20 +112,34 @@
       return h('div', { className: 'dsh-au-mask', onClick: (event) => { if (event.target === event.currentTarget) onClose(); } },
         h('form', { className: 'dsh-au-card', onSubmit: submit }, [
           h('strong', { key: 'title', style: { fontSize: '15px' } }, isAutoDiscovered ? '局域网自动发现路径' : (initial?.id ? '编辑连接路径' : '新增连接路径')),
-          err ? h('div', { key: 'error', style: { color: '#f87171', fontSize: '12px' } }, err) : null,
-          h('select', { key: 'device', className: 'dsh-au-input', value: deviceId, disabled: isAutoDiscovered, onChange: (event) => setDeviceId(event.target.value) }, devices.map((device) => h('option', { key: device.id, value: device.id }, device.name))),
-          h('select', { key: 'type', className: 'dsh-au-input', value: type, disabled: isAutoDiscovered, onChange: (event) => setType(event.target.value) }, [
-            h('option', { key: 'local', value: 'local' }, '本机直连'),
-            h('option', { key: 'lan', value: 'lan' }, '局域网'),
-            h('option', { key: 'ipv6', value: 'ipv6' }, 'IPv6'),
-            h('option', { key: 'tunnel', value: 'tunnel' }, '内网穿透'),
-          ]),
-          needsUrl ? h('input', { key: 'url', className: 'dsh-au-input', disabled: isAutoDiscovered, placeholder: type === 'lan' ? '局域网地址，如 http://my-mac.local:31990/' : '地址，如 https://dsh.example.com/', value: url, onChange: (event) => setUrl(event.target.value), autoFocus: false }) : h('div', { key: 'local-note', style: { color: '#94a3b8', fontSize: '12px' } }, '本机直连不保存地址；在该设备本机设为“本机设备”后自动可用。'),
-          isAutoDiscovered ? h('div', { key: 'auto-note', style: { color: '#94a3b8', fontSize: '12px' } }, '局域网自动发现地址仅保存在内存，不写入云清单；下方账号密码仅保存在本机。') : null,
+          err ? h('div', { key: 'error', style: { color: 'var(--dsh-au-danger, #f87171)', fontSize: '12px' } }, err) : null,
+          h(AuSelect, {
+            key: 'device',
+            'aria-label': '选择设备',
+            value: deviceId,
+            disabled: isAutoDiscovered,
+            options: devices.map((device) => ({ value: device.id, label: device.name })),
+            onChange: (event) => setDeviceId(event.target.value),
+          }),
+          h('div', { key: 'type', className: 'au-segmented dsh-au-seg-full', role: 'group', 'aria-label': '连接路径类型' }, [
+            { value: 'local', label: '本机直连' },
+            { value: 'lan', label: '局域网' },
+            { value: 'ipv6', label: 'IPv6' },
+            { value: 'tunnel', label: '内网穿透' },
+          ].map((opt) => h('button', {
+            key: opt.value,
+            type: 'button',
+            disabled: isAutoDiscovered,
+            'aria-pressed': type === opt.value,
+            className: `au-segmented-item${type === opt.value ? ' is-active' : ''}`,
+            onClick: () => { if (!isAutoDiscovered) setType(opt.value); },
+          }, opt.label))),
+          needsUrl ? h('input', { key: 'url', className: 'dsh-au-input', disabled: isAutoDiscovered, placeholder: type === 'lan' ? '局域网地址，如 http://my-mac.local:31990/' : '地址，如 https://dsh.example.com/', value: url, onChange: (event) => setUrl(event.target.value), autoFocus: false }) : h('div', { key: 'local-note', style: { color: 'var(--dsh-au-text-sub, #94a3b8)', fontSize: '12px' } }, '本机直连不保存地址；在该设备本机设为“本机设备”后自动可用。'),
+          isAutoDiscovered ? h('div', { key: 'auto-note', style: { color: 'var(--dsh-au-text-sub, #94a3b8)', fontSize: '12px' } }, '局域网自动发现地址仅保存在内存，不写入云清单；下方账号密码仅保存在本机。') : null,
           needsUrl ? h('input', { key: 'user', className: 'dsh-au-input', placeholder: 'Basic Auth 账号（免密留空）', value: username, onChange: (event) => setUsername(event.target.value) }) : null,
           needsUrl ? h('input', { key: 'password', className: 'dsh-au-input', type: 'password', placeholder: initial?.hasCredentials ? '密码（留空保持本机原密码）' : 'Basic Auth 密码（仅保存在本机）', value: password, onChange: (event) => setPassword(event.target.value) }) : null,
           type === 'tunnel' ? h('input', { key: 'proxy', className: 'dsh-au-input', placeholder: 'Clash HTTP/mixed-port（仅本机），如 http://127.0.0.1:7890', value: proxyUrl, onChange: (event) => setProxyUrl(event.target.value) }) : null,
-          type === 'tunnel' ? h('div', { key: 'proxy-note', style: { color: '#94a3b8', fontSize: '12px' } }, '只代理这条内网穿透路径；局域网和 IPv6 路径仍直连。留空则直连。') : null,
+          type === 'tunnel' ? h('div', { key: 'proxy-note', style: { color: 'var(--dsh-au-text-sub, #94a3b8)', fontSize: '12px' } }, '只代理这条内网穿透路径；局域网和 IPv6 路径仍直连。留空则直连。') : null,
           h('div', { key: 'actions', style: { display: 'flex', justifyContent: 'space-between', gap: '8px', marginTop: '4px' } }, [
             initial?.id ? h('button', { key: 'delete', type: 'button', className: 'dsh-au-btn off', onClick: remove }, isAutoDiscovered ? '清除本机密码' : '删除此路径') : h('span', { key: 'spacer' }),
             h('div', { key: 'confirm', style: { display: 'flex', gap: '8px' } }, [
@@ -156,7 +170,7 @@
         }
       };
       return h('form', { className: 'dsh-au-lan-password-form', onSubmit: submit, style: { display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '10px' } }, [
-        err ? h('div', { key: 'error', style: { color: '#f87171', fontSize: '12px' } }, err) : null,
+        err ? h('div', { key: 'error', style: { color: 'var(--dsh-au-danger, #f87171)', fontSize: '12px' } }, err) : null,
         passwordSet ? h('input', { key: 'current', className: 'dsh-au-input', type: 'password', autoComplete: 'current-password', placeholder: '当前密码', value: current, onChange: (event) => setCurrent(event.target.value) }) : null,
         h('input', { key: 'next', className: 'dsh-au-input', type: 'password', autoComplete: 'new-password', placeholder: '新密码（至少 4 位）', value: next, onChange: (event) => setNext(event.target.value) }),
         h('input', { key: 'confirm', className: 'dsh-au-input', type: 'password', autoComplete: 'new-password', placeholder: '再输一次新密码', value: confirm, onChange: (event) => setConfirm(event.target.value) }),
@@ -278,4 +292,3 @@
         )
       );
     }
-

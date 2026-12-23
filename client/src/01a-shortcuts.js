@@ -25,9 +25,10 @@
       { id: 'device.next', label: '切换到右侧设备', defaults: keyBinding('BracketRight', { alt: true }), forward: true },
       { id: 'device.previous.tab', label: '切换到左侧设备 (备用)', defaults: keyBinding('Tab', { ctrl: true, shift: true }), forward: true },
       { id: 'device.next.tab', label: '切换到右侧设备 (备用)', defaults: keyBinding('Tab', { ctrl: true }), forward: true },
-      { id: 'settings.open', label: '打开 DSH AU 设置', defaults: platformShortcut(keyBinding('Digit1', { ctrl: true }), keyBinding('Digit1', { alt: true })), forward: true },
+      { id: 'settings.open', label: '打开 dsh-au 设置', defaults: platformShortcut(keyBinding('Digit1', { ctrl: true }), keyBinding('Digit1', { alt: true })), forward: true },
       { id: 'cloudSync.open', label: '打开云端同步设置', defaults: platformShortcut(keyBinding('Digit2', { ctrl: true }), keyBinding('Digit2', { alt: true })), forward: true },
-      { id: 'gitStatus.open', label: '打开 Git 工作区状态', defaults: platformShortcut(keyBinding('Digit3', { ctrl: true }), keyBinding('Digit3', { alt: true })), forward: true },
+      { id: 'gitStatus.open', label: '打开 Git 工作区状态', defaults: platformShortcut(keyBinding('Digit4', { ctrl: true }), keyBinding('Digit4', { alt: true })), forward: true },
+      { id: 'extModal.open', label: '打开扩展独立弹窗', defaults: platformShortcut(keyBinding('Digit5', { ctrl: true }), keyBinding('Digit5', { alt: true })), forward: true },
       { id: 'menu.open', label: '打开统一菜单', defaults: platformShortcut(keyBinding('Digit9', { ctrl: true }), keyBinding('Digit9', { alt: true })), forward: true },
       { id: 'services.open', label: '打开后台服务', defaults: platformShortcut(keyBinding('Digit0', { ctrl: true }), keyBinding('Digit0', { alt: true })), forward: true },
       { id: 'todo.toggle', label: '展开 / 收起侧栏最近分组', defaults: keyBinding('Backslash', { shift: true }), forward: true },
@@ -257,6 +258,9 @@
         const sessionHandoff = typeof featuresStore !== 'undefined'
           ? featuresStore?.snapshot?.sessionHandoff === true
           : false;
+        const auThemePreference = typeof auThemeStore !== 'undefined'
+          ? auThemeStore.snapshot.preference
+          : 'auto';
         frameWindow?.postMessage({ source: 'dsh-au', type: SHORTCUT_CONFIG_MESSAGE, overrides: shortcutStore.overrides,
           shortcutsEnabled: shortcutStore.enabled,
           modelShortcuts: { enabled, binding, loaded },
@@ -266,6 +270,7 @@
           fullAccessByDefault,
           plainReportCard,
           sessionHandoff,
+          auThemePreference,
           ...(plainReportProfile ? { plainReportProfile } : {}),
         }, '*');
       } catch {}

@@ -277,6 +277,108 @@ test('installComposerFocusGuard blocks programmatic composer focus on session sw
   dispose();
 });
 
+test('installComposerFocusGuard keeps user activation beyond 1.2s for voice IME and resets only on outside tap, blurActiveComposer, or route/session change', () => {
+  const { mod } = loadClientModule();
+  const docListeners = {};
+  const winListeners = {};
+  let focusedCount = 0;
+  let blurredCount = 0;
+  let nowMs = 1000;
+  let activeSessionId = 'session-1';
+  const fakeLocation = { pathname: '/s/1', search: '', hash: '' };
+  const origDateNow = Date.now;
+
+  function FakeElement() {}
+  FakeElement.prototype.focus = function () {
+    focusedCount += 1;
+  };
+  FakeElement.prototype.blur = function () {
+    blurredCount += 1;
+  };
+
+  const fakeDoc = {
+    activeElement: null,
+    documentElement: {
+      getAttribute: (name) => (name === 'data-dsh-au-mobile' ? 'true' : null),
+      hasAttribute: (name) => name === 'data-dsh-au-mobile',
+    },
+    addEventListener: (type, fn) => { docListeners[type] = fn; },
+    removeEventListener: (type) => { delete docListeners[type]; },
+  };
+  const fakeWin = {
+    HTMLElement: FakeElement,
+    location: fakeLocation,
+    history: {
+      pushState: (_s, _t, url) => { fakeLocation.pathname = url; },
+      replaceState: (_s, _t, url) => { fakeLocation.pathname = url; },
+    },
+    document: fakeDoc,
+    addEventListener: (type, fn) => { winListeners[type] = fn; },
+    removeEventListener: (type) => { delete winListeners[type]; },
+  };
+
+  Date.now = () => nowMs;
+  const dispose = mod.installComposerFocusGuard(fakeWin, {
+    getSessionId: () => activeSessionId,
+  });
+  try {
+    const composerEditor = Object.create(FakeElement.prototype);
+    composerEditor.closest = (sel) => (sel === '[data-composer-seat]' ? {} : null);
+    const outsideNode = Object.create(FakeElement.prototype);
+    outsideNode.closest = () => null;
+
+    // 1. 用户主动点击输入区激活
+    docListeners.pointerdown({ target: composerEditor });
+    fakeDoc.activeElement = composerEditor;
+    composerEditor.focus();
+    assert.equal(focusedCount, 1);
+
+    // 2. 模拟语音输入法切浮层停顿 5000ms（远超原 1200ms 窗口），并伴随输入/组合事件
+    nowMs += 5000;
+    docListeners.compositionstart({ target: composerEditor });
+    docListeners.input({ target: composerEditor });
+    docListeners.compositionend({ target: composerEditor });
+    composerEditor.focus();
+    docListeners.focusin({ target: composerEditor });
+    assert.equal(focusedCount, 2, 'focus() after 5000ms pause must still be allowed');
+    assert.equal(blurredCount, 0, 'focusin after 5000ms pause must not force blur()');
+
+    // 3. 点击输入区外部区域后，恢复拦截（focus() 被拦截且 focusin 触发 blur()）
+    docListeners.pointerdown({ target: outsideNode });
+    composerEditor.focus();
+    docListeners.focusin({ target: composerEditor });
+    assert.equal(focusedCount, 2, 'focus() must be blocked after tapping outside composer');
+    assert.equal(blurredCount, 1, 'focusin must blur after tapping outside composer');
+
+    // 4. 再次点击输入区激活后，调用 blurActiveComposer(fakeDoc) 重置激活态并失焦
+    docListeners.touchstart({ target: composerEditor });
+    composerEditor.focus();
+    assert.equal(focusedCount, 3);
+    mod.blurActiveComposer(fakeDoc);
+    assert.equal(blurredCount, 2);
+    composerEditor.focus();
+    assert.equal(focusedCount, 3, 'blurActiveComposer must reset composer activation');
+
+    // 5. 路由或会话切换时自动重置激活态
+    docListeners.pointerdown({ target: composerEditor });
+    composerEditor.focus();
+    assert.equal(focusedCount, 4);
+    activeSessionId = 'session-2';
+    composerEditor.focus();
+    assert.equal(focusedCount, 4, 'session change must reset composer activation');
+
+    docListeners.pointerdown({ target: composerEditor });
+    composerEditor.focus();
+    assert.equal(focusedCount, 5);
+    fakeWin.history.pushState({}, '', '/s/3');
+    composerEditor.focus();
+    assert.equal(focusedCount, 5, 'route pushState must reset composer activation');
+  } finally {
+    Date.now = origDateNow;
+    dispose();
+  }
+});
+
 test('installMobileComposerEnterKeyHandler blocks Enter submission on mobile composer and rewrites to shift-enter for line breaks', () => {
   const { mod } = loadClientModule();
   assert.equal(typeof mod.installMobileComposerEnterKeyHandler, 'function');
@@ -539,6 +641,35 @@ test('client styles and overlay mount off-canvas drawer, top-left trigger, and r
   assert.match(clientCode, /\.dsh-au-mobile-backdrop/);
   assert.match(clientCode, /button\[class\*="_toggle"\]/);
   assert.doesNotMatch(clientCode, /if \(isControlledFrame\(\)\) return/);
+});
+
+test('inspector launcher button is hidden only on mobile/tablet and keyboard/scroll perf optimizations are active', () => {
+  const { clientCode } = loadClientModule();
+
+  // 1. 右下角卡顿检测浮钮仅在 html[data-dsh-au-mobile="true"] 与 html[data-dsh-au-mobile-header] 下隐藏（桌面端不受影响）
+  assert.match(clientCode, /html\[\$\{MOBILE_ATTR\}="true"\] \[data-shell-overlay\] button\[aria-haspopup="menu"\]\[class\*="_launcher"\]/);
+  assert.match(clientCode, /html\[\$\{MOBILE_ATTR\}="true"\] \[data-slot="shell\.overlay"\] button\[aria-haspopup="menu"\]\[class\*="_launcher"\]/);
+  assert.match(clientCode, /html\[\$\{MOBILE_ATTR\}="true"\] button\[aria-haspopup="menu"\]\[aria-label\*="Host CPU"\]/);
+  assert.match(clientCode, /html\[\$\{MOBILE_ATTR\}="true"\] button\[aria-haspopup="menu"\]\[aria-label\*="NodeJS"\]/);
+  assert.match(clientCode, /html\[\$\{HEADER_ATTR\}\] \[data-shell-overlay\] button\[aria-haspopup="menu"\]\[class\*="_launcher"\]/);
+  assert.match(clientCode, /html\[\$\{HEADER_ATTR\}\] \[data-slot="shell\.overlay"\] button\[aria-haspopup="menu"\]\[class\*="_launcher"\]/);
+  assert.match(clientCode, /html\[\$\{HEADER_ATTR\}\] button\[aria-haspopup="menu"\]\[aria-label\*="Host CPU"\]/);
+  assert.match(clientCode, /html\[\$\{HEADER_ATTR\}\] button\[aria-haspopup="menu"\]\[aria-label\*="NodeJS"\]/);
+  assert.match(clientCode, /display:\s*none\s*!important;\s*visibility:\s*hidden\s*!important;\s*pointer-events:\s*none\s*!important;/);
+
+  // 2. MutationObserver 不再泛监听 document.body 的 style/class，且通过 rAF 合并批处理
+  assert.match(clientCode, /attributeFilter:\s*\['data-sidebar-drawer',\s*'data-sidebar-collapsed'\]/);
+  assert.doesNotMatch(clientCode, /attributeFilter:\s*\['data-sidebar-drawer',\s*'data-sidebar-collapsed',\s*'style',\s*'class'\]/);
+  assert.match(clientCode, /const observer = new MutationObserver\(scheduleSync\)/);
+
+  // 3. 顶部栏 header CSS transition 精简为 max-height, opacity, transform
+  assert.match(clientCode, /transition:\s*max-height 220ms cubic-bezier\(0\.22, 1, 0\.36, 1\),\s*opacity 180ms ease,\s*transform 220ms cubic-bezier\(0\.22, 1, 0\.36, 1\)\s*!important/);
+  assert.doesNotMatch(clientCode, /min-height 220ms/);
+  assert.doesNotMatch(clientCode, /padding 220ms/);
+  assert.doesNotMatch(clientCode, /border-color 220ms/);
+
+  // 4. 11-shell refreshMobileTopbar 使用宽度缓存与 rAF 节流
+  assert.match(clientCode, /if \(width === lastWidth && mobile === lastMobile\) return;/);
 });
 
 test('backs down custom mobile drawer when DSH native sidebar drawer is present', () => {

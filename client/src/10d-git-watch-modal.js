@@ -816,6 +816,7 @@
         const WorkspacePicker = typeof pickerUi.SessionWorkspacePicker === 'function' ? pickerUi.SessionWorkspacePicker : null;
         const ModelPicker = typeof pickerUi.SessionModelPicker === 'function' ? pickerUi.SessionModelPicker : null;
         const RouteSummary = typeof pickerUi.SessionRouteSummary === 'function' ? pickerUi.SessionRouteSummary : null;
+        const LoadingBox = typeof pickerUi.SessionLoadingBox === 'function' ? pickerUi.SessionLoadingBox : null;
 
         return h(
             'div',
@@ -946,14 +947,10 @@
                                 ' 收起面板'
                             )
                         ),
-                        launchLoading
-                            ? h(
-                                'div',
-                                { className: 'dsh-au-sp-launch-grid' },
-                                h('div', { className: 'dsh-au-sp-skel', style: { height: '126px' } }),
-                                h('div', { className: 'dsh-au-sp-skel', style: { height: '126px' } })
-                            )
-                            : h(
+                        h(
+                            'div',
+                            { className: 'dsh-au-sp-launch-scroll' },
+                            h(
                                 'div',
                                 { className: 'dsh-au-sp-launch-grid' },
                                 WorkspacePicker ? h(WorkspacePicker, {
@@ -964,6 +961,7 @@
                                     onQueryChange: setWsQuery,
                                     onSelect: handleSelectWorkspace,
                                     compact: true,
+                                    loading: launchLoading,
                                     disabled: launchBusy,
                                     rememberChecked: rememberWs,
                                     onRememberChange: setRememberWs,
@@ -989,7 +987,8 @@
                                     rememberLabel: '后续默认使用该模型',
                                 }) : null
                             ),
-                        launchError ? h('div', { className: 'dsh-au-alert', role: 'alert' }, launchError) : null,
+                            launchError ? h('div', { className: 'dsh-au-alert', role: 'alert' }, launchError) : null
+                        ),
                         h(
                             'div',
                             { className: 'dsh-au-sp-summary-foot' },
@@ -1131,10 +1130,9 @@
                         { className: 'dsh-au-git-body' },
                         errorText ? h('div', { className: 'dsh-au-alert', role: 'alert' }, errorText) : null,
                         loading && !effectiveData
-                            ? [
-                                h('div', { key: 'skel-1', className: 'dsh-au-sp-skel', style: { height: '112px' } }),
-                                h('div', { key: 'skel-2', className: 'dsh-au-sp-skel', style: { height: '112px' } }),
-                            ]
+                            ? (LoadingBox
+                                ? h(LoadingBox, { text: isRemoteTarget ? `正在扫描 ${remoteDeviceLabel} Git 仓库状态…` : '正在只读扫描本机 Git 仓库状态…' })
+                                : h('div', { className: 'au-loading' }, h('span', { className: 'au-spinner' }), h('span', null, '正在扫描 Git 仓库状态…')))
                             : null,
                         effectiveData && dirs.length === 0 && !loading
                             ? h(
@@ -1322,6 +1320,3 @@
         GIT_WATCH_DEFAULT_MODEL_KEY,
         GitWatchModal,
     };
-
-
-

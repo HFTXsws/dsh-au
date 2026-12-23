@@ -20,13 +20,6 @@
             listeners: new Set(),
         };
 
-        const toastStore = {
-            snapshot: null,
-            seq: 0,
-            timer: null,
-            listeners: new Set(),
-        };
-
         function publishModalState(patch) {
             modalStore.snapshot = { ...modalStore.snapshot, ...patch };
             for (const listener of [...modalStore.listeners]) {
@@ -35,34 +28,11 @@
         }
 
         function showHandoffToast(text, tone = 'ok', durationMs = 3200) {
-            if (toastStore.timer && typeof clearTimeout === 'function') {
-                clearTimeout(toastStore.timer);
-                toastStore.timer = null;
-            }
             if (!text) {
-                toastStore.snapshot = null;
-                for (const listener of [...toastStore.listeners]) {
-                    try { listener(null); } catch {}
-                }
+                dismissGlobalToast();
                 return;
             }
-            toastStore.seq += 1;
-            const next = { seq: toastStore.seq, text: String(text), tone };
-            toastStore.snapshot = next;
-            for (const listener of [...toastStore.listeners]) {
-                try { listener(next); } catch {}
-            }
-            if (typeof setTimeout === 'function' && durationMs > 0) {
-                toastStore.timer = setTimeout(() => {
-                    toastStore.timer = null;
-                    if (toastStore.snapshot?.seq === next.seq) {
-                        showHandoffToast('');
-                    }
-                }, durationMs);
-                if (typeof toastStore.timer?.unref === 'function') {
-                    toastStore.timer.unref();
-                }
-            }
+            showGlobalToast({ message: String(text), status: tone, durationMs });
         }
 
         /** 从代码块 DOM 中提取纯文本，自动排除注入的「发到新对话」按钮及其他辅助按钮文字。 */
@@ -611,11 +581,20 @@
             }
 
             if (typeof hostActions.selectDevice === 'function') {
-                hostActions.selectDevice(deviceId);
+                const selectResult = hostActions.selectDevice(deviceId, {
+                    sessionId,
+                    workspaceId,
+                    reason: 'select-device',
+                });
+                if (selectResult?.handledExternally) {
+                    return { ok: true, isLocal: false, deviceId, sessionId, handledExternally: true };
+                }
             } else if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
-                window.dispatchEvent(new CustomEvent(selectDeviceEvent, {
-                    detail: { deviceId, reason: 'handoff-open-remote', sessionId },
-                }));
+                const selectDetail = { deviceId, reason: 'handoff-open-remote', sessionId, workspaceId };
+                window.dispatchEvent(new CustomEvent(selectDeviceEvent, { detail: selectDetail }));
+                if (selectDetail.handledExternally) {
+                    return { ok: true, isLocal: false, deviceId, sessionId, handledExternally: true };
+                }
             }
 
             const card = {
@@ -747,6 +726,52 @@
                 .dsh-au-handoff-btn.is-floating { position:absolute; top:8px; right:44px; z-index:4; margin:0; backdrop-filter:blur(4px); }
                 .dsh-au-handoff-pre-host:hover .dsh-au-handoff-btn.is-floating { opacity:1; }
                 @media (hover:none) { .dsh-au-handoff-btn { opacity:0.94; } }
+                html[data-au-theme] body .dsh-au-handoff-btn,
+                html[data-au-theme] body[data-ds-dark-theme] .dsh-au-handoff-btn,
+                html[data-au-theme] .dsh-au-handoff-btn {
+                    border:var(--au-ui-card-border);
+                    background:var(--au-panel);
+                    color:var(--au-sub);
+                    font-family:var(--au-font-sans);
+                    border-radius:var(--au-ui-radius-btn);
+                    box-shadow:var(--au-ui-card-inset);
+                    transition:var(--au-ui-transition-press), var(--au-ui-transition-state);
+                }
+                html[data-au-theme] body .dsh-au-handoff-btn:hover,
+                html[data-au-theme] body[data-ds-dark-theme] .dsh-au-handoff-btn:hover,
+                html[data-au-theme] .dsh-au-handoff-btn:hover {
+                    border-color:var(--au-accent);
+                    color:var(--au-accent);
+                    background:var(--au-accent-soft);
+                }
+                html[data-au-theme] body .dsh-au-handoff-btn:active,
+                html[data-au-theme] body[data-ds-dark-theme] .dsh-au-handoff-btn:active,
+                html[data-au-theme] .dsh-au-handoff-btn:active {
+                    transform:scale(var(--au-ui-press-scale));
+                }
+                html[data-au-theme] body .dsh-au-handoff-btn:focus-visible,
+                html[data-au-theme] body[data-ds-dark-theme] .dsh-au-handoff-btn:focus-visible,
+                html[data-au-theme] .dsh-au-handoff-btn:focus-visible {
+                    outline:none;
+                    border-color:var(--au-border-focus);
+                    color:var(--au-accent);
+                    box-shadow:var(--au-ui-focus-ring);
+                }
+                html[data-au-theme] [data-code-block-banner] .dsh-au-handoff-btn {
+                    border-color:transparent;
+                    background:transparent;
+                    color:var(--au-sub);
+                    box-shadow:none;
+                }
+                html[data-au-theme] [data-code-block-banner] .dsh-au-handoff-btn:hover,
+                html[data-au-theme] [data-code-block-banner] .dsh-au-handoff-btn:focus-visible {
+                    border-color:var(--au-line-strong);
+                    background:var(--au-surface2);
+                    color:var(--au-ink);
+                }
+                @media (prefers-reduced-motion: reduce) {
+                    html[data-au-theme] .dsh-au-handoff-btn { transition:none !important; transform:none !important; }
+                }
             `;
         }
 
@@ -1207,6 +1232,99 @@
             return firstOnline ? firstOnline.deviceId : targets[0].deviceId;
         }
 
+        /** 判断文本是否包含常见 Markdown 结构语法（标题/列表/引用/加粗/代码块）。 */
+        function hasMarkdownSyntax(raw) {
+            const str = String(raw || '').trim();
+            if (!str) return false;
+            return /(^|\n)\s*(#{1,6}\s+|[-*+]\s+|\d+\.\s+|>\s+|```)|\*\*[^*\n]+\*\*|`[^`\n]+`/.test(str);
+        }
+
+        /** 轻量安全行内 Markdown 渲染（仅用 React h()，零 innerHTML，支持 **加粗** 与 `行内代码`）。 */
+        function renderMarkdownInline(line, keyPrefix) {
+            const tokens = [];
+            const re = /(\*\*[^*\n]+\*\*|`[^`\n]+`)/g;
+            let last = 0;
+            let match;
+            let idx = 0;
+            while ((match = re.exec(line)) !== null) {
+                if (match.index > last) tokens.push(line.slice(last, match.index));
+                const part = match[0];
+                if (part.startsWith('**') && part.endsWith('**')) {
+                    tokens.push(h('strong', { key: `${keyPrefix}-b-${idx++}` }, part.slice(2, -2)));
+                } else if (part.startsWith('`') && part.endsWith('`')) {
+                    tokens.push(h('code', { key: `${keyPrefix}-c-${idx++}`, className: 'dsh-au-handoff-md-code' }, part.slice(1, -1)));
+                }
+                last = re.lastIndex;
+            }
+            if (last < line.length) tokens.push(line.slice(last));
+            return tokens.length > 0 ? tokens : [line];
+        }
+
+        /** 轻量安全块级 Markdown 预览渲染（支持标题、列表、引用、代码块与段落）。 */
+        function renderMarkdownPreview(rawText) {
+            const lines = String(rawText || '').replace(/\r\n/g, '\n').split('\n');
+            const nodes = [];
+            let i = 0;
+            while (i < lines.length) {
+                const line = lines[i];
+                const trimmed = line.trim();
+                if (!trimmed) {
+                    i += 1;
+                    continue;
+                }
+                if (trimmed.startsWith('```')) {
+                    const codeLines = [];
+                    i += 1;
+                    while (i < lines.length && !lines[i].trim().startsWith('```')) {
+                        codeLines.push(lines[i]);
+                        i += 1;
+                    }
+                    if (i < lines.length) i += 1;
+                    nodes.push(h('pre', { key: `pre-${nodes.length}`, className: 'dsh-au-handoff-md-pre' }, h('code', null, codeLines.join('\n'))));
+                    continue;
+                }
+                const hMatch = /^(#{1,6})\s+(.+)$/.exec(trimmed);
+                if (hMatch) {
+                    const level = Math.min(4, Math.max(1, hMatch[1].length));
+                    nodes.push(h(`h${level + 1}`, { key: `h-${nodes.length}`, className: `dsh-au-handoff-md-h dsh-au-handoff-md-h${level}` }, ...renderMarkdownInline(hMatch[2], `h-${nodes.length}`)));
+                    i += 1;
+                    continue;
+                }
+                if (/^>\s?/.test(trimmed)) {
+                    const quoteLines = [];
+                    while (i < lines.length && /^>\s?/.test(lines[i].trim())) {
+                        quoteLines.push(lines[i].trim().replace(/^>\s?/, ''));
+                        i += 1;
+                    }
+                    nodes.push(h('blockquote', { key: `q-${nodes.length}`, className: 'dsh-au-handoff-md-quote' }, ...renderMarkdownInline(quoteLines.join(' '), `q-${nodes.length}`)));
+                    continue;
+                }
+                if (/^[-*+]\s+/.test(trimmed)) {
+                    const items = [];
+                    while (i < lines.length && /^[-*+]\s+/.test(lines[i].trim())) {
+                        const content = lines[i].trim().replace(/^[-*+]\s+/, '');
+                        items.push(h('li', { key: `ul-${nodes.length}-${items.length}` }, ...renderMarkdownInline(content, `ul-${nodes.length}-${items.length}`)));
+                        i += 1;
+                    }
+                    nodes.push(h('ul', { key: `ul-${nodes.length}`, className: 'dsh-au-handoff-md-list' }, ...items));
+                    continue;
+                }
+                if (/^\d+\.\s+/.test(trimmed)) {
+                    const items = [];
+                    while (i < lines.length && /^\d+\.\s+/.test(lines[i].trim())) {
+                        const content = lines[i].trim().replace(/^\d+\.\s+/, '');
+                        items.push(h('li', { key: `ol-${nodes.length}-${items.length}` }, ...renderMarkdownInline(content, `ol-${nodes.length}-${items.length}`)));
+                        i += 1;
+                    }
+                    nodes.push(h('ol', { key: `ol-${nodes.length}`, className: 'dsh-au-handoff-md-list' }, ...items));
+                    continue;
+                }
+                nodes.push(h('p', { key: `p-${nodes.length}`, className: 'dsh-au-handoff-md-p' }, ...renderMarkdownInline(line, `p-${nodes.length}`)));
+                i += 1;
+            }
+            return nodes.length > 0 ? nodes : [h('span', { key: 'empty', className: 'dsh-au-sp-meta' }, '暂无内容，切换到编辑模式即可输入')];
+        }
+
         function SessionHandoffModal({ modalState, hostActions }) {
             const [targets, setTargets] = useState([]);
             const [targetsLoading, setTargetsLoading] = useState(true);
@@ -1224,6 +1342,7 @@
             const [selectedModel, setSelectedModel] = useState('');
             const [selectedEffort, setSelectedEffort] = useState('');
             const [text, setText] = useState(modalState.text || '');
+            const [promptMode, setPromptMode] = useState(() => (hasMarkdownSyntax(modalState.text || '') ? 'preview' : 'edit'));
             const [autoOpen, setAutoOpen] = useState(true);
             const [submitting, setSubmitting] = useState(false);
             const [submitError, setSubmitError] = useState('');
@@ -1673,17 +1792,18 @@
                     h(
                         'div',
                         { className: 'dsh-au-handoff-body' },
-                        targetsError ? h('div', { className: 'dsh-au-sp-alert', role: 'alert' }, targetsError) : null,
-                        sharedPicker?.SessionDevicePicker
-                            ? (targetsLoading && targets.length === 0
-                                ? h('div', { className: 'dsh-au-sp-skel', style: { height: '46px' } })
-                                : h(sharedPicker.SessionDevicePicker, {
+                        h(
+                            'div',
+                            { className: 'dsh-au-handoff-left' },
+                            targetsError ? h('div', { className: 'dsh-au-sp-alert', role: 'alert' }, targetsError) : null,
+                            sharedPicker?.SessionDevicePicker
+                                ? h(sharedPicker.SessionDevicePicker, {
                                     targets,
                                     selectedDeviceId,
                                     loading: targetsLoading,
                                     disabled: submitting,
                                     onSelect: handleSelectDevice,
-                                }))
+                                })
                             : h(
                                 'div',
                                 { className: 'dsh-au-handoff-section' },
@@ -1711,9 +1831,7 @@
                                 )
                             ),
                         sharedPicker?.SessionWorkspacePicker
-                            ? (targetsLoading && targets.length === 0
-                                ? h('div', { className: 'dsh-au-sp-skel', style: { height: '142px' } })
-                                : h(sharedPicker.SessionWorkspacePicker, {
+                            ? h(sharedPicker.SessionWorkspacePicker, {
                                     workspaces: activeTarget?.workspaces || [],
                                     defaultWorkspace: defaultWsItem,
                                     orderedOptions: orderedWorkspaceOptions,
@@ -1722,10 +1840,11 @@
                                     onQueryChange: setWorkspaceQuery,
                                     onSelect: setSelectedWorkspaceId,
                                     compact: false,
+                                    loading: targetsLoading,
                                     disabled: submitting,
                                     listRef: wsListRef,
                                     wsItemClassName: 'dsh-au-handoff-ws-item',
-                                }))
+                                })
                             : h(
                                 'div',
                                 { className: 'dsh-au-handoff-section' },
@@ -1791,9 +1910,7 @@
                                 )
                             ),
                         sharedPicker?.SessionModelPicker
-                            ? (catalogLoading && catalog.models.length === 0 && catalog.shortcuts.length === 0
-                                ? h('div', { className: 'dsh-au-sp-skel', style: { height: '128px' } })
-                                : h(sharedPicker.SessionModelPicker, {
+                            ? h(sharedPicker.SessionModelPicker, {
                                     catalog: pickerCatalog,
                                     loading: catalogLoading,
                                     error: catalogError,
@@ -1811,7 +1928,7 @@
                                     onSelectShortcut: handleSelectShortcut,
                                     onSelectCatalogModel: handleSelectCatalogModelDirect,
                                     onSelectEffort: (effortId) => setSelectedEffort(effortId),
-                                }))
+                                })
                             : h(
                                 'div',
                                 { className: 'dsh-au-handoff-section' },
@@ -1869,24 +1986,26 @@
                                     })
                                 ),
                                 h(
-                                    'select',
+                                    AuSelect,
                                     {
                                         className: 'dsh-au-handoff-select',
                                         'aria-label': '选择模型',
                                         disabled: submitting || catalogLoading,
                                         value: useDefaultModel ? '' : encodeModelOptionKey(selectedProvider, selectedModel),
                                         onChange: handleModelSelectChange,
+                                        emptyOption: {
+                                            value: '',
+                                            label: catalog.defaultModel?.model ? `沿用设备默认 (${defaultModelDisplay})` : '沿用目标设备默认模型',
+                                        },
+                                        groups: catalog.groups.map((group) => ({
+                                            id: group.provider,
+                                            label: group.providerLabel,
+                                            options: group.models.map((m) => ({
+                                                value: encodeModelOptionKey(group.provider, m.model),
+                                                label: m.label,
+                                            })),
+                                        })),
                                     },
-                                    h('option', { value: '' }, catalog.defaultModel?.model ? `沿用设备默认 (${defaultModelDisplay})` : '沿用目标设备默认模型'),
-                                    catalog.groups.map((group) => h(
-                                        'optgroup',
-                                        { key: group.provider, label: group.providerLabel },
-                                        group.models.map((m) => h(
-                                            'option',
-                                            { key: `${group.provider}:${m.model}`, value: encodeModelOptionKey(group.provider, m.model) },
-                                            m.label
-                                        ))
-                                    ))
                                 ),
                                 catalogError ? h('div', { className: 'dsh-au-handoff-hint' }, catalogError) : null,
                                 effortState.hasEfforts ? h(
@@ -1906,35 +2025,72 @@
                                         effort.name || effort.id
                                     ))
                                 ) : null
-                            ),
+                            )
+                        ),
                         h(
                             'div',
-                            { className: 'dsh-au-sp-section' },
+                            { className: 'dsh-au-handoff-right' },
                             h(
                                 'div',
-                                { className: 'dsh-au-sp-label-row' },
-                                h('span', { className: 'dsh-au-sp-label' }, '交接内容'),
-                                h('span', { className: 'dsh-au-sp-meta' }, `${text.length} 字符 · Ctrl+Enter 发送`)
+                                { className: 'dsh-au-sp-section dsh-au-handoff-prompt-section' },
+                                h(
+                                    'div',
+                                    { className: 'dsh-au-sp-label-row' },
+                                    h('span', { className: 'dsh-au-sp-label' }, 'Prompt / 交接内容'),
+                                    h(
+                                        'div',
+                                        { className: 'dsh-au-handoff-prompt-head-right' },
+                                        h('span', { className: 'dsh-au-sp-meta' }, `${text.length} 字符 · Ctrl+Enter 发送`),
+                                        h(
+                                            'div',
+                                            { className: 'dsh-au-sp-effort-bar', role: 'tablist', 'aria-label': '交接内容视图切换' },
+                                            h('button', {
+                                                type: 'button',
+                                                role: 'tab',
+                                                'aria-selected': promptMode === 'preview',
+                                                className: `dsh-au-sp-effort-btn${promptMode === 'preview' ? ' is-active' : ''}`,
+                                                onClick: () => setPromptMode('preview'),
+                                            }, '预览'),
+                                            h('button', {
+                                                type: 'button',
+                                                role: 'tab',
+                                                'aria-selected': promptMode === 'edit',
+                                                className: `dsh-au-sp-effort-btn${promptMode === 'edit' ? ' is-active' : ''}`,
+                                                onClick: () => setPromptMode('edit'),
+                                            }, '编辑')
+                                        )
+                                    )
+                                ),
+                                promptMode === 'preview'
+                                    ? h(
+                                        'div',
+                                        {
+                                            className: 'dsh-au-handoff-md-preview',
+                                            title: '双击切换到编辑模式修改文本',
+                                            onDoubleClick: () => { if (!submitting) setPromptMode('edit'); },
+                                        },
+                                        ...renderMarkdownPreview(text)
+                                    )
+                                    : h('textarea', {
+                                        className: 'dsh-au-handoff-textarea',
+                                        'aria-label': '交接内容预览',
+                                        value: text,
+                                        disabled: submitting,
+                                        placeholder: '输入或编辑将发送到新对话的文本（支持 Markdown，可随时切到预览查看排版）...',
+                                        onChange: (event) => {
+                                            setText(event.target.value);
+                                            if (submitError) setSubmitError('');
+                                        },
+                                        onKeyDown: (event) => {
+                                            if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+                                                event.preventDefault();
+                                                void handleSubmit();
+                                            }
+                                        },
+                                    })
                             ),
-                            h('textarea', {
-                                className: 'dsh-au-handoff-textarea',
-                                'aria-label': '交接内容预览',
-                                value: text,
-                                disabled: submitting,
-                                placeholder: '输入或编辑将发送到新对话的文本...',
-                                onChange: (event) => {
-                                    setText(event.target.value);
-                                    if (submitError) setSubmitError('');
-                                },
-                                onKeyDown: (event) => {
-                                    if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
-                                        event.preventDefault();
-                                        void handleSubmit();
-                                    }
-                                },
-                            })
-                        ),
-                        submitError ? h('div', { className: 'dsh-au-sp-alert', role: 'alert' }, submitError) : null
+                            submitError ? h('div', { className: 'dsh-au-sp-alert', role: 'alert' }, submitError) : null
+                        )
                     ),
                     h(
                         'div',
@@ -1994,21 +2150,17 @@
 
         function Overlay(props = {}) {
             const [modalState, setModalState] = useState(modalStore.snapshot);
-            const [toast, setToast] = useState(toastStore.snapshot);
 
             useEffect(() => {
                 ensureSessionHandoffStyles();
                 modalStore.listeners.add(setModalState);
-                toastStore.listeners.add(setToast);
                 setModalState(modalStore.snapshot);
-                setToast(toastStore.snapshot);
                 return () => {
                     modalStore.listeners.delete(setModalState);
-                    toastStore.listeners.delete(setToast);
                 };
             }, []);
 
-            if (!modalState.open && !toast) return null;
+            if (!modalState.open) return null;
 
             return h(
                 React.Fragment,
@@ -2016,9 +2168,6 @@
                 modalState.open
                     ? h(SessionHandoffModal, { key: modalState.seq, modalState, hostActions: props })
                     : null,
-                toast
-                    ? h('div', { className: `dsh-au-handoff-toast is-${toast.tone || 'ok'}`, role: 'status' }, toast.text)
-                    : null
             );
         }
 

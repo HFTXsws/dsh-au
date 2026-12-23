@@ -373,6 +373,9 @@
     }
 
     function apply(ctx) {
+      // 无论作为主控制端还是受控端 iframe，启动即应用 Au 设计系统双维主题并监听宿主亮暗与跨标签变更。
+      ctx.effect(() => initAuThemeStore(), 'dsh-au: au theme');
+
       // 无论作为主控制端还是受控端 iframe，均安装剪贴板兼容补丁以修补远程 HTTP 下复制代码块失效的问题。
       ctx.effect(() => {
         installClipboardPolyfill();
@@ -423,7 +426,10 @@
         ctx.effect(() => installControlledFrameShortcutBridge(), 'dsh-au: controlled frame shortcut bridge');
         // 只读预热远端宿主正文缓存，不切换 mainView，也不提前激活历史 Agent。
         ctx.effect(() => installControlledSessionPreload(ctx), 'dsh-au: controlled session preload');
-        // 被控制的远端页面里，待办的会话桥、代码块跨机新对话按钮与移动端样式同样要装；各自内部会按受控状态收敛。
+        // 被控制的远端页面里，设计系统变量与通用样式表、待办会话桥、代码块跨机新对话按钮及移动端样式同样要装；各自内部会按受控状态收敛。
+        // 注意：Cordis ctx.effect 要求回调返回 undefined / boolean / 清理函数，严禁把 ensureAuIconSprite() 返回的 SVG 节点直接作为 effect 返回值。
+        ctx.effect(() => ensureStyles(), 'dsh-au: controlled style');
+        ctx.effect(() => { ensureAuIconSprite(); }, 'dsh-au: controlled icon sprite');
         ctx.effect(() => { void loadFeatures(); return () => {}; }, 'dsh-au: controlled features');
         registerPlainReportFences(ctx);
         ctx.effect(() => sessionHandoffClient.installCodeBlockButtons(ctx), 'dsh-au: controlled session handoff buttons');
@@ -440,12 +446,41 @@
       }, 'dsh-au: client singleton');
       ctx.effect(() => installPageLifecycleTrace(), 'dsh-au: page lifecycle trace');
       ctx.effect(() => ensureStyles(), 'dsh-au: style');
+      ctx.effect(() => { ensureAuIconSprite(); }, 'dsh-au: icon sprite');
       registerPlainReportFences(ctx);
       ctx.effect(() => installModelShortcuts(ctx), 'dsh-au: model shortcuts');
       ctx.effect(() => { void loadFeatures(); return () => {}; }, 'dsh-au: features');
       ctx.effect(() => initShortcutStore(), 'dsh-au: shortcut store');
       ctx.effect(() => sessionHandoffClient.installCodeBlockButtons(ctx), 'dsh-au: session handoff code buttons');
       ctx.effect(() => sessionHandoffClient.installTopModalMessageBridge(), 'dsh-au: session handoff modal bridge');
+      ctx.effect(() => {
+        const disposeBridge = hostOpenSessionController.attachCtx({
+          openLocalSession: (sessionId) => {
+            const workspace = safeCtxService(ctx, 'uiWorkspace');
+            if (typeof workspace?.openSession !== 'function') return false;
+            const res = workspace.openSession(sessionId);
+            return res !== false;
+          },
+          collapseSidebar: () => {
+            if (typeof document !== 'undefined' && !document.querySelector?.('[data-sidebar-collapsed]')) {
+              try { ctx.layout?.toggleSidebar?.(); } catch {}
+            }
+          },
+        });
+        let unsubSessions = null;
+        try {
+          const sessions = safeCtxService(ctx, 'sessions');
+          if (typeof sessions?.list?.subscribe === 'function') {
+            unsubSessions = sessions.list.subscribe(() => {
+              hostOpenSessionController.flushPending();
+            });
+          }
+        } catch {}
+        return () => {
+          try { if (typeof unsubSessions === 'function') unsubSessions(); } catch {}
+          disposeBridge();
+        };
+      }, 'dsh-au: host open session bridge');
       todoClient.apply(ctx);
       remoteWorkspacesClient.apply(ctx);
       mobileClient.apply(ctx);
@@ -459,6 +494,41 @@
           if (windowStateController === controller) windowStateController = null;
         };
       }, 'dsh-au: window state memory');
+      /** dsh-au 专属单色随主题品牌徽标（Au 设计系统终版 au-mark-mono，currentColor 四层阶透明度），供设置侧栏与左侧边栏入口共用。 */
+      function DshAuBrandIcon(props) {
+        const size = props?.size ?? 16;
+        return h(
+          'svg',
+          {
+            width: size,
+            height: size,
+            viewBox: '0 0 1024 1024',
+            fill: 'currentColor',
+            'aria-hidden': true,
+          },
+          h(
+            'g',
+            { transform: 'translate(512, 512) scale(1.68) translate(-533.5, -526.6)', fill: 'currentColor' },
+            h('path', {
+              d: 'M 250.8,674.0 L 416.2,338.0 L 504.2,338.0 L 594.0,540.0 C 600.1,558.2 610.5,585.6 635.0,581.0 L 685.1,430.0 L 772.3,430.0 L 712.0,600.0 C 699.8,638.1 674.5,685.0 628.0,685.2 C 590.8,683.9 560.6,659.2 534.0,636.0 L 455.2,437.0 L 338.4,674.0 Z',
+              transform: 'translate(44, 30)',
+              fillOpacity: 0.18,
+            }),
+            h('path', {
+              d: 'M 416.2,338.0 L 460.0,338.0 L 456.2,435.0 L 338.4,674.0 L 250.8,674.0 Z',
+              fillOpacity: 1,
+            }),
+            h('path', {
+              d: 'M 416.1,338.0 L 504.2,338.0 L 594.0,540.0 C 600.1,558.2 610.5,585.6 636.0,581.0 L 636.0,618.0 L 576.0,652.0 L 534.0,636.0 Z',
+              fillOpacity: 0.68,
+            }),
+            h('path', {
+              d: 'M 685.1,430.0 L 772.3,430.0 L 712.0,600.0 C 699.8,638.1 674.5,685.0 628.0,685.2 C 590.8,683.9 560.6,659.2 534.0,636.0 C 549.0,641.8 562.0,644.4 576.0,644.4 C 603.0,644.4 623.0,618.0 635.0,581.0 Z',
+              fillOpacity: 0.4,
+            })
+          )
+        );
+      }
       ctx.slots.inject('settings.section', () =>
         ctx.slots.register(
           {
@@ -466,9 +536,18 @@
             id: 'dsh-au',
             // 排在 DSH 内置「桌面设置」（order 100）之后，作为本机桌面增强的补充入口。
             order: 110,
-            label: () => 'DSH AU',
+            label: () => 'dsh-au',
           },
           AuSettingsSection
+        )
+      );
+      ctx.slots.inject('settings.section.icon', () =>
+        ctx.slots.register(
+          {
+            name: 'settings.section.icon',
+            id: 'dsh-au',
+          },
+          DshAuBrandIcon
         )
       );
       ctx.effect(() => {
@@ -512,6 +591,7 @@
               settings: { actionId: 'settings.open', alias: 'open dsh-au settings' },
               cloudSync: { actionId: 'cloudSync.open', alias: 'open cloud sync settings' },
               gitStatus: { actionId: 'gitStatus.open', alias: 'open git workspace status' },
+              extModal: { actionId: 'extModal.open', alias: 'open extension modal' },
               fav: { actionId: 'menu.open', alias: 'open command menu' },
               services: { actionId: 'services.open', alias: 'open background services' },
             };
@@ -554,9 +634,10 @@
             // Ctrl+Tab 向右，Ctrl+Shift+Tab 向左（默认键位，可在设置页修改）；均保留当前设备栏折叠态。
             register('device.next.tab', 'dsh-au.device.next.ctrl-tab', '切换到右侧设备（备用）', 'Tab', 1),
             register('device.previous.tab', 'dsh-au.device.previous.ctrl-shift-tab', '切换到左侧设备（备用）', 'Tab', -1),
-            registerWorkbenchShortcut('dsh-au.settings.open', '打开 DSH AU 设置', 'settings'),
+            registerWorkbenchShortcut('dsh-au.settings.open', '打开 dsh-au 设置', 'settings'),
             registerWorkbenchShortcut('dsh-au.cloud-sync.open', '打开云端同步设置', 'cloudSync'),
             registerWorkbenchShortcut('dsh-au.git-status.open', '打开 Git 工作区状态', 'gitStatus'),
+            registerWorkbenchShortcut('dsh-au.ext-modal.open', '打开扩展独立弹窗', 'extModal'),
             registerWorkbenchShortcut('dsh-au.workbench.menu', '打开统一菜单', 'fav'),
             registerWorkbenchShortcut('dsh-au.workbench.services', '打开后台服务', 'services'),
           );
@@ -698,8 +779,8 @@
               openLocalSession: (sessionId) => {
                 const workspace = ctx.get?.('uiWorkspace') || ctx.uiWorkspace;
                 if (typeof workspace?.openSession !== 'function') return false;
-                workspace.openSession(sessionId);
-                return true;
+                const res = workspace.openSession(sessionId);
+                return res !== false;
               },
               openBridgedLocalSession: async (sessionId, opts = {}) => {
                 const workspace = ctx.get?.('uiWorkspace') || ctx.uiWorkspace;
@@ -755,9 +836,9 @@
                   name: 'sidebar.panellist',
                   id: PANEL_ID,
                   order: 20,
-                  label: () => 'DSH AU',
+                  label: () => 'dsh-au',
                 },
-                SidebarWorkbenchIcon
+                DshAuBrandIcon
               )
             );
           } else if (!enabled && disposePanelEntry) {
@@ -782,5 +863,31 @@
     apply.modelShortcuts = modelShortcutHelpers;
     apply.modelShortcutSettings = modelShortcutSettingsHelpers;
     apply.clipboard = { fallbackCopyText, installClipboardPolyfill };
-
-
+    apply.toast = {
+      show: showGlobalToast,
+      dismiss: dismissGlobalToast,
+      getSnapshot: getGlobalToastSnapshot,
+      subscribe: subscribeGlobalToast,
+    };
+    apply.auTheme = {
+      AU_THEME_STORAGE_KEY,
+      AU_THEME_MESSAGE,
+      AU_THEME_FAMILIES,
+      AU_THEME_SCHEME_MODES,
+      AU_THEME_PRESETS,
+      auThemeStore,
+      getAuThemeSwatches,
+      normalizeAuThemePreference,
+      parseAuThemePreference,
+      encodeAuThemePreference,
+      readAuThemePreference,
+      resolveAuThemeState,
+      applyAuThemeToDocument,
+      setAuThemePreference,
+      setAuThemeFamily,
+      setAuThemeSchemeMode,
+      syncAuThemeFromHost,
+      initAuThemeStore,
+      isHostDarkTheme,
+      describeAuThemeChoice,
+    };

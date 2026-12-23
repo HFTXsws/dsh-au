@@ -15,6 +15,7 @@ import {
   verifyLanPassword,
 } from '../lib/lan-auth.js';
 import { createLanBridge } from '../lib/lan-bridge.js';
+import { buildUpstreamHeaders } from '../lib/proxy-core.js';
 
 test('局域网密码只存哈希，校验正确与错误密码', () => {
   const stored = hashLanPassword('lan-secret');
@@ -256,4 +257,80 @@ test('lan-bridge Cookie 换票、HTTP/WebSocket 双端鉴权、剥离与改密�
     for (const s of sockets) s.destroy();
     await new Promise((resolve) => upstream.close(resolve));
   }
+});
+
+test('lan-bridge 换票失败（无 Cookie 返回 401）时不锁死缓存，恢复后可重换 Cookie', async () => {
+  let tokenReady = false;
+  let upstreamAuthed = false;
+  const sockets = new Set();
+  const upstream = http.createServer((req, res) => {
+    if (req.url === '/bootstrap') {
+      if (tokenReady) {
+        res.writeHead(303, { 'set-cookie': 'dsh-auth-local=valid_token; Path=/; HttpOnly', location: './' });
+        res.end();
+      } else {
+        res.writeHead(401, { 'content-type': 'text/plain' });
+        res.end('unauthorized');
+      }
+      return;
+    }
+    if (String(req.headers.cookie || '').includes('dsh-auth-local=valid_token') && upstreamAuthed) {
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.end('ok');
+      return;
+    }
+    res.writeHead(401, { 'content-type': 'text/plain' });
+    res.end('unauthorized');
+  });
+  upstream.on('connection', (s) => {
+    sockets.add(s);
+    s.once('close', () => sockets.delete(s));
+  });
+  await new Promise((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+  const upstreamOrigin = `http://127.0.0.1:${upstream.address().port}`;
+  const passwordHash = hashLanPassword('lan-secret-retry');
+  const bridge = createLanBridge({
+    instanceId: 'bootstrap-retry-test',
+    preferredPort: 0,
+    getLanShareEnabled: () => true,
+    getLanPasswordHash: () => passwordHash,
+    getLocalDshTarget: () => ({ origin: upstreamOrigin, authUrl: `${upstreamOrigin}/bootstrap` }),
+    getStatus: () => ({ status: 'idle', runningCount: 0 }),
+    getDeviceId: () => 'dev-1',
+  });
+  const port = await bridge.start();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const authHeader = `Basic ${Buffer.from('u:lan-secret-retry').toString('base64')}`;
+
+  try {
+    const first = await httpReq(`${baseUrl}/chat`, { headers: { authorization: authHeader } });
+    assert.equal(first.status, 401);
+
+    tokenReady = true;
+    upstreamAuthed = true;
+    const second = await httpReq(`${baseUrl}/chat`, { headers: { authorization: authHeader } });
+    assert.equal(second.status, 200);
+    assert.equal(second.body, 'ok');
+
+    // 空密码 Basic Auth 连续访问 6 次只返回 401，不触发 429 限速锁死同 IP 正常访客。
+    const emptyPwdHeader = `Basic ${Buffer.from('demo-user:').toString('base64')}`;
+    for (let i = 0; i < 6; i += 1) {
+      const emptyAttempt = await httpReq(`${baseUrl}/chat`, { headers: { authorization: emptyPwdHeader } });
+      assert.equal(emptyAttempt.status, 401);
+    }
+    const stillAllowed = await httpReq(`${baseUrl}/chat`, { headers: { authorization: authHeader } });
+    assert.equal(stillAllowed.status, 200);
+  } finally {
+    bridge.stop();
+    for (const s of sockets) s.destroy();
+    await new Promise((resolve) => upstream.close(resolve));
+  }
+});
+
+test('buildUpstreamHeaders 在密码为空时不发送空密码 Basic Auth 头', () => {
+  const target = new URL('https://example.com:8443/dsh/');
+  const headersNoPwd = buildUpstreamHeaders({}, target, { basicAuth: { username: 'user', password: '' } });
+  assert.equal(headersNoPwd.authorization, undefined);
+  const headersWithPwd = buildUpstreamHeaders({}, target, { basicAuth: { username: 'user', password: 'secret' } });
+  assert.equal(headersWithPwd.authorization, `Basic ${Buffer.from('user:secret').toString('base64')}`);
 });

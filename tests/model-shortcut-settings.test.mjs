@@ -101,25 +101,25 @@ test('设置页保留九个编号并显示完整模型目录与不可用配置',
   const nodes = walk(tree);
   const rows = nodes.filter((node) => node.props?.className === 'dsh-au-model-shortcut-row');
   const numbers = rows.map((row) => textContent(row.props.children[0]));
-  const modelSelects = nodes.filter((node) => node.type === 'select' && node.props?.className === 'dsh-au-model-shortcut-select');
-  const firstOptions = walk(modelSelects[0]).filter((node) => node.type === 'option');
-  const firstOptgroups = walk(modelSelects[0]).filter((node) => node.type === 'optgroup');
-  const unavailableOptions = walk(modelSelects[4]).filter((node) => node.type === 'option');
-  const unavailableOptgroups = walk(modelSelects[4]).filter((node) => node.type === 'optgroup');
-  const effortSelect = nodes.find((node) => node.type === 'select' && node.props?.value === 'legacy-effort');
-  const effortOptions = effortSelect.props.children.flat();
+  const modelSelects = nodes.filter((node) => typeof node.type === 'function' && node.props?.className === 'dsh-au-model-shortcut-select');
+  const firstGroups = modelSelects[0].props.groups || [];
+  const firstOptions = firstGroups.flatMap((g) => g.options || []);
+  const unavailableGroups = modelSelects[4].props.groups || [];
+  const unavailableOptions = unavailableGroups.flatMap((g) => g.options || []);
+  const effortSelect = nodes.find((node) => typeof node.type === 'function' && node.props?.value === 'legacy-effort');
+  const effortOptions = effortSelect.props.options || [];
 
   assert.equal(rows.length, 9, '固定保留 9 行，不因空槽压缩编号');
   assert.deepEqual(numbers, ['1', '2', '3', '4', '5', '6', '7', '8', '9']);
   assert.equal(modelSelects.length, 9);
-  assert.ok(firstOptgroups.length > 0, '模型下拉列表按供应商分组');
-  assert.equal(firstOptgroups[0].props.label, 'provider', '展示正确的供应商名称');
-  assert.ok(firstOptions.some((option) => option?.props?.value === 'provider\u0000model-12' && option.props.disabled !== true), '第 12 个目录模型仍可选');
+  assert.ok(firstGroups.length > 0, '模型下拉列表按供应商分组');
+  assert.equal(firstGroups[0].label, 'provider', '展示正确的供应商名称');
+  assert.ok(firstOptions.some((option) => option?.value === 'provider\u0000model-12' && option.disabled !== true), '第 12 个目录模型仍可选');
   assert.equal(modelSelects[4].props.value, 'legacy-provider\u0000legacy-model');
-  assert.ok(unavailableOptgroups.some((group) => group.props.label === 'legacy-provider'), '不可用模型也归入对应供应商组');
+  assert.ok(unavailableGroups.some((group) => group.label === 'legacy-provider'), '不可用模型也归入对应供应商组');
   // 保留禁用选项和原值，但不要把警告拼进原生单行下拉框。
-  assert.ok(unavailableOptions.some((option) => option?.props?.disabled === true && textContent(option) === '旧模型'), '不可用模型只显示名称，警告另起一行');
-  assert.ok(effortOptions.some((option) => option?.props?.value === 'legacy-effort' && option.props.disabled === true && textContent(option) === 'legacy-effort'), '不可用推理强度保留原值，不附加长说明');
+  assert.ok(unavailableOptions.some((option) => option?.disabled === true && option.label === '旧模型'), '不可用模型只显示名称，警告另起一行');
+  assert.ok(effortOptions.some((option) => option?.value === 'legacy-effort' && option.disabled === true && option.label === 'legacy-effort'), '不可用推理强度保留原值，不附加长说明');
   const effortNotice = nodes.find((node) => node.props?.id === effortSelect.props['aria-describedby']);
   assert.ok(effortNotice && textContent(effortNotice).includes('不可用'), '档位不可用说明与下拉框通过 aria-describedby 关联');
   assert.ok(walk(rows[4]).some((node) => node.props?.['data-tone'] === 'warn' && textContent(node).includes('保留已有配置')), '模型不可用警告独立保留');
@@ -297,11 +297,10 @@ test('设置页提供一键清除按钮，推理强度默认选中 medium 且不
   assert.equal(textContent(clearAllBtn), '一键清除');
   assert.equal(clearAllBtn.props.disabled, false, '有已配置槽位时一键清除按钮可用');
 
-  const effortSelect = nodes.find((node) => node.type === 'select' && node.props?.className === 'dsh-au-model-shortcut-effort-select');
+  const effortSelect = nodes.find((node) => typeof node.type === 'function' && node.props?.className === 'dsh-au-model-shortcut-effort-select');
   assert.ok(effortSelect, '应渲染推理强度下拉框');
   assert.equal(effortSelect.props.value, 'medium', '未显式保存推理强度时默认选中 medium');
-  const effortOptions = walk(effortSelect).filter((node) => node.type === 'option');
-  assert.equal(effortOptions.some((opt) => textContent(opt) === '默认' || opt.props?.value === ''), false, '下拉列表中不应再包含“默认”选项');
-  assert.deepEqual(effortOptions.map((opt) => opt.props.value), ['low', 'medium', 'high']);
+  const effortOptions = effortSelect.props.options || [];
+  assert.equal(effortOptions.some((opt) => opt.label === '默认' || opt.value === ''), false, '下拉列表中不应再包含“默认”选项');
+  assert.deepEqual(effortOptions.map((opt) => opt.value), ['low', 'medium', 'high']);
 });
-

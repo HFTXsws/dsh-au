@@ -316,7 +316,7 @@
       const doctorRule = (flag) => `验证方式：完成后在 dsh-au 插件目录运行 node scripts/doctor.mjs${flag ? ' ' + flag : ''} 只读体检（直接用 node，不要用 npm run，PowerShell 会吞掉参数），确认全部 [PASS]`;
       if (kind === 'git-actions') {
         return [
-          '任务目标：为 Git 工作区状态弹窗（Alt+3）配置顶部快捷按钮。',
+          '任务目标：为 Git 工作区状态弹窗（Alt+4）配置顶部快捷按钮。',
           readmeRule,
           '配置位置：单机可直接写入 ~/.dsh/dsh-au.config.json 的 gitWatchActions 数组（写前先备份，只改这一个字段）；多机同步可写入 <syncRepoRoot>/dsh-sync/git-watch-actions.json（或在 dsh-sync/cloud/dsh-profiles.json 中声明 gitWatchActionsFile）。',
           pathRule,
@@ -324,7 +324,7 @@
           '字段示例（支持 session 新开对话 与 terminal 独立终端两类）：',
           '[{"id":"git-review","label":"AI 审查改动","type":"session","command":"检查当前工作区 Git 改动","order":10},{"id":"git-lazygit","label":"Lazygit","type":"terminal","target":"~/scripts/open-lazygit.ps1","args":[],"platforms":["win32"],"keepOpen":false}]',
           safetyRule,
-          `${doctorRule('--config')}，再重新打开 Alt+3 弹窗核对顶部按钮。`,
+          `${doctorRule('--config')}，再重新打开 Alt+4 弹窗核对顶部按钮。`,
         ].join('\n');
       }
       if (kind === 'plain-report') {
@@ -362,7 +362,7 @@
           '字段示例（按 groups -> items 结构登记 code, label, description, script, runner, confirm）：',
           '{"groups":[{"id":"ops","title":"常用运维","items":[{"code":"81","label":"示例检查","description":"运行环境只读检查","script":"scripts/check-env","runner":"platform","confirm":false}]}]}',
           safetyRule,
-          `${doctorRule('--config')}，再在工作台「全部菜单指令」确认卡片与命令预览正常。`,
+          `${doctorRule('--config')}，再在工作台「扩展脚本管理」确认卡片与命令预览正常。`,
         ].join('\n');
       }
       if (kind === 'sync-and-extensions') {

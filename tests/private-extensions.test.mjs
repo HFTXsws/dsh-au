@@ -19,6 +19,10 @@ import {
   listPrivateExtensionsForClient,
   loadPrivateExtensionDescriptors,
   normalizeExtensionSurfaces,
+  inspectExtensionStyleHardcodedColors,
+  inspectExtensionStyleAuGuardrails,
+  inspectExtensionClientAuGuardrails,
+  generateTextWithHostLlm,
   runPrivateExtensionsDoctor,
 } from '../lib/private-extensions.js';
 import {
@@ -1152,4 +1156,167 @@ test('syncExtSessionToNativeDsh 防误刷新：缺省标题不触发假重建、
     resetBridgedSessionMemoryState();
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('支持 surfaces: ["modal"] 独立大弹窗扩展及 Doctor 硬编码色值非阻断提醒', async () => {
+  assert.deepEqual(normalizeExtensionSurfaces({ surfaces: ['modal'] }), ['modal']);
+  // var(--au-*, #fallback) 兜底不误报，裸写 #hex / rgba() 会给 warning
+  assert.deepEqual(
+    inspectExtensionStyleHardcodedColors('.box { color: var(--au-text-primary, #111); background: var(--au-surface-card); }'),
+    [],
+  );
+  const warns = inspectExtensionStyleHardcodedColors('.box { color: #ff0000; background: rgba(0, 0, 0, 0.5); }');
+  assert.equal(warns.length, 1);
+  assert.match(warns[0], /裸硬编码色值/);
+
+  const root = mkdtempSync(join(tmpdir(), 'dsh-au-modal-ext-'));
+  const okDir = join(root, 'dsh-sync', 'extensions', 'ok-modal');
+  const badDir = join(root, 'dsh-sync', 'extensions', 'bad-modal');
+  mkdirSync(okDir, { recursive: true });
+  mkdirSync(badDir, { recursive: true });
+
+  writeFileSync(join(okDir, 'extension.json'), JSON.stringify({
+    id: 'ok-modal',
+    title: '弹窗扩展',
+    order: 35,
+    surfaces: ['modal'],
+  }), 'utf8');
+  writeFileSync(join(okDir, 'client.js'), 'return () => ({ renderModal: () => null });', 'utf8');
+  writeFileSync(join(okDir, 'styles.css'), '.box { color: var(--au-text-primary); }', 'utf8');
+
+  writeFileSync(join(badDir, 'extension.json'), JSON.stringify({
+    id: 'bad-modal',
+    title: '坏弹窗',
+    order: 36,
+    surfaces: ['modal'],
+  }), 'utf8');
+  writeFileSync(join(badDir, 'client.js'), 'return () => ({});', 'utf8');
+  writeFileSync(join(badDir, 'styles.css'), '.bad { color: #123456; }', 'utf8');
+
+  try {
+    const report = await runPrivateExtensionsDoctor({ syncRepoRoot: root });
+    const okEntry = report.extensions.find((e) => e.id === 'ok-modal');
+    const badEntry = report.extensions.find((e) => e.id === 'bad-modal');
+    assert.equal(okEntry?.status, 'ok');
+    assert.deepEqual(okEntry?.warnings, []);
+    assert.equal(badEntry?.status, 'fail');
+    assert.ok(badEntry.issues.some((i) => /renderModal/.test(i)));
+    assert.ok(badEntry.warnings.some((w) => /裸硬编码色值/.test(w)));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('generateTextWithHostLlm 无痕调用宿主 ctx.llm.prepareCall + stream 并支持自动回退默认模型', async () => {
+  let receivedConfig = null;
+  let receivedMessages = null;
+  const fakeCtx = {
+    get: (name) => (name === 'llm' ? {
+      prepareCall: async (cfg) => {
+        receivedConfig = cfg;
+        return {
+          config: cfg,
+          stream: async function* (opts) {
+            receivedMessages = opts.messages;
+            yield { type: 'text-delta', text: '### 新增与优化\n' };
+            yield { type: 'text-delta', text: '- **直调模型**：无痕生成成功' };
+            yield { type: 'finish', reason: { kind: 'stop' } };
+          },
+        };
+      },
+    } : null),
+  };
+
+  const res = await generateTextWithHostLlm(fakeCtx, {
+    systemPrompt: '你是日志助手',
+    userPrompt: '生成发布日志',
+    getModelCatalog: async () => ({
+      ok: true,
+      catalog: { defaultModel: { provider: 'gbu', model: 'gemini-4-neon', reasoningEffort: 'medium' } },
+    }),
+  });
+
+  assert.equal(res.ok, true);
+  assert.equal(res.provider, 'gbu');
+  assert.equal(res.model, 'gemini-4-neon');
+  assert.equal(res.text, '### 新增与优化\n- **直调模型**：无痕生成成功');
+  assert.equal(receivedConfig.provider, 'gbu');
+  assert.equal(receivedMessages.length, 2);
+  assert.equal(receivedMessages[0].role, 'system');
+  assert.equal(receivedMessages[1].role, 'user');
+});
+
+test('surfaces: ["bridge"] 纯桥接扩展不挂载工作台页签、Doctor 放行且允许预览沙盒调用', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-au-bridge-ext-'));
+  try {
+    const extDir = join(root, 'dsh-sync', 'extensions', 'demo-bridge');
+    mkdirSync(extDir, { recursive: true });
+    writeFileSync(join(extDir, 'extension.json'), JSON.stringify({
+      id: 'demo-bridge',
+      title: '纯桥接服务',
+      surfaces: ['bridge'],
+      allowPreviewBridge: true,
+      serverFile: 'server.js',
+    }), 'utf8');
+    writeFileSync(join(extDir, 'server.js'), `
+      export async function handleAction({ action }) {
+        if (action === 'ping') return { ok: true, pong: true };
+        return { ok: false, error: 'unknown' };
+      }
+    `, 'utf8');
+
+    // 不暴露给工作台客户端，避免占位产生空白页签
+    const clientList = listPrivateExtensionsForClient({ syncRepoRoot: root });
+    assert.equal(clientList.length, 0);
+
+    // Doctor 校验通过（不要求提供 client.js）
+    const doctor = await runPrivateExtensionsDoctor({ syncRepoRoot: root });
+    assert.equal(doctor.ok, true);
+    assert.equal(doctor.extensions.length, 1);
+    assert.equal(doctor.extensions[0].status, 'ok');
+
+    // 预览沙盒中继仍可正常调用服务端动作
+    const res = await invokePrivateExtensionAction('demo-bridge', 'ping', {}, { fromPreviewBridge: true }, { syncRepoRoot: root });
+    assert.deepEqual(res, { ok: true, pong: true });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Au 设计系统静态体检：自动拦截原生 select / checkbox、DSH 深色四边纯白框与英文代码字段括号，规范写法零警告', () => {
+  const badClient = `
+    return function useExtension() {
+      const label = '桌面显示名 (labelOverride)';
+      return {
+        renderCenter: () => h('div', null,
+          h('select', null, h('option', null, 'a')),
+          h('input', { type: 'checkbox' })
+        ),
+      };
+    };
+  `;
+  const clientWarnings = inspectExtensionClientAuGuardrails(badClient, 'client.js');
+  assert.equal(clientWarnings.length, 3);
+  assert.match(clientWarnings[0], /select/);
+  assert.match(clientWarnings[1], /checkbox/);
+  assert.match(clientWarnings[2], /labelOverride/);
+
+  const badCss = '.card.is-selected { border-color: var(--au-accent); } .btn.primary { border-color: var(--au-accent); } .choice.is-active { border-color: color-mix(in srgb, var(--au-accent) 42%, var(--au-line-strong)); }';
+  const cssWarnings = inspectExtensionStyleAuGuardrails(badCss, 'styles.css');
+  assert.equal(cssWarnings.length, 1);
+  assert.match(cssWarnings[0], /\.card\.is-selected/);
+
+  const cleanClient = `
+    return function useExtension() {
+      return {
+        renderCenter: () => h('div', { className: 'au-segmented' },
+          h('button', { type: 'button', role: 'switch', className: 'au-switch is-on' }),
+          h('span', null, '桌面显示名')
+        ),
+      };
+    };
+  `;
+  assert.deepEqual(inspectExtensionClientAuGuardrails(cleanClient, 'client.js'), []);
+  const cleanCss = '.row.is-selected { background: var(--au-accent-soft); box-shadow: inset 2.5px 0 0 color-mix(in srgb, var(--au-accent) 55%, var(--au-line-strong)); }';
+  assert.deepEqual(inspectExtensionStyleAuGuardrails(cleanCss, 'styles.css'), []);
 });

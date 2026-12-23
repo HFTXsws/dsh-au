@@ -68,19 +68,17 @@ function panel(fetchImpl, snap = { self: { deviceId: 'self' }, remotes: [] }, op
   let descriptor;
   win.__ModuleLoader__ = { load(value) { descriptor = value; } };
   // Test-only component export; use the full bundle so even unrelated transport helpers remain real.
-  const patched = build().replace('          cycleWaitingSessionGlobal,', "          SidebarRecentSection, setRecentCollapsed, TodoCycleNotice: typeof TodoCycleNotice === 'function' ? TodoCycleNotice : null, cycleWaitingSessionGlobal,")
+  const patched = build().replace('          cycleWaitingSessionGlobal,', "          SidebarRecentSection, setRecentCollapsed, GlobalToastViewport: typeof GlobalToastViewport === 'function' ? GlobalToastViewport : null, dismissGlobalToast: typeof dismissGlobalToast === 'function' ? dismissGlobalToast : null, cycleWaitingSessionGlobal,")
     .replace("return { name: 'dsh-au', inject, apply, mobile: mobileClient.helpers, shortcuts: shortcutHelpers };", 'return { ...todoClient.helpers, remoteWorkspaces: remoteWorkspacesClient.helpers };');
   new Function('window', 'document', 'navigator', 'localStorage', 'sessionStorage', 'fetch', 'CustomEvent', 'setInterval', 'clearInterval', patched)(
     win, doc, win.navigator, storage, storage, fetchImpl, Event, win.setInterval, win.clearInterval,
   );
-  // Native Toast is an external host UI boundary; inspect its visible text and simulate its completion callback.
-  const HostToast = () => null;
-  const helpers = descriptor.factory((id) => id === 'react' ? react
-    : id === '@deepseek-ai/dsh-client-ui-primitives' ? { Toast: HostToast } : {});
+  const helpers = descriptor.factory((id) => id === 'react' ? react : {});
   helpers.setRecentCollapsed(false);
+  helpers.dismissGlobalToast?.();
   const render = () => {
     cursor = 0;
-    const tree = options.toastOnly ? helpers.TodoCycleNotice?.() || null
+    const tree = options.toastOnly ? helpers.GlobalToastViewport?.() || null
       : helpers.SidebarRecentSection({ openSession() {}, useSelectedSession: () => selectedId });
     for (const effect of effects.splice(0)) effect();
     return tree;
@@ -90,7 +88,7 @@ function panel(fetchImpl, snap = { self: { deviceId: 'self' }, remotes: [] }, op
       for (const child of tree) nodes(child, out);
     } else if (tree && typeof tree === 'object') {
       out.push(tree);
-      if (typeof tree.type === 'function' && tree.type !== HostToast) {
+      if (typeof tree.type === 'function') {
         nodes(tree.type(tree.props), out);
       }
       nodes(tree.props?.children, out);
@@ -101,7 +99,7 @@ function panel(fetchImpl, snap = { self: { deviceId: 'self' }, remotes: [] }, op
     if (Array.isArray(node)) return node.map(text).join('');
     if (typeof node === 'string') return node;
     if (node && typeof node === 'object') {
-      if (typeof node.type === 'function' && node.type !== HostToast) {
+      if (typeof node.type === 'function') {
         return text(node.type(node.props));
       }
       return text(node.props?.children);
@@ -110,7 +108,12 @@ function panel(fetchImpl, snap = { self: { deviceId: 'self' }, remotes: [] }, op
   };
   return {
     helpers, win, render, postedMessages,
-    toastText: () => nodes(render()).find((node) => node.type === HostToast)?.props.text || '',
+    toastNodes: () => nodes(render()).filter((node) => typeof node.props?.className === 'string' && node.props.className.split(/\s+/).includes('dsh-au-global-toast')),
+    toastText: () => {
+      const msg = nodes(render()).find((node) => node.props?.className === 'dsh-au-global-toast-msg');
+      return msg ? text(msg) : '';
+    },
+    toastCloseButton: () => nodes(render()).find((node) => node.props?.className === 'dsh-au-global-toast-close') || null,
     select: (sessionId) => { selectedId = sessionId; },
     selectedCards: () => nodes(render()).filter((node) => node.type === 'div' && node.props?.className === 'dsh-au-recent-item' && node.props['aria-current'] === 'page' && node.props['data-selected'] === 'true'),
     selectedText: () => nodes(render()).filter((node) => node.type === 'div' && node.props?.className === 'dsh-au-recent-item' && node.props['aria-current'] === 'page' && node.props['data-selected'] === 'true').map(text),
@@ -127,18 +130,20 @@ function panel(fetchImpl, snap = { self: { deviceId: 'self' }, remotes: [] }, op
   };
 }
 
-test('cycling an empty confirmed list shows one native toast even with the TODO panel closed', async (t) => {
+test('cycling an empty confirmed list shows one bottom-right global toast even with the TODO panel closed', async (t) => {
   const ui = panel(async () => json(response([])), undefined, { toastOnly: true });
   t.after(ui.dispose);
   ui.helpers.setRecentCollapsed(true); ui.render();
   assert.equal(await ui.helpers.cycleWaitingSessionGlobal(), false);
   assert.equal(ui.toastText(), '当前没有待确认的对话');
-  const oldDone = ui.render().props.onDone;
+  assert.equal(ui.toastNodes().length, 1);
+  const oldClose = ui.toastCloseButton()?.props.onClick;
+  assert.equal(typeof oldClose, 'function');
   assert.equal(await ui.helpers.cycleWaitingSessionGlobal(), false);
   assert.equal(ui.toastText(), '当前没有待确认的对话');
-  oldDone();
-  assert.equal(ui.toastText(), '当前没有待确认的对话', 'an older toast timeout must not clear the newer hint');
-  ui.render().props.onDone();
+  oldClose();
+  assert.equal(ui.toastText(), '当前没有待确认的对话', 'an older toast close callback must not clear the newer hint');
+  ui.toastCloseButton()?.props.onClick();
   assert.equal(ui.toastText(), '');
 });
 

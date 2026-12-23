@@ -260,7 +260,231 @@
       void callApi('reportRouteChange', { ...payload, documentId: DOCUMENT_INSTANCE_ID, clientId: CLIENT_INSTANCE_ID }).catch(() => {});
     }
 
+    // 全仓唯一右下角全局 Toast 通知总线：所有非阻塞悬浮提示、带操作按钮的状态提醒均复用此入口，
+    // 禁止在其他模块另起炉灶（如右上角悬浮胶囊、重复右下角 Toast、宿主居中原生 Toast 或 window.alert）。
+    const GLOBAL_TOAST_MESSAGE_TYPE = 'dsh-au:show-global-toast';
+    const GLOBAL_TOAST_DEFAULT_DURATION_MS = {
+      ok: 4000,
+      info: 3600,
+      warn: 6000,
+      error: 6000,
+    };
+
+    function normalizeGlobalToastStatus(rawStatus) {
+      const s = String(rawStatus || '').trim().toLowerCase();
+      if (s === 'ok' || s === 'success') return 'ok';
+      if (s === 'warn' || s === 'warning') return 'warn';
+      if (s === 'error' || s === 'err' || s === 'danger') return 'error';
+      if (s === 'info' || s === 'busy' || s === 'loading') return 'info';
+      return 'info';
+    }
+
+    const globalToastStore = {
+      snapshot: null,
+      seq: 0,
+      timer: null,
+      listeners: new Set(),
+    };
+
+    function emitGlobalToastSnapshot() {
+      for (const listener of [...globalToastStore.listeners]) {
+        try { listener(globalToastStore.snapshot); } catch {}
+      }
+    }
+
+    function clearGlobalToastTimer() {
+      if (globalToastStore.timer) {
+        const cancel = typeof window !== 'undefined' && typeof window.clearTimeout === 'function'
+          ? window.clearTimeout.bind(window)
+          : clearTimeout;
+        try { cancel(globalToastStore.timer); } catch {}
+        globalToastStore.timer = null;
+      }
+    }
+
+    function dismissGlobalToast(targetIdOrSeq) {
+      const cur = globalToastStore.snapshot;
+      if (!cur) return;
+      if (targetIdOrSeq !== undefined && targetIdOrSeq !== null && targetIdOrSeq !== '') {
+        const matchesSeq = typeof targetIdOrSeq === 'number' && cur.seq === targetIdOrSeq;
+        const matchesId = typeof targetIdOrSeq === 'string' && cur.id === targetIdOrSeq;
+        if (!matchesSeq && !matchesId) return;
+      }
+      clearGlobalToastTimer();
+      globalToastStore.snapshot = null;
+      emitGlobalToastSnapshot();
+    }
+
+    /**
+     * 在页面右下角展示统一全局 Toast。
+     * 支持 `showGlobalToast('消息')`、`showGlobalToast('标题', '详情', 'warn')`
+     * 或 `showGlobalToast({ id, title, message, status, tone, durationMs, action })`。
+     * 传 `durationMs: 0` 可保持常驻直至手动关闭或调用 `dismissGlobalToast`。
+     */
+    function showGlobalToast(input, fallbackMessage, fallbackStatus) {
+      let opts;
+      if (typeof input === 'string') {
+        if (typeof fallbackMessage === 'string' && fallbackMessage) {
+          opts = { title: input, message: fallbackMessage, status: fallbackStatus || 'info' };
+        } else {
+          opts = { title: '', message: input, status: fallbackStatus || (typeof fallbackMessage === 'string' ? fallbackMessage : 'info') };
+        }
+      } else if (input && typeof input === 'object') {
+        opts = input;
+      } else {
+        dismissGlobalToast();
+        return null;
+      }
+
+      const title = typeof opts.title === 'string' ? opts.title.trim() : '';
+      const message = typeof opts.message === 'string'
+        ? opts.message.trim()
+        : (typeof opts.text === 'string' ? opts.text.trim() : '');
+      if (!title && !message) {
+        dismissGlobalToast();
+        return null;
+      }
+
+      const status = normalizeGlobalToastStatus(opts.status ?? opts.tone ?? 'info');
+      const durationMs = typeof opts.durationMs === 'number' && Number.isFinite(opts.durationMs)
+        ? opts.durationMs
+        : GLOBAL_TOAST_DEFAULT_DURATION_MS[status];
+
+      // 受控远端 iframe 不在内部再叠一套 Toast，透传给外层控制端统一在主窗口右下角渲染。
+      if (isControlledFrame() && !opts.action && typeof window !== 'undefined' && window.top && window.top !== window) {
+        try {
+          window.top.postMessage({
+            source: 'dsh-au',
+            type: GLOBAL_TOAST_MESSAGE_TYPE,
+            payload: { id: opts.id || '', title, message, status, durationMs },
+          }, '*');
+          return null;
+        } catch {}
+      }
+
+      clearGlobalToastTimer();
+      globalToastStore.seq += 1;
+      const seq = globalToastStore.seq;
+      const next = {
+        seq,
+        id: typeof opts.id === 'string' && opts.id ? opts.id : `toast-${seq}-${Date.now()}`,
+        status,
+        title,
+        message,
+        action: opts.action && typeof opts.action === 'object' && opts.action.label ? opts.action : null,
+        durationMs,
+      };
+      globalToastStore.snapshot = next;
+      emitGlobalToastSnapshot();
+
+      if (durationMs > 0) {
+        const schedule = typeof window !== 'undefined' && typeof window.setTimeout === 'function'
+          ? window.setTimeout.bind(window)
+          : (typeof setTimeout === 'function' ? setTimeout : null);
+        if (schedule) {
+          globalToastStore.timer = schedule(() => {
+            globalToastStore.timer = null;
+            dismissGlobalToast(seq);
+          }, durationMs);
+          if (typeof globalToastStore.timer?.unref === 'function') {
+            globalToastStore.timer.unref();
+          }
+        }
+      }
+      return next;
+    }
+
+    function getGlobalToastSnapshot() {
+      return globalToastStore.snapshot;
+    }
+
+    function subscribeGlobalToast(listener) {
+      if (typeof listener !== 'function') return () => {};
+      globalToastStore.listeners.add(listener);
+      return () => {
+        globalToastStore.listeners.delete(listener);
+      };
+    }
+
+    function getGlobalToastIconGlyph(status) {
+      if (status === 'ok') return '✓';
+      if (status === 'info') return 'i';
+      return '!';
+    }
+
+    /** 渲染单条右下角全局 Toast 卡片（支持多语义色、可选操作按钮与关闭键）。 */
+    function renderGlobalToastCard(toast, onClose) {
+      if (!toast) return null;
+      const status = normalizeGlobalToastStatus(toast.status || 'ok');
+      const isAlert = status === 'warn' || status === 'error';
+      const action = toast.action && typeof toast.action === 'object' && toast.action.label ? toast.action : null;
+      const actionDataAttrs = action?.dataAttrs && typeof action.dataAttrs === 'object' ? action.dataAttrs : {};
+      return h('div', {
+        key: toast.id || `toast-${toast.seq || 0}`,
+        className: `dsh-au-global-toast is-${status}`,
+        role: isAlert ? 'alert' : 'status',
+        'aria-live': 'polite',
+        'data-toast-id': toast.id || '',
+        ...(toast.dataAttrs && typeof toast.dataAttrs === 'object' ? toast.dataAttrs : {}),
+      },
+        h('span', {
+          className: 'dsh-au-global-toast-icon',
+          'aria-hidden': 'true',
+        }, getGlobalToastIconGlyph(status)),
+        h('div', { className: 'dsh-au-global-toast-body' },
+          toast.title
+            ? h('div', { className: 'dsh-au-global-toast-title' }, toast.title)
+            : null,
+          toast.message
+            ? h('div', { className: 'dsh-au-global-toast-msg' }, toast.message)
+            : null,
+          action
+            ? h('div', { className: 'dsh-au-global-toast-actions' },
+                h('button', {
+                  type: 'button',
+                  className: 'dsh-au-global-toast-action',
+                  title: action.title || action.label,
+                  ...actionDataAttrs,
+                  onClick: () => {
+                    try { action.onClick?.(); } catch {}
+                  },
+                }, action.label)
+              )
+            : null
+        ),
+        h('button', {
+          type: 'button',
+          className: 'dsh-au-global-toast-close',
+          'aria-label': '关闭提示',
+          onClick: () => {
+            if (typeof onClose === 'function') onClose(toast);
+            else dismissGlobalToast(toast.seq ?? toast.id);
+          },
+        }, '×')
+      );
+    }
+
+    /** 独立订阅渲染器（供非 Shell 测试或独立视图复用同一右下角 Toast 卡片）。 */
+    function GlobalToastViewport() {
+      const [toast, setToast] = useState(getGlobalToastSnapshot);
+      useEffect(() => {
+        const unsubscribe = subscribeGlobalToast(setToast);
+        setToast(getGlobalToastSnapshot());
+        return unsubscribe;
+      }, []);
+      if (!toast) return null;
+      return h('div', { className: 'dsh-au-global-toast-stack' },
+        renderGlobalToastCard(toast, () => dismissGlobalToast(toast.seq ?? toast.id))
+      );
+    }
+
+    if (typeof window !== 'undefined') {
+      try {
+        window.__dshAuShowToast = showGlobalToast;
+        window.__dshAuDismissToast = dismissGlobalToast;
+      } catch {}
+    }
+
     // 模块执行时立即尝试挂载剪贴板补丁，保证首屏交互前剪贴板可用
     installClipboardPolyfill();
-
 

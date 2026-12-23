@@ -98,52 +98,6 @@
        {
         "t": "button",
         "p": {
-         "className": "dsh-au-wb-navbtn active",
-         "key": "nav-fav",
-         "onClick": "[fn]",
-         "type": "button"
-        },
-        "c": [
-         {
-          "t": "span",
-          "p": {
-           "className": "dsh-au-nav-main"
-          },
-          "c": [
-           {
-            "t": "span",
-            "p": {
-             "className": "dsh-au-nav-icon",
-             "key": "icon"
-            },
-            "c": {
-             "t": "StarIcon",
-             "p": {},
-             "c": null
-            }
-           },
-           {
-            "t": "span",
-            "p": {
-             "className": "dsh-au-nav-label",
-             "key": "label"
-            },
-            "c": "常用收藏"
-           }
-          ]
-         },
-         {
-          "t": "span",
-          "p": {
-           "className": "dsh-au-nav-count"
-          },
-          "c": "3"
-         }
-        ]
-       },
-       {
-        "t": "button",
-        "p": {
          "className": "dsh-au-wb-navbtn ",
          "key": "nav-services",
          "onClick": "[fn]",
@@ -236,6 +190,52 @@
        {
         "t": "button",
         "p": {
+         "className": "dsh-au-wb-navbtn active",
+         "key": "nav-fav",
+         "onClick": "[fn]",
+         "type": "button"
+        },
+        "c": [
+         {
+          "t": "span",
+          "p": {
+           "className": "dsh-au-nav-main"
+          },
+          "c": [
+           {
+            "t": "span",
+            "p": {
+             "className": "dsh-au-nav-icon",
+             "key": "icon"
+            },
+            "c": {
+             "t": "StarIcon",
+             "p": {},
+             "c": null
+            }
+           },
+           {
+            "t": "span",
+            "p": {
+             "className": "dsh-au-nav-label",
+             "key": "label"
+            },
+            "c": "常用扩展"
+           }
+          ]
+         },
+         {
+          "t": "span",
+          "p": {
+           "className": "dsh-au-nav-count"
+          },
+          "c": "3"
+         }
+        ]
+       },
+       {
+        "t": "button",
+        "p": {
          "className": "dsh-au-wb-navbtn ",
          "key": "nav-all",
          "onClick": "[fn]",
@@ -266,7 +266,7 @@
              "className": "dsh-au-nav-label",
              "key": "label"
             },
-            "c": "全部菜单指令"
+            "c": "扩展脚本管理"
            }
           ]
          },
@@ -407,9 +407,31 @@
              "t": "span",
              "p": {
               "className": "dsh-au-card-id",
-              "key": "id"
+              "key": "id",
+              "style": {
+               "display": "inline-flex",
+               "alignItems": "center",
+               "gap": "6px"
+              }
              },
-             "c": "#11 · 基础"
+             "c": [
+              {
+               "t": "span",
+               "p": {
+                "key": "code"
+               },
+               "c": "#11 · 基础"
+              },
+              {
+               "t": "span",
+               "p": {
+                "className": "dsh-au-nav-custom-tag",
+                "key": "custom",
+                "title": "用户自定义注册的扩展脚本"
+               },
+               "c": "自定义"
+              }
+             ]
             },
             {
              "t": "button",
@@ -459,9 +481,31 @@
              "t": "span",
              "p": {
               "className": "dsh-au-card-id",
-              "key": "id"
+              "key": "id",
+              "style": {
+               "display": "inline-flex",
+               "alignItems": "center",
+               "gap": "6px"
+              }
              },
-             "c": "#45 · Cursor"
+             "c": [
+              {
+               "t": "span",
+               "p": {
+                "key": "code"
+               },
+               "c": "#45 · Cursor"
+              },
+              {
+               "t": "span",
+               "p": {
+                "className": "dsh-au-nav-custom-tag",
+                "key": "custom",
+                "title": "用户自定义注册的扩展脚本"
+               },
+               "c": "自定义"
+              }
+             ]
             },
             {
              "t": "button",
@@ -564,7 +608,7 @@
          "p": {
           "style": {
            "marginTop": "auto",
-           "borderTop": "1px solid #1f2637",
+           "borderTop": "1px solid var(--dsh-au-border, #1f2637)",
            "paddingTop": "10px"
           }
          },

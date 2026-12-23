@@ -515,3 +515,69 @@ test('selection binding observes existing open promises without publishing a rep
   assert.equal(settled[0].result, 'open');
   dispose();
 });
+
+test('coordinator resets completed cache for a device when its iframe unmounts or reloads with a new contentWindow', async () => {
+  const clock = scheduler();
+  const frames = { alpha: frame(), beta: frame() };
+  const coordinator = load().createRemoteSessionPreloadCoordinator({
+    findFrame: (deviceId) => frames[deviceId] || null,
+    now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer,
+  });
+  const plan = [
+    { deviceId: 'alpha', sessionId: 'sess-a', updatedAt: 999_950 },
+    { deviceId: 'beta', sessionId: 'sess-b', updatedAt: 999_900 },
+  ];
+  coordinator.updatePlan(plan);
+  coordinator.handleMessage({ source: frames.alpha.contentWindow, data: { source: 'dsh-au', type: 'frame-ready' } });
+  const reqA1 = frames.alpha.contentWindow.messages.at(-1);
+  assert.equal(reqA1.type, 'dsh-au:session-preload-request');
+  coordinator.handleMessage({ source: frames.alpha.contentWindow, data: { ...reqA1, source: 'dsh-au', type: 'dsh-au:session-preload-ready' } });
+  coordinator.handleMessage({ source: frames.beta.contentWindow, data: { source: 'dsh-au', type: 'frame-ready' } });
+  const reqB1 = frames.beta.contentWindow.messages.at(-1);
+  coordinator.handleMessage({ source: frames.beta.contentWindow, data: { ...reqB1, source: 'dsh-au', type: 'dsh-au:session-preload-ready' } });
+
+  // 模拟锁屏断开卸载 alpha（beta 保持原窗口不重置），再解锁恢复挂载全新的 alpha iframe
+  frames.alpha = null;
+  coordinator.updatePlan(plan);
+  frames.alpha = frame();
+  coordinator.handleMessage({ source: frames.alpha.contentWindow, data: { source: 'dsh-au', type: 'frame-ready' } });
+
+  // alpha 必须重新预加载；beta 保持已完成不重复发请求
+  assert.equal(frames.alpha.contentWindow.messages.filter((m) => m.type.endsWith('-request')).length, 1);
+  assert.equal(frames.beta.contentWindow.messages.filter((m) => m.type.endsWith('-request')).length, 1);
+
+  // 再模拟不经过 null 卸载、直接替换为新 contentWindow（如手动刷新/崩溃重载）
+  const reqA2 = frames.alpha.contentWindow.messages.at(-1);
+  coordinator.handleMessage({ source: frames.alpha.contentWindow, data: { ...reqA2, source: 'dsh-au', type: 'dsh-au:session-preload-ready' } });
+  frames.alpha = frame();
+  coordinator.handleMessage({ source: frames.alpha.contentWindow, data: { source: 'dsh-au', type: 'frame-ready' } });
+  assert.equal(frames.alpha.contentWindow.messages.filter((m) => m.type.endsWith('-request')).length, 1);
+  coordinator.dispose();
+});
+
+test('coordinator backs off device on catalog-not-ready so rapid frame events do not exhaust retry budget before catalog-ready', async () => {
+  const clock = scheduler();
+  const remote = frame();
+  const coordinator = load().createRemoteSessionPreloadCoordinator({
+    findFrame: () => remote,
+    now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer,
+  });
+  coordinator.updatePlan([{ deviceId: 'remote', sessionId: 'sess-1', updatedAt: 999_999 }]);
+  coordinator.handleMessage({ source: remote.contentWindow, data: { source: 'dsh-au', type: 'frame-loaded' } });
+  assert.equal(remote.contentWindow.messages.filter((m) => m.type.endsWith('-request')).length, 1);
+  const first = remote.contentWindow.messages.at(-1);
+  coordinator.handleMessage({
+    source: remote.contentWindow,
+    data: { ...first, source: 'dsh-au', type: 'dsh-au:session-preload-skipped', reason: 'catalog-not-ready' },
+  });
+
+  // 退避期内紧接着收到 frame-ready 与快照，不应瞬间连发打满 3 次重试上限
+  coordinator.handleMessage({ source: remote.contentWindow, data: { source: 'dsh-au', type: 'frame-ready' } });
+  coordinator.handleMessage({ source: remote.contentWindow, data: { source: 'dsh-au', type: 'dsh-au:controlled-workspaces-snapshot' } });
+  assert.equal(remote.contentWindow.messages.filter((m) => m.type.endsWith('-request')).length, 1);
+
+  // 收到 catalog-ready 立即解除退避并重发
+  coordinator.handleMessage({ source: remote.contentWindow, data: { source: 'dsh-au', type: 'dsh-au:session-preload-catalog-ready', deviceId: 'remote' } });
+  assert.equal(remote.contentWindow.messages.filter((m) => m.type.endsWith('-request')).length, 2);
+  coordinator.dispose();
+});

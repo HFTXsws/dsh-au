@@ -8,12 +8,31 @@
       return route.online !== false && route.status !== 'offline' && route.status !== 'needs_auth';
     }
 
+    /** 仅放行已探活且就绪的 DSH 路由进入后台预加载；若处于 status_miss 的 unknown 态，须已持有验证过的 DSH 身份（instanceId/hostname）才允许，防止把未确认外部网页挂进隐藏 iframe。 */
+    function isConfirmedPreloadRoute(route) {
+      if (!route?.id || route.probeCompleted !== true || !isRouteReady(route)) return false;
+      if (route.status !== 'unknown') return true;
+      return Boolean(route.instanceId || route.hostname);
+    }
+
+    function getRouteRttMs(route) {
+      const rtt = Number(route?.rttMs);
+      return Number.isFinite(rtt) && rtt >= 0 ? rtt : Infinity;
+    }
+
+    let activePreferredRoutesMap = null;
+    function setPreferredDeviceRoutes(map) {
+      activePreferredRoutesMap = map || null;
+    }
+
     /** 所有设备视图共用同一选路排序，避免“当前优选”与连接列表相互矛盾。 */
     function sortRoutesByPreference(routes) {
       return [...routes].sort((a, b) => {
         const readyDiff = Number(isRouteReady(b)) - Number(isRouteReady(a));
         if (readyDiff !== 0) return readyDiff;
-        return getRouteTransportRank(b) - getRouteTransportRank(a);
+        const rankDiff = getRouteTransportRank(b) - getRouteTransportRank(a);
+        if (rankDiff !== 0) return rankDiff;
+        return getRouteRttMs(a) - getRouteRttMs(b);
       });
     }
 
@@ -42,18 +61,118 @@
     }
 
     function selectRouteForCurrentAccess(routes, accessTransport = 'local') {
-      const ready = routes.filter(isRouteReady);
+      // 通过 arguments[2] 读取可选滞回选项，保持原 2 参函数签名向后兼容。
+      const options = arguments.length >= 3 && arguments[2] && typeof arguments[2] === 'object' ? arguments[2] : {};
+      const list = Array.isArray(routes) ? routes : [];
+      const ready = list.filter(isRouteReady);
       // 只要已有明确探活成功的路由，就不允许尚未完成探活（status === 'unknown'）的路由抢占当前已连通通道，避免冷启动或重连时无谓抖动。
       const confirmedReady = ready.filter((item) => item.status && item.status !== 'unknown');
       const candidates = confirmedReady.length > 0 ? confirmedReady : ready;
       const preference = accessTransport === 'lan'
         ? ['lan', 'ipv6', 'tunnel']
         : accessTransport === 'ipv6' ? ['ipv6', 'tunnel'] : accessTransport === 'tunnel' ? ['tunnel'] : ['lan', 'ipv6', 'tunnel'];
+      let bestRoute = null;
       for (const transport of preference) {
-        const route = candidates.find((item) => (item.transport || item.kind) === transport);
-        if (route) return route;
+        const matched = candidates.filter((item) => (item.transport || item.kind) === transport);
+        if (matched.length > 0) {
+          matched.sort((a, b) => getRouteRttMs(a) - getRouteRttMs(b));
+          bestRoute = matched[0];
+          break;
+        }
       }
-      return sortRoutesByPreference(routes)[0] || null;
+      const preferredRouteId = typeof options?.preferredRouteId === 'string' ? options.preferredRouteId.trim() : '';
+      if (preferredRouteId && bestRoute && bestRoute.id !== preferredRouteId) {
+        const preferredRoute = candidates.find((item) => item?.id === preferredRouteId)
+          || ready.find((item) => item?.id === preferredRouteId)
+          || null;
+        if (preferredRoute && isRouteReady(preferredRoute)) {
+          const prefTransport = preferredRoute.transport || preferredRoute.kind;
+          if (preference.includes(prefTransport) && getRouteTransportRank(preferredRoute) >= getRouteTransportRank(bestRoute)) {
+            return preferredRoute;
+          }
+        }
+      }
+      return bestRoute || sortRoutesByPreference(list)[0] || null;
+    }
+
+    /** 剥离 URL 中的账号密码并校验必须为 http/https 协议，非法或非 http(s) 地址返回空串。 */
+    function stripUrlCredentials(rawUrl) {
+      if (typeof rawUrl !== 'string') return '';
+      const trimmed = rawUrl.trim();
+      if (!trimmed) return '';
+      try {
+        const parsed = new URL(trimmed);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+        parsed.username = '';
+        parsed.password = '';
+        return parsed.href;
+      } catch {
+        return '';
+      }
+    }
+
+    /** 按优选排序收集设备全部非 local 路由的纯净 URL 并去重（可选将首选 targetUrl 置顶）。 */
+    function buildDeviceCandidateUrls(device, preferredTargetUrl = '') {
+      const urls = [];
+      const seen = new Set();
+      const add = (raw) => {
+        const clean = stripUrlCredentials(raw);
+        if (!clean || seen.has(clean)) return;
+        seen.add(clean);
+        urls.push(clean);
+      };
+      if (preferredTargetUrl) add(preferredTargetUrl);
+      const sorted = sortRoutesByPreference(Array.isArray(device?.routes) ? device.routes : []);
+      for (const route of sorted) {
+        if (!route || route.type === 'local' || route.transport === 'local' || route.kind === 'local') continue;
+        add(getRouteTargetUrl(route, true) || route.originUrl || route.url || '');
+      }
+      return urls;
+    }
+
+    /** 为纯净 URL 附加 #dsh_au_session= hash 参数（保留其他非冲突 hash 片段）。 */
+    function appendSessionHashToUrl(cleanUrl, sessionId = '') {
+      const base = stripUrlCredentials(cleanUrl);
+      if (!base) return '';
+      const cleanSid = typeof sessionId === 'string' ? sessionId.trim() : '';
+      if (!cleanSid) return base;
+      try {
+        const parsed = new URL(base);
+        const rawHash = parsed.hash ? parsed.hash.replace(/^#/, '') : '';
+        const kept = rawHash
+          ? rawHash.split('&').filter((part) => part && part !== 'dsh_au_session' && !part.startsWith('dsh_au_session='))
+          : [];
+        kept.push(`dsh_au_session=${encodeURIComponent(cleanSid)}`);
+        parsed.hash = `#${kept.join('&')}`;
+        return parsed.href;
+      } catch {
+        return base;
+      }
+    }
+
+    /** 从 URL hash 解析 dsh_au_session 参数，兼容 #dsh_au_session=... 与 &dsh_au_session=...，并返回清理后的 hash。 */
+    function parseSessionFromHash(rawHash = '') {
+      if (typeof rawHash !== 'string' || !rawHash) return { sessionId: '', cleanedHash: '' };
+      const body = rawHash.startsWith('#') ? rawHash.slice(1) : rawHash;
+      if (!body) return { sessionId: '', cleanedHash: '' };
+      let sessionId = '';
+      const kept = [];
+      for (const part of body.split('&')) {
+        if (!part) continue;
+        if (part === 'dsh_au_session') continue;
+        if (part.startsWith('dsh_au_session=')) {
+          const rawValue = part.slice('dsh_au_session='.length);
+          let decoded = rawValue;
+          try { decoded = decodeURIComponent(rawValue); } catch {}
+          if (!sessionId && decoded.trim()) sessionId = decoded.trim();
+          continue;
+        }
+        kept.push(part);
+      }
+      return {
+        sessionId,
+        cleanedHash: kept.length > 0 ? `#${kept.join('&')}` : '',
+      };
     }
 
     function getRouteTargetUrl(route, useDirectNavigation) {
@@ -106,6 +225,8 @@
      * 局域网发现与远端身份只补充单条已登记路径的运行状态，绝不创建或合并设备。
      */
     function buildManualDeviceViews(self, definitions, remotes, accessTransport = 'local') {
+      // 通过 arguments[4] 读取可选 preferredRoutes，保持原 4 参函数签名向后兼容。
+      const preferredRoutes = arguments.length >= 5 ? arguments[4] : activePreferredRoutesMap;
       const runtimeByRouteId = new Map((remotes || []).map((route) => [route.id, route]));
       const statusRank = { error: 6, waiting: 5, busy: 4, done: 3, idle: 2, unknown: 1, needs_auth: 1, offline: 0 };
       return (definitions || []).map((definition) => {
@@ -147,7 +268,10 @@
         });
         const routesByPreference = sortRoutesByPreference(routes);
         const connectable = routesByPreference.filter((route) => route.type !== 'local' && route.transport !== 'local');
-        const selectedRoute = selectRouteForCurrentAccess(connectable, accessTransport);
+        const preferredRouteId = preferredRoutes instanceof Map
+          ? (preferredRoutes.get(definition.id) || '')
+          : (preferredRoutes && typeof preferredRoutes === 'object' ? (preferredRoutes[definition.id] || '') : '');
+        const selectedRoute = selectRouteForCurrentAccess(connectable, accessTransport, { preferredRouteId });
         const status = [...routesByPreference].sort((left, right) => (statusRank[right.status] ?? 0) - (statusRank[left.status] ?? 0))[0]?.status || 'offline';
         const typeSummary = [...new Set(routes.map((route) => formatRouteBadge(route)))].join(' · ');
         const useDirectNavigation = accessTransport !== 'local';
@@ -343,4 +467,3 @@
 
       return '';
     }
-

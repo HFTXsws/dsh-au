@@ -12,9 +12,10 @@
     const modelShortcutsStore = {
       snapshot: { enabled: false, binding: DEFAULT_MODEL_SHORTCUT_BINDING, slots: Array(9).fill(null), loaded: false, busy: false, error: '' },
       listeners: new Set(),
+      dragging: false,
     };
     const modelShortcutPopup = {
-      snapshot: { open: false, loading: false, selecting: false, error: '', catalog: null, target: null },
+      snapshot: { open: false, loading: false, selecting: false, editing: false, error: '', catalog: null, target: null },
       listeners: new Set(),
     };
     let modelShortcutCtx = null;
@@ -56,7 +57,7 @@
       }
     }
 
-    async function saveModelShortcuts(patch) {
+    async function saveModelShortcuts(patch, { closePopup = true } = {}) {
       if (modelShortcutsStore.snapshot.busy) throw new Error('模型快捷配置正在保存，请稍候');
       publishModelShortcuts({ busy: true, error: '' });
       try {
@@ -68,7 +69,7 @@
         const res = await callApi('saveModelShortcuts', patch);
         if (!res?.ok || !res.modelShortcuts) throw new Error(res?.error || '保存模型快捷配置失败');
         publishModelShortcuts({ ...res.modelShortcuts, loaded: true, busy: false, error: '' });
-        closeModelShortcutPopup();
+        if (closePopup) closeModelShortcutPopup();
         return modelShortcutsStore.snapshot;
       } catch (error) {
         publishModelShortcuts({ busy: false, error: error.message || '保存模型快捷配置失败' });
@@ -117,6 +118,7 @@
 
     function closeModelShortcutPopup() {
       ++modelShortcutGeneration;
+      modelShortcutsStore.dragging = false;
       for (const [requestId, pending] of modelShortcutRequests) {
         window.clearTimeout(pending.timer);
         modelShortcutRequests.delete(requestId);
@@ -127,7 +129,17 @@
         modelShortcutFrameProbes.delete(probeId);
         pending.reject(new Error('当前设备或模型列表已改变，请重试'));
       }
-      publishModelShortcutPopup({ open: false, loading: false, selecting: false, error: '', catalog: null, target: null });
+      publishModelShortcutPopup({ open: false, loading: false, selecting: false, editing: false, error: '', catalog: null, target: null });
+    }
+
+    function setModelShortcutPopupEditing(next) {
+      if (!modelShortcutPopup.snapshot.open) return;
+      const nextEditing = Boolean(next);
+      if (!nextEditing && !modelShortcutsStore.snapshot.enabled) {
+        closeModelShortcutPopup();
+        return;
+      }
+      publishModelShortcutPopup({ editing: nextEditing, error: '' });
     }
 
     /** 舞台只提供当前那一个 iframe；后台预加载设备不能成为选模目标。 */
@@ -301,7 +313,7 @@
       return new Promise((resolve, reject) => {
         const timer = window.setTimeout(() => {
           modelShortcutRequests.delete(requestId);
-          reject(new Error('当前设备未响应模型请求，请确认该设备已安装新版 DSH AU'));
+          reject(new Error('当前设备未响应模型请求，请确认该设备已安装新版 dsh-au'));
         }, 6000);
         modelShortcutRequests.set(requestId, { frameWindow: target.frameWindow, resolve, reject, timer });
         try {
@@ -328,14 +340,14 @@
           target.sessionId = catalog.sessionId;
           return catalog;
         }
-        if (!peer.sessionId) throw new Error('旧远端未提供当前可见会话，请更新该设备的 DSH AU');
+        if (!peer.sessionId) throw new Error('旧远端未提供当前可见会话，请更新该设备的 dsh-au');
         if (!target.routeId) throw new Error('当前远端通路未就绪，请重新进入设备');
         target.remoteProtocol = 'native';
         target.sessionId = peer.sessionId;
         const result = await callApi('getRemoteModelCatalog', { deviceId: target.deviceId, routeId: target.routeId });
         assertModelShortcutTarget(target);
         if (!result?.ok) throw new Error(result?.error || '远端原生模型目录不可用');
-        if (!result.catalog) throw new Error('本机 DSH AU 尚未载入远端选模接口，请重载插件或重启本机 DSH');
+        if (!result.catalog) throw new Error('本机 dsh-au 尚未载入远端选模接口，请重载插件或重启本机 DSH');
         // 全局 default 不是该会话的当前选择，旧桥未返回时不冒称当前模型。
         return flattenModelShortcutCatalog({ ...result.catalog, current: null }, target.sessionId);
       }
@@ -351,7 +363,7 @@
     async function openModelShortcutPopup() {
       if (modelShortcutPopup.snapshot.open) { closeModelShortcutPopup(); return; }
       const generation = ++modelShortcutGeneration;
-      publishModelShortcutPopup({ open: true, loading: true, error: '', catalog: null, target: null });
+      publishModelShortcutPopup({ open: true, loading: true, editing: false, error: '', catalog: null, target: null });
       try {
         const config = await loadModelShortcuts();
         if (generation !== modelShortcutGeneration) return;
@@ -368,7 +380,7 @@
     /** 检查可用性之后才调用 select；失败、空槽或会话变化绝不自动改选其它模型。 */
     async function selectModelShortcutNumber(number) {
       const popup = modelShortcutPopup.snapshot;
-      if (!popup.open || popup.loading || popup.selecting) return false;
+      if (!popup.open || popup.loading || popup.selecting || popup.editing) return false;
       const selection = modelShortcutsStore.snapshot.slots[number - 1];
       if (!selection) { publishModelShortcutPopup({ error: `编号 ${number} 未配置模型` }); return false; }
       const row = configuredModelShortcutRows(modelShortcutsStore.snapshot.slots, popup.catalog).find((item) => item.number === number);
@@ -393,7 +405,7 @@
             sessionId: target.sessionId, selection: next });
           if (result?.ok && (!result.selected || result.selected.provider !== next.provider || result.selected.model !== next.model
             || (next.reasoningEffort && result.selected.reasoningEffort !== next.reasoningEffort))) {
-            throw new Error('本机远端选模接口未返回有效回执，请重载 DSH AU 后重试');
+            throw new Error('本机远端选模接口未返回有效回执，请重载 dsh-au 后重试');
           }
         } else if (target.frameWindow) {
           result = await requestFrameModelShortcut(target, 'select', { sessionId: target.sessionId, selection: next });
@@ -422,6 +434,14 @@
     function consumeModelShortcutKey(event) {
       if (shortcutStore.recording || event.isComposing || event.repeat) return false;
       if (modelShortcutPopup.snapshot.open) {
+        if (modelShortcutPopup.snapshot.editing) {
+          if (modelShortcutsStore.dragging) return false;
+          if (event.code === 'Escape' && typeof document !== 'undefined' && document.querySelector?.('.dsh-au-select-menu')) return false;
+          if (event.code === 'Escape') {
+            event.preventDefault(); event.stopImmediatePropagation?.(); setModelShortcutPopupEditing(false); return true;
+          }
+          return false;
+        }
         if (event.code === 'Escape') {
           event.preventDefault(); event.stopImmediatePropagation?.(); closeModelShortcutPopup(); return true;
         }
@@ -490,7 +510,7 @@
       return new Promise((resolve, reject) => {
         const timer = window.setTimeout(() => {
           modelShortcutFrameProbes.delete(probeId);
-          reject(new Error('当前远端未提供可见会话或模型快捷键桥，请更新该设备的 DSH AU'));
+          reject(new Error('当前远端未提供可见会话或模型快捷键桥，请更新该设备的 dsh-au'));
         }, 2500);
         modelShortcutFrameProbes.set(probeId, { target, frameWindow: target.frameWindow,
           generation: modelShortcutGeneration, sessionId: '', resolve, reject, timer });
@@ -558,7 +578,7 @@
           });
           checkOverride();
         } catch {
-          publishModelShortcuts({ error: '宿主原生快捷键声明失败，远端可先更新 DSH AU 键盘桥' });
+          publishModelShortcuts({ error: '宿主原生快捷键声明失败，远端可先更新 dsh-au 键盘桥' });
         }
       };
       const offCatalog = shortcuts.catalog?.subscribe?.(checkOverride);
@@ -694,71 +714,99 @@
         return () => { if (previous?.isConnected) previous.focus?.(); };
       }, [popup.open]);
       if (!popup.open) return null;
+      const editing = Boolean(popup.editing);
       const rows = configuredModelShortcutRows(config.slots, popup.catalog);
       const onDialogKey = (event) => {
         if (event.code !== 'Tab') return;
-        const buttons = [...(dialog.current?.querySelectorAll('button:not(:disabled)') || [])];
-        if (!buttons.length) { event.preventDefault(); return; }
-        const index = buttons.indexOf(document.activeElement);
-        const next = event.shiftKey ? (index <= 0 ? buttons.length - 1 : index - 1) : (index + 1) % buttons.length;
-        event.preventDefault(); buttons[next].focus();
+        const focusables = [...(dialog.current?.querySelectorAll('button:not(:disabled), select:not(:disabled), input:not(:disabled), [tabindex="0"]:not(:disabled)') || [])];
+        if (!focusables.length) { event.preventDefault(); return; }
+        const index = focusables.indexOf(document.activeElement);
+        const next = event.shiftKey ? (index <= 0 ? focusables.length - 1 : index - 1) : (index + 1) % focusables.length;
+        event.preventDefault(); focusables[next].focus();
       };
       return h('div', { className: 'dsh-au-model-shortcut-overlay', onClick: (event) => {
-        if (event.target === event.currentTarget) closeModelShortcutPopup();
-      } }, h('section', { className: 'dsh-au-model-shortcut-dialog', role: 'dialog', 'aria-modal': true,
+        if (event.target === event.currentTarget && !shortcutStore.recording && !modelShortcutsStore.dragging) closeModelShortcutPopup();
+      } }, h('section', { className: 'dsh-au-model-shortcut-dialog', 'data-mode': editing ? 'settings' : 'select', role: 'dialog', 'aria-modal': true,
         'aria-labelledby': 'dsh-au-model-shortcut-title', tabIndex: -1, ref: dialog, onKeyDown: onDialogKey },
         h('div', { className: 'dsh-au-model-shortcut-head' },
           h('div', { className: 'dsh-au-model-shortcut-head-info' },
-            h('h3', { id: 'dsh-au-model-shortcut-title' }, '模型快捷切换'),
-            h('p', { className: 'dsh-au-model-shortcut-desc' }, '只切换当前正在看的对话。')
+            h('h3', { id: 'dsh-au-model-shortcut-title' }, editing ? '模型使用管理' : '模型快捷切换'),
+            h('p', { className: 'dsh-au-model-shortcut-desc' }, editing ? '管理 1–9 号快捷槽位，或切换标签按家族分配轻 / 中 / 重三档与默认模型。' : '只切换当前正在看的对话。')
           ),
           h('div', { className: 'dsh-au-model-shortcut-keyhints', 'aria-hidden': 'true' },
-            h('span', { className: 'dsh-au-model-shortcut-keyhint' },
-              h('kbd', null, '1–9'),
-              ' 选择'
-            ),
-            h('span', { className: 'dsh-au-model-shortcut-keyhint-dot' }, '·'),
-            h('span', { className: 'dsh-au-model-shortcut-keyhint' },
-              h('kbd', null, 'Esc'),
-              ' 关闭'
-            )
+            editing
+              ? [
+                  h('span', { key: 'drag', className: 'dsh-au-model-shortcut-keyhint' }, '拖动排序'),
+                  h('span', { key: 'dot', className: 'dsh-au-model-shortcut-keyhint-dot' }, '·'),
+                  h('span', { key: 'esc', className: 'dsh-au-model-shortcut-keyhint' }, h('kbd', null, 'Esc'), ' 返回'),
+                ]
+              : [
+                  h('span', { key: 'num', className: 'dsh-au-model-shortcut-keyhint' }, h('kbd', null, '1–9'), ' 选择'),
+                  h('span', { key: 'dot', className: 'dsh-au-model-shortcut-keyhint-dot' }, '·'),
+                  h('span', { key: 'esc', className: 'dsh-au-model-shortcut-keyhint' }, h('kbd', null, 'Esc'), ' 关闭'),
+                ]
           )
         ),
-        popup.loading ? h('div', { className: 'dsh-au-model-shortcut-status is-loading', role: 'status' },
-          h('span', { className: 'dsh-au-model-shortcut-pulse-dot', 'aria-hidden': 'true' }),
-          '正在读取当前设备的模型…'
-        ) : null,
-        !popup.loading && !rows.length ? h('p', { className: 'dsh-au-model-shortcut-status is-empty' }, '尚未配置模型，请到 DSH AU 设置中配置编号 1–9。') : null,
-        h('div', { className: 'dsh-au-model-shortcut-options', role: 'list' },
-          ...rows.map((row) => h('button', { type: 'button', key: row.number, className: 'dsh-au-model-shortcut-option',
-            disabled: popup.loading || popup.selecting, 'aria-disabled': !row.available || popup.loading || popup.selecting,
-            'aria-current': row.current ? 'true' : undefined,
-            'data-current': row.current ? 'true' : undefined,
-            'data-unavailable': row.available ? undefined : 'true',
-            'data-vendor': row.vendor,
-            onClick: () => { void selectModelShortcutNumber(row.number); } },
-            h('kbd', { className: 'dsh-au-model-shortcut-number' }, String(row.number)),
-            h('span', { className: 'dsh-au-model-shortcut-option-main' },
-              h('strong', null, row.label),
-              h('span', { className: 'dsh-au-model-shortcut-option-meta', title: `${row.providerLabel} / ${row.selection.model}` },
-                h('span', { className: 'dsh-au-model-shortcut-vendor-tag', 'data-vendor': row.vendor }, row.providerLabel),
-                row.reasoningLabel ? ` · ${row.reasoningLabel}` : '')
-            ),
-            h('span', { className: row.current ? 'dsh-au-model-shortcut-option-current' : 'dsh-au-model-shortcut-option-state' },
-              row.current
-                ? [h('span', { key: 'dot', className: 'dsh-au-model-shortcut-current-dot', 'aria-hidden': 'true' }), '当前']
-                : row.available ? '' : '不可用')))
-        ),
-        popup.selecting ? h('div', { className: 'dsh-au-model-shortcut-status is-loading', role: 'status' },
-          h('span', { className: 'dsh-au-model-shortcut-pulse-dot', 'aria-hidden': 'true' }),
-          '正在切换模型…'
-        ) : null,
-        popup.error ? h('p', { className: 'dsh-au-shortcut-error', role: 'alert' }, popup.error) : null,
+        editing
+          ? h('div', { className: 'dsh-au-model-shortcut-settings-body' },
+              typeof ModelShortcutSettingsGroup === 'function'
+                ? h(ModelShortcutSettingsGroup, { initialCatalog: popup.catalog, keepPopupOpen: true, compact: true })
+                : null
+            )
+          : [
+              popup.loading ? h('div', { key: 'loading', className: 'dsh-au-model-shortcut-status is-loading', role: 'status' },
+                h('span', { className: 'dsh-au-model-shortcut-pulse-dot', 'aria-hidden': 'true' }),
+                '正在读取当前设备的模型…'
+              ) : null,
+              !popup.loading && !rows.length ? h('p', { key: 'empty', className: 'dsh-au-model-shortcut-status is-empty' }, '尚未配置模型，可点击下方「设置」配置编号 1–9。') : null,
+              h('div', { key: 'options', className: 'dsh-au-model-shortcut-options', role: 'list' },
+                ...rows.map((row) => h('button', { type: 'button', key: row.number, className: 'dsh-au-model-shortcut-option',
+                  disabled: popup.loading || popup.selecting, 'aria-disabled': !row.available || popup.loading || popup.selecting,
+                  'aria-current': row.current ? 'true' : undefined,
+                  'data-current': row.current ? 'true' : undefined,
+                  'data-unavailable': row.available ? undefined : 'true',
+                  'data-vendor': row.vendor,
+                  onClick: () => { void selectModelShortcutNumber(row.number); } },
+                  h('kbd', { className: 'dsh-au-model-shortcut-number' }, String(row.number)),
+                  h('span', { className: 'dsh-au-model-shortcut-option-main' },
+                    h('strong', null, row.label),
+                    h('span', { className: 'dsh-au-model-shortcut-option-meta', title: `${row.providerLabel} / ${row.selection.model}` },
+                      h('span', { className: 'dsh-au-model-shortcut-vendor-tag', 'data-vendor': row.vendor }, row.providerLabel),
+                      row.reasoningLabel ? ` · ${row.reasoningLabel}` : '')
+                  ),
+                  row.current
+                    ? h('span', { className: 'dsh-au-model-shortcut-option-current' },
+                        h('span', { key: 'dot', className: 'dsh-au-model-shortcut-current-dot', 'aria-hidden': 'true' }),
+                        '当前'
+                      )
+                    : (!row.available
+                        ? h('span', { className: 'dsh-au-model-shortcut-option-state' }, '不可用')
+                        : null)))
+              ),
+              popup.selecting ? h('div', { key: 'selecting', className: 'dsh-au-model-shortcut-status is-loading', role: 'status' },
+                h('span', { className: 'dsh-au-model-shortcut-pulse-dot', 'aria-hidden': 'true' }),
+                '正在切换模型…'
+              ) : null,
+              popup.error ? h('p', { key: 'error', className: 'dsh-au-shortcut-error', role: 'alert' }, popup.error) : null,
+            ],
         h('div', { className: 'dsh-au-model-shortcut-foot' },
           h('span', { className: 'dsh-au-model-shortcut-foot-tip' },
-            popup.loading ? '正在同步模型清单…' : popup.selecting ? '正在切换会话模型…' : '按数字键直接切换'
+            editing
+              ? '修改后自动保存到本机配置'
+              : (popup.loading ? '正在同步模型清单…' : popup.selecting ? '正在切换会话模型…' : '按数字键直接切换')
           ),
-          h('button', { type: 'button', className: 'dsh-au-btn dsh-au-model-shortcut-close-btn', onClick: closeModelShortcutPopup }, '关闭 (Esc)')
+          h('div', { className: 'dsh-au-model-shortcut-foot-actions' },
+            editing
+              ? h('button', { type: 'button', className: 'dsh-au-btn primary dsh-au-model-shortcut-done-btn', onClick: () => setModelShortcutPopupEditing(false) },
+                  typeof AuManagedIcon === 'function' ? h(AuManagedIcon, { id: 'actionCheck', size: 14 }) : null,
+                  h('span', null, config.enabled ? '完成' : '完成并关闭')
+                )
+              : h('button', { type: 'button', className: 'dsh-au-btn dsh-au-model-shortcut-settings-btn', onClick: () => setModelShortcutPopupEditing(true) },
+                  typeof AuManagedIcon === 'function' ? h(AuManagedIcon, { id: 'settingGeneral', size: 14 }) : null,
+                  h('span', null, '设置')
+                ),
+            h('button', { type: 'button', className: 'dsh-au-btn dsh-au-model-shortcut-close-btn', onClick: closeModelShortcutPopup }, editing ? '关闭' : '关闭 (Esc)')
+          )
         )
       ));
     }
@@ -768,7 +816,7 @@
       configuredModelShortcutRows, flattenModelShortcutCatalog, modelShortcutNumberFromEvent,
       modelShortcutVendorTone,
       validateModelShortcutBinding, updateModelShortcutTarget, installModelShortcuts,
-      openModelShortcutPopup, closeModelShortcutPopup, selectModelShortcutNumber,
+      openModelShortcutPopup, closeModelShortcutPopup, setModelShortcutPopupEditing, selectModelShortcutNumber,
       consumeModelShortcutKey, loadModelShortcutCatalog, loadModelShortcuts, saveModelShortcuts,
       handleControlledModelShortcutRequest, ModelShortcutOverlay,
       modelShortcutFrameLoaded, modelShortcutFrameToken,

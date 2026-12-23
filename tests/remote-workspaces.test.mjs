@@ -2670,5 +2670,158 @@ test('tablet landscape (>1440px iPad & Android tablet) suppresses remote DSH wor
   }
 });
 
+test('decorateWorkspacePickerMenu adapts to DSH 0.3 searchRows menu: keeps groups on filtered subsets, cleans stale headings on empty search, and prevents flex-shrink collapse', () => {
+  const stylesSrc = readFileSync(new URL('../client/src/02-styles.js', import.meta.url), 'utf8');
+  const headingCssMatch = stylesSrc.match(/\.dsh-au-menu-ws-group-heading\s*\{([^}]*)\}/);
+  assert.ok(headingCssMatch, 'group heading CSS rule must exist');
+  assert.match(headingCssMatch[1], /flex:\s*0\s+0\s+auto/, 'group heading must set flex:0 0 auto so Menu viewport maxVisibleRows flex-column does not crush it to zero height');
+
+  const helpers = loadClientHelpers();
+  helpers.store.devices = [
+    { id: 'example-laptop', name: 'example-laptop', selectedRoute: { transport: 'lan', online: true } },
+  ];
+  const wsList = [
+    { workspaceId: 'local-1', title: 'demo-app', path: '/demo/local/demo-app' },
+    { workspaceId: 'local-2', title: 'other-repo', path: '/demo/local/other-repo' },
+    { workspaceId: 'dsh-au-remote-ws:example-laptop:ws-1', title: 'demo-app', path: 'example-laptop · /demo/remote/demo-app', rawPath: '/demo/remote/demo-app', __dshAuRemote: true, remoteDeviceId: 'example-laptop', remoteDeviceName: 'example-laptop' },
+    { workspaceId: 'dsh-au-ext-ws:demo-ext:ext-1', title: 'ext-board', path: 'ExtBoard', __dshAuExtWorkspace: true, extId: 'demo-ext', extTitle: 'DemoExt' },
+  ];
+  helpers.store.combinedWorkspaces = wsList;
+
+  function node(tag = 'div', className = '') {
+    return {
+      tagName: tag.toUpperCase(),
+      className,
+      attrs: {},
+      children: [],
+      parentElement: null,
+      textContent: '',
+      getAttribute(key) { return this.attrs[key] || ''; },
+      setAttribute(key, value) { this.attrs[key] = String(value); },
+      removeAttribute(key) { delete this.attrs[key]; },
+      insertBefore(child, reference) {
+        child.remove();
+        const index = reference ? this.children.indexOf(reference) : this.children.length;
+        this.children.splice(index >= 0 ? index : this.children.length, 0, child);
+        child.parentElement = this;
+      },
+      appendChild(child) { this.insertBefore(child, null); },
+      remove() {
+        if (this.parentElement) this.parentElement.children.splice(this.parentElement.children.indexOf(this), 1);
+        this.parentElement = null;
+      },
+      closest(sel) {
+        let p = this.parentElement;
+        while (p) {
+          if (sel.includes('itemWrap') && p.className?.includes('itemWrap')) return p;
+          p = p.parentElement;
+        }
+        return null;
+      },
+      querySelector(sel) {
+        for (const child of this.children) {
+          if (sel.includes('viewport') && child.className?.includes('viewport')) return child;
+          if (sel.includes('searchbox') && child.getAttribute?.('role') === 'searchbox') return child;
+          if (sel.includes('disambiguated') && child.className?.includes('disambiguated')) return child;
+          if (sel.includes('title') && child.className?.includes('title')) return child;
+          if (sel.includes('pathSuffix') && child.className?.includes('pathSuffix')) return child;
+          if (sel.includes('itemLabel') && child.className?.includes('itemLabel')) return child;
+          if (sel === '.dsh-au-menu-ws-badge' && child.className?.includes('dsh-au-menu-ws-badge')) return child;
+          const found = child.querySelector?.(sel);
+          if (found) return found;
+        }
+        return null;
+      },
+      querySelectorAll(sel) {
+        if (sel.includes(':scope > .dsh-au-menu-ws-group-heading')) {
+          return this.children.filter((child) => child.className === 'dsh-au-menu-ws-group-heading');
+        }
+        const descendants = this.children.flatMap((child) => [child, ...child.querySelectorAll(sel)]);
+        if (sel === '[role="menu"]') return descendants.filter((child) => child.getAttribute?.('role') === 'menu');
+        return descendants.filter((child) => child.tagName === 'BUTTON' && child.getAttribute?.('role') === 'menuitem');
+      },
+    };
+  }
+
+  // 模拟 DSH 0.3 MenuSurface + SearchField + searchRows[role="menu"] + viewport + footer 结构
+  const surface = node('div', '_4vYoSq_surface');
+  const searchInput = node('input', '_4vYoSq_input');
+  searchInput.setAttribute('role', 'searchbox');
+  searchInput.setAttribute('placeholder', '搜索工作区');
+  const searchRows = node('div', '_4vYoSq_searchRows');
+  searchRows.setAttribute('role', 'menu');
+  const viewport = node('div', '_4vYoSq_viewport');
+  const footer = node('div', '_4vYoSq_footer');
+  const addBtn = node('button');
+  addBtn.setAttribute('role', 'menuitem');
+  addBtn.textContent = '添加工作区…';
+  footer.appendChild(addBtn);
+  searchRows.appendChild(viewport);
+  searchRows.appendChild(footer);
+  surface.appendChild(searchInput);
+  surface.appendChild(searchRows);
+
+  const makeRow = (title, disambiguatedPath = '') => {
+    const wrap = node('div', '_4vYoSq_itemWrap');
+    const btn = node('button', '_4vYoSq_item');
+    btn.setAttribute('role', 'menuitem');
+    const itemLabel = node('span', '_4vYoSq_itemLabel');
+    if (disambiguatedPath) {
+      const dis = node('span', 'hcQeba_disambiguated');
+      dis.setAttribute('title', disambiguatedPath);
+      const t = node('span', 'hcQeba_title');
+      t.textContent = title;
+      const s = node('span', 'hcQeba_pathSuffix');
+      s.textContent = disambiguatedPath.split('/').slice(-2).join('/');
+      dis.appendChild(t);
+      dis.appendChild(s);
+      itemLabel.appendChild(dis);
+    } else {
+      itemLabel.textContent = title;
+    }
+    btn.appendChild(itemLabel);
+    wrap.appendChild(btn);
+    return { wrap, btn };
+  };
+
+  // 1. 模拟搜索过滤后只剩 2 个同名工作区（local-1 与 remote-1），且有 1 个扩展工作区未被包含（subset < combined.length）
+  const rLocal = makeRow('demo-app', '/demo/local/demo-app');
+  const rRemote = makeRow('demo-app', 'example-laptop · /demo/remote/demo-app');
+  viewport.appendChild(rLocal.wrap);
+  viewport.appendChild(rRemote.wrap);
+
+  const doc = {
+    querySelectorAll: (sel) => surface.querySelectorAll(sel),
+    createElement: (tag) => node(tag),
+  };
+  helpers.decorateWorkspacePickerMenu(doc);
+
+  let headings = viewport.querySelectorAll(':scope > .dsh-au-menu-ws-group-heading');
+  assert.deepEqual(headings.map((h) => h.textContent), ['本机', 'example-laptop · Lan'], 'filtered subset must still render computer group headings');
+  assert.equal(rLocal.btn.getAttribute('data-dsh-au-picker-workspace-id'), 'local-1');
+  assert.equal(rRemote.btn.getAttribute('data-dsh-au-picker-workspace-id'), 'dsh-au-remote-ws:example-laptop:ws-1');
+
+  // 2. 模拟搜索无结果（viewport 为空）：必须清理残留分组头与标记
+  rLocal.wrap.remove();
+  rRemote.wrap.remove();
+  helpers.decorateWorkspacePickerMenu(doc);
+  assert.equal(viewport.querySelectorAll(':scope > .dsh-au-menu-ws-group-heading').length, 0);
+  assert.equal(viewport.getAttribute('data-dsh-au-picker-groups'), '');
+
+  // 3. 清空搜索恢复全部（含 ext 工作区）：ext 工作区独立分组，不能混入本机
+  const rLocal1 = makeRow('demo-app', '/demo/local/demo-app');
+  const rLocal2 = makeRow('other-repo');
+  const rRemote1 = makeRow('demo-app', 'example-laptop · /demo/remote/demo-app');
+  const rExt1 = makeRow('ext-board');
+  viewport.appendChild(rLocal1.wrap);
+  viewport.appendChild(rLocal2.wrap);
+  viewport.appendChild(rRemote1.wrap);
+  viewport.appendChild(rExt1.wrap);
+  helpers.decorateWorkspacePickerMenu(doc);
+
+  headings = viewport.querySelectorAll(':scope > .dsh-au-menu-ws-group-heading');
+  assert.deepEqual(headings.map((h) => h.textContent), ['本机', 'example-laptop · Lan', 'DemoExt']);
+});
+
 
 

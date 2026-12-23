@@ -44,7 +44,7 @@ test('默认键位与图中的效果及新增动作一致，多一个修饰键�
     [key('Tab', { ctrl: true, shift: true }), 'device.previous.tab'],
     [key('Digit1', { alt: true }), 'settings.open'],
     [key('Digit2', { alt: true }), 'cloudSync.open'],
-    [key('Digit3', { alt: true }), 'gitStatus.open'],
+    [key('Digit4', { alt: true }), 'gitStatus.open'],
     [key('Digit9', { alt: true }), 'menu.open'],
     [key('Digit0', { alt: true }), 'services.open'],
     [key('Delete', { ctrl: true }), 'todo.cycle'],
@@ -247,9 +247,10 @@ test('设置页与外壳接入快捷键管理的关键源码', () => {
   assert.match(code, /event\.data\.type === SHORTCUT_ACTION_MESSAGE && event\.data\.action === 'settings\.open'/);
   assert.match(code, /event\.data\.type === SHORTCUT_ACTION_MESSAGE && event\.data\.action === 'cloudSync\.open'/);
   assert.match(code, /event\.data\.type === SHORTCUT_ACTION_MESSAGE && event\.data\.action === 'gitStatus\.open'/);
+  assert.match(code, /event\.data\.type === SHORTCUT_ACTION_MESSAGE && event\.data\.action === 'extModal\.open'/);
   assert.match(code, /event\.data\.type === SHORTCUT_ACTION_MESSAGE && event\.data\.action === 'menu\.open'/);
   assert.match(code, /event\.data\.type === SHORTCUT_ACTION_MESSAGE && event\.data\.action === 'services\.open'/);
-  assert.match(code, /tab !== 'fav' && tab !== 'services' && tab !== 'settings' && tab !== 'cloudSync' && tab !== 'gitStatus'/);
+  assert.match(code, /tab !== 'fav' && tab !== 'services' && tab !== 'settings' && tab !== 'cloudSync' && tab !== 'gitStatus' && tab !== 'extModal'/);
   assert.match(code, /findShortcutAction\(event\) !== 'todo\.cycle'/);
   assert.match(code, /findShortcutAction\(event\) !== 'todo\.toggle'/);
 });
@@ -277,4 +278,16 @@ test('设置页快捷键分区能渲染出每个动作一行，并显示当前�
   assert.match(text, /退出并重启 DSH/);
   assert.match(text, /Ctrl\+Alt\+F4|⌃⌥F4/);
   assert.match(text, /恢复默认/);
+});
+
+test('extModal.open 默认绑定 Alt+5（macOS 为 Ctrl+5）且可转发，不会被白名单丢弃', () => {
+  const { api: winApi } = loadShortcuts();
+  assert.equal(winApi.findShortcutAction(key('Digit5', { alt: true })), 'extModal.open');
+  const actionDef = winApi.SHORTCUT_ACTIONS.find((item) => item.id === 'extModal.open');
+  assert.equal(actionDef?.forward, true);
+
+  const { api: macApi } = loadShortcuts({
+    navigator: { platform: 'MacIntel', userAgent: 'Macintosh' },
+  });
+  assert.equal(macApi.findShortcutAction(key('Digit5', { ctrl: true })), 'extModal.open');
 });

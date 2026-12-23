@@ -1141,3 +1141,30 @@ test('DSH 0.3+ 本机优先通过 modelController.catalog() 读取模型目录�
   assert.equal(modelCtrlCalls, 1);
   assert.equal(res.catalog.groups[0].id, 'provider-a');
 });
+
+test('严格 Cordis Proxy 访问未注入的 modelController 不抛 without inject，安全回退到已注入的 sessionController', async () => {
+  const strictProxyCtx = new Proxy({}, {
+    get(_target, prop) {
+      if (prop === 'get') return () => undefined;
+      throw new Error(`cannot get property "${String(prop)}" without inject`);
+    },
+  });
+  let fallbackCalls = 0;
+  const service = createSessionHandoffService({
+    ctx: strictProxyCtx,
+    getSessionController: () => ({
+      modelCatalog: async () => {
+        fallbackCalls += 1;
+        return createBaseCatalog();
+      },
+    }),
+    runtimeBridge: {
+      getLocalDevice: () => ({ deviceId: 'dev-local', name: '本机' }),
+    },
+  });
+
+  const res = await service.getModelCatalog({ deviceId: 'local' });
+  assert.equal(res.ok, true);
+  assert.equal(fallbackCalls, 1);
+  assert.equal(res.catalog.groups[0].id, 'provider-a');
+});

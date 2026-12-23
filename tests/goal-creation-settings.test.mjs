@@ -173,17 +173,30 @@ test('legacy host defaults off; clicking persists only on the host and a fresh p
   const headings = findAll(tree, (node) => node.type === 'h3').map(textOf);
   const fullAccessIndex = headings.indexOf('默认权限模式');
   assert.deepEqual(headings.slice(fullAccessIndex, fullAccessIndex + 3), ['默认权限模式', '目标创建限制', '自动续跑与智能恢复']);
-  const toggles = findAll(tree, (node) => node.props?.className === 'dsh-au-settings-category-toggle');
+  const tabs = findAll(tree, (node) => node.props?.role === 'tab' && typeof node.props?.['data-settings-tab'] === 'string');
   assert.deepEqual(
-    toggles.map((node) => [
-      textOf(findAll(node, (child) => child.props?.className === 'dsh-au-settings-category-title')[0]),
-      node.props['aria-expanded'],
+    tabs.map((node) => [
+      textOf(findAll(node, (child) => child.props?.className === 'dsh-au-settings-tab-label')[0]),
+      node.props['aria-selected'],
     ]),
     [
       ['工作台', true],
-      ['对话与权限', true],
-      ['快捷操作', false],
-      ['同步', false],
+      ['对话与 AI', false],
+      ['快捷与同步', false],
+      ['外观', false],
+    ]
+  );
+  // 切换至「对话与 AI」页签后，对应面板取消 hidden 并展示目标创建限制，其余 3 个面板继续常驻挂载（保障跨入口弹窗随时可唤起）。
+  tabs[1].props.onClick();
+  tree = page.render();
+  const panels = findAll(tree, (node) => node.props?.role === 'tabpanel' && typeof node.props?.['data-settings-panel'] === 'string');
+  assert.deepEqual(
+    panels.map((node) => [node.props['data-settings-panel'], Boolean(node.props.hidden)]),
+    [
+      ['workspace', true],
+      ['conversation', false],
+      ['shortcutsSync', true],
+      ['appearance', true],
     ]
   );
   assert.ok(textOf(section(tree, '目标创建限制')).includes('禁止 AI 新建目标'));

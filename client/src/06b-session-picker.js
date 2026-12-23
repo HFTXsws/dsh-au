@@ -70,6 +70,54 @@
             ]),
         };
 
+        /**
+         * 通用竖屏/窄屏折叠状态 Hook（供设备/工作区/模型选择器全端复用）。
+         * collapsible: 'auto'（默认 ≤720px 自动启用）| true（始终启用）| false（关闭）。
+         */
+        function useCollapsiblePicker(collapsible = 'auto', defaultCollapsed = false) {
+            const detectNarrow = () => {
+                try {
+                    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+                        return Boolean(window.matchMedia('(max-width: 720px)').matches);
+                    }
+                } catch {}
+                return false;
+            };
+            const [isNarrow, setIsNarrow] = useState(detectNarrow);
+            useEffect(() => {
+                if (collapsible !== 'auto') return undefined;
+                if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return undefined;
+                const mql = window.matchMedia('(max-width: 720px)');
+                const onChange = (e) => setIsNarrow(Boolean(e?.matches));
+                setIsNarrow(Boolean(mql.matches));
+                if (typeof mql.addEventListener === 'function') {
+                    mql.addEventListener('change', onChange);
+                    return () => mql.removeEventListener('change', onChange);
+                }
+                if (typeof mql.addListener === 'function') {
+                    mql.addListener(onChange);
+                    return () => mql.removeListener(onChange);
+                }
+                return undefined;
+            }, [collapsible]);
+
+            const enabled = collapsible === true || (collapsible === 'auto' && isNarrow);
+            const [collapsed, setCollapsed] = useState(() => Boolean(enabled && defaultCollapsed));
+            useEffect(() => {
+                if (!enabled) setCollapsed(false);
+            }, [enabled]);
+
+            const toggle = useCallback(() => {
+                if (!enabled) return;
+                setCollapsed((prev) => !prev);
+            }, [enabled]);
+            const collapseAfterSelect = useCallback(() => {
+                if (enabled) setCollapsed(true);
+            }, [enabled]);
+
+            return { enabled, collapsed: enabled && collapsed, toggle, collapseAfterSelect };
+        }
+
         function inferModelVendor(provider = '', model = '') {
             if (typeof modelShortcutVendorTone === 'function') {
                 return modelShortcutVendorTone(provider, model);
@@ -281,24 +329,52 @@
             loading = false,
             disabled = false,
             onSelect,
+            collapsible = 'auto',
+            defaultCollapsed = false,
         }) {
             const list = Array.isArray(targets) ? targets : [];
             const onlineCount = list.filter((t) => t && t.online !== false).length;
-            const metaText = loading ? '加载设备中...' : `${onlineCount}/${list.length} 在线`;
+            const metaText = loading && list.length === 0 ? '' : `${onlineCount}/${list.length} 在线`;
+            const collapse = useCollapsiblePicker(collapsible, defaultCollapsed);
+            const selectedTarget = list.find((t) => t && t.deviceId === selectedDeviceId) || null;
+            const summaryText = selectedTarget ? (selectedTarget.name || selectedTarget.deviceId) : (loading ? '加载中…' : '未选设备');
 
             return h(
                 'div',
-                { className: 'dsh-au-sp-section' },
+                { className: `dsh-au-sp-section${collapse.collapsed ? ' is-collapsed' : ''}` },
                 h(
                     'div',
                     { className: 'dsh-au-sp-label-row' },
-                    h('span', { className: 'dsh-au-sp-label' }, '目标设备'),
-                    h('span', { className: 'dsh-au-sp-meta' }, metaText)
+                    collapse.enabled
+                        ? h(
+                            'button',
+                            {
+                                type: 'button',
+                                className: `dsh-au-sp-collapse-trigger${collapse.collapsed ? ' is-collapsed' : ''}`,
+                                'aria-expanded': !collapse.collapsed,
+                                onClick: collapse.toggle,
+                            },
+                            h('span', { className: 'dsh-au-sp-label' }, '目标设备'),
+                            h(
+                                'span',
+                                { className: 'dsh-au-sp-collapse-right' },
+                                collapse.collapsed
+                                    ? h('span', { className: 'dsh-au-sp-collapse-val', title: summaryText }, summaryText)
+                                    : (metaText ? h('span', { className: 'dsh-au-sp-meta' }, metaText) : null),
+                                h(SessionPickerIcons.ChevronDownIcon, { size: 13, className: `dsh-au-sp-collapse-chev${collapse.collapsed ? ' is-collapsed' : ''}` })
+                            )
+                        )
+                        : [
+                            h('span', { key: 'lbl', className: 'dsh-au-sp-label' }, '目标设备'),
+                            metaText ? h('span', { key: 'meta', className: 'dsh-au-sp-meta' }, metaText) : null,
+                        ]
                 ),
-                h(
+                !collapse.collapsed ? h(
                     'div',
                     { className: 'dsh-au-sp-device-row' },
-                    list.map((target) => {
+                    loading && list.length === 0
+                        ? h(SessionLoadingBox, { inline: true, text: '正在加载在线设备…' })
+                        : list.map((target) => {
                         if (!target || !target.deviceId) return null;
                         const isOnline = target.online !== false;
                         const isSelected = target.deviceId === selectedDeviceId;
@@ -314,16 +390,42 @@
                                 type: 'button',
                                 disabled: disabled || !isOnline,
                                 className: pillCls,
-                                onClick: () => {
-                                    if (!disabled && isOnline) onSelect?.(target);
+                                    onClick: () => {
+                                        if (!disabled && isOnline) {
+                                            onSelect?.(target);
+                                            collapse.collapseAfterSelect();
+                                        }
+                                    },
                                 },
-                            },
-                            h('span', null, target.name || target.deviceId),
-                            target.isLocal ? h('span', { className: 'dsh-au-sp-tag' }, '本机') : null,
-                            !isOnline ? h('span', { className: 'dsh-au-sp-tag' }, '离线') : null
-                        );
-                    })
-                )
+                                h('span', null, target.name || target.deviceId),
+                                target.isLocal ? h('span', { className: 'dsh-au-sp-tag' }, '本机') : null,
+                                !isOnline ? h('span', { className: 'dsh-au-sp-tag' }, '离线') : null
+                            );
+                        })
+                ) : null
+            );
+        }
+
+        /** 共享 Au 设计系统 Loading 占位组件：供工作区/模型/列表/私人扩展统一复用。 */
+        function SessionLoadingBox({
+            text = '加载中…',
+            inline = false,
+            compact = false,
+            className = '',
+        } = {}) {
+            if (inline) {
+                return h(
+                    'span',
+                    { className: `au-loading-inline ${className}`.trim(), role: 'status' },
+                    h('span', { className: 'au-spinner au-spinner-sm', 'aria-hidden': true }),
+                    text ? h('span', null, text) : null
+                );
+            }
+            return h(
+                'div',
+                { className: `au-loading dsh-au-sp-loading-box${compact ? ' is-compact' : ''}${className ? ` ${className}` : ''}`, role: 'status' },
+                h('span', { className: 'au-spinner', 'aria-hidden': true }),
+                text ? h('span', null, text) : null
             );
         }
 
@@ -336,12 +438,15 @@
             onQueryChange,
             onSelect,
             compact = false,
+            loading = false,
             disabled = false,
             listRef = null,
             rememberChecked = false,
             onRememberChange = null,
             rememberLabel = '后续默认使用该工作区',
             wsItemClassName = '',
+            collapsible = 'auto',
+            defaultCollapsed = false,
         }) {
             const wsList = Array.isArray(workspaces) ? workspaces : [];
             const defWs = defaultWorkspace || {
@@ -352,64 +457,118 @@
             const q = String(query || '').trim().toLowerCase();
 
             const options = useMemo(() => {
+                let baseList;
                 if (Array.isArray(orderedOptions)) {
-                    return orderedOptions;
+                    baseList = [...orderedOptions];
+                } else {
+                    const filtered = wsList.filter((ws) => {
+                        if (!q) return true;
+                        const title = String(ws?.title || '').toLowerCase();
+                        const path = String(ws?.path || '').toLowerCase();
+                        return title.includes(q) || path.includes(q);
+                    });
+                    baseList = [
+                        { isDefaultOption: true, key: '__default__', ws: defWs },
+                        ...filtered.map((ws) => ({
+                            isDefaultOption: false,
+                            key: String(ws?.workspaceId || (ws?.path ? `path:${ws.path}` : '__default__')),
+                            ws,
+                        })),
+                    ];
                 }
-                const filtered = wsList.filter((ws) => {
-                    if (!q) return true;
-                    const title = String(ws?.title || '').toLowerCase();
-                    const path = String(ws?.path || '').toLowerCase();
-                    return title.includes(q) || path.includes(q);
+                // 将当前选中的工作区自动置顶，确保不用翻滚动条也能一眼确认目标工作区
+                const selIdx = baseList.findIndex((item) => {
+                    if (!item || !item.ws) return false;
+                    const isDef = Boolean(item.isDefaultOption);
+                    const itemKey = isDef ? '__default__' : String(item.key || item.ws.workspaceId || '__default__');
+                    return isDef
+                        ? (!selectedWorkspaceId || selectedWorkspaceId === '__default__')
+                        : (selectedWorkspaceId === itemKey);
                 });
-                return [
-                    { isDefaultOption: true, key: '__default__', ws: defWs },
-                    ...filtered.map((ws) => ({
-                        isDefaultOption: false,
-                        key: String(ws?.workspaceId || (ws?.path ? `path:${ws.path}` : '__default__')),
-                        ws,
-                    })),
-                ];
-            }, [orderedOptions, wsList, defWs, q]);
+                if (selIdx > 0) {
+                    const [pinned] = baseList.splice(selIdx, 1);
+                    baseList.unshift(pinned);
+                }
+                return baseList;
+            }, [orderedOptions, wsList, defWs, q, selectedWorkspaceId]);
 
             const hasNonDefault = options.some((opt) => !opt?.isDefaultOption);
             const wsCount = wsList.length > 0 ? wsList.length : options.filter((opt) => !opt?.isDefaultOption).length;
             const cardCls = compact ? 'dsh-au-sp-ws-card is-compact' : 'dsh-au-sp-ws-card';
+            const collapse = useCollapsiblePicker(collapsible, defaultCollapsed);
+            const selectedOpt = options.find((item) => {
+                if (!item || !item.ws) return false;
+                const isDef = Boolean(item.isDefaultOption);
+                const itemKey = isDef ? '__default__' : String(item.key || item.ws.workspaceId || '__default__');
+                return isDef ? (!selectedWorkspaceId || selectedWorkspaceId === '__default__') : (selectedWorkspaceId === itemKey);
+            }) || null;
+            const selectedWsLabel = selectedOpt?.ws?.title || defWs.title || '默认工作区';
 
             return h(
                 'div',
-                { className: 'dsh-au-sp-section' },
+                { className: `dsh-au-sp-section${collapse.collapsed ? ' is-collapsed' : ''}` },
                 h(
                     'div',
                     { className: 'dsh-au-sp-label-row' },
-                    h('span', { className: 'dsh-au-sp-label' }, '目标工作区'),
-                    h('span', { className: 'dsh-au-sp-meta' }, `${wsCount} 个工作区`)
+                    collapse.enabled
+                        ? h(
+                            'button',
+                            {
+                                type: 'button',
+                                className: `dsh-au-sp-collapse-trigger${collapse.collapsed ? ' is-collapsed' : ''}`,
+                                'aria-expanded': !collapse.collapsed,
+                                onClick: collapse.toggle,
+                            },
+                            h('span', { className: 'dsh-au-sp-label' }, '目标工作区'),
+                            h(
+                                'span',
+                                { className: 'dsh-au-sp-collapse-right' },
+                                collapse.collapsed
+                                    ? h('span', { className: 'dsh-au-sp-collapse-val', title: selectedWsLabel }, selectedWsLabel)
+                                    : (loading && wsCount === 0 ? null : h('span', { className: 'dsh-au-sp-meta' }, `${wsCount} 个工作区`)),
+                                h(SessionPickerIcons.ChevronDownIcon, { size: 13, className: `dsh-au-sp-collapse-chev${collapse.collapsed ? ' is-collapsed' : ''}` })
+                            )
+                        )
+                        : [
+                            h('span', { key: 'lbl', className: 'dsh-au-sp-label' }, '目标工作区'),
+                            loading && wsCount === 0
+                                ? null
+                                : h('span', { key: 'meta', className: 'dsh-au-sp-meta' }, `${wsCount} 个工作区`),
+                        ]
                 ),
-                h(
+                !collapse.collapsed ? h(
                     'div',
                     { className: cardCls },
-                    h(
-                        'div',
-                        { className: 'dsh-au-sp-ws-search-wrap' },
-                        h(SessionPickerIcons.SearchIcon, { size: 13 }),
-                        h('input', {
-                            type: 'search',
-                            className: 'dsh-au-sp-input',
-                            value: query,
-                            disabled,
-                            placeholder: '搜索工作区名称或路径...',
-                            'aria-label': '搜索工作区',
-                            onChange: (e) => onQueryChange?.(e.target.value),
-                        })
-                    ),
-                    h(
-                        'div',
-                        {
-                            ref: listRef,
-                            className: 'dsh-au-sp-ws-list',
-                            role: 'listbox',
-                            'aria-label': '目标工作区',
-                        },
-                        options.map((item) => {
+                        h(
+                            'div',
+                            { className: 'dsh-au-sp-ws-search-wrap' },
+                            h(SessionPickerIcons.SearchIcon, { size: 13 }),
+                            h('input', {
+                                type: 'search',
+                                className: 'dsh-au-sp-input',
+                                value: query,
+                                disabled: disabled || loading,
+                                placeholder: '搜索工作区名称或路径...',
+                                'aria-label': '搜索工作区',
+                                onChange: (e) => onQueryChange?.(e.target.value),
+                            })
+                        ),
+                        h(
+                            'div',
+                            {
+                                ref: listRef,
+                                className: 'dsh-au-sp-ws-list',
+                                role: 'listbox',
+                                'aria-label': '目标工作区',
+                            },
+                            loading && wsList.length === 0
+                                ? h(
+                                    'div',
+                                    { className: 'dsh-au-sp-inner-loading', role: 'status' },
+                                    h('span', { className: 'au-spinner', 'aria-hidden': true }),
+                                    h('span', null, '正在加载工作区…')
+                                )
+                                : options.map((item) => {
                             if (!item || !item.ws) return null;
                             const isDef = Boolean(item.isDefaultOption);
                             const itemKey = isDef ? '__default__' : String(item.key || item.ws.workspaceId || '__default__');
@@ -434,28 +593,37 @@
                                     disabled,
                                     className: itemCls,
                                     onClick: () => {
-                                        if (!disabled) onSelect?.(itemKey, item.ws);
+                                        if (!disabled) {
+                                            onSelect?.(itemKey, item.ws);
+                                            collapse.collapseAfterSelect();
+                                        }
                                     },
                                 },
                                 isDef
                                     ? h(
                                         'span',
-                                        { className: 'dsh-au-sp-ws-name' },
-                                        h('span', null, titleText),
-                                        h('span', { className: 'dsh-au-sp-tag' }, '默认')
+                                        { className: 'dsh-au-sp-ws-name', title: titleText },
+                                        h('span', { className: 'dsh-au-sp-ws-title-text' }, titleText),
+                                        h('span', { className: 'dsh-au-sp-tag' }, '默认'),
+                                        isSelected ? h('span', { className: 'dsh-au-sp-tag is-current' }, '当前') : null
                                     )
-                                    : h('span', { className: 'dsh-au-sp-ws-name', title: titleText }, titleText),
+                                    : h(
+                                        'span',
+                                        { className: 'dsh-au-sp-ws-name', title: titleText },
+                                        h('span', { className: 'dsh-au-sp-ws-title-text' }, titleText),
+                                        isSelected ? h('span', { className: 'dsh-au-sp-tag is-current' }, '当前') : null
+                                    ),
                                 pathText
                                     ? h('span', { className: 'dsh-au-sp-ws-path', title: pathText }, pathText)
                                     : null
                             );
-                        }),
-                        q && !hasNonDefault
-                            ? h('div', { className: 'dsh-au-sp-ws-empty' }, '未找到匹配工作区，可选用顶部默认工作区')
-                            : null
-                    )
-                ),
-                typeof onRememberChange === 'function'
+                                }),
+                            !loading && q && !hasNonDefault
+                                ? h('div', { className: 'dsh-au-sp-ws-empty' }, '未找到匹配工作区，可选用顶部默认工作区')
+                                : null
+                        )
+                ) : null,
+                !collapse.collapsed && typeof onRememberChange === 'function'
                     ? h(
                         'div',
                         { className: 'dsh-au-sp-remember-row' },
@@ -512,6 +680,8 @@
             rememberChecked = false,
             onRememberChange = null,
             rememberLabel = '后续默认使用该模型',
+            collapsible = 'auto',
+            defaultCollapsed = false,
         }) {
             const safeCatalog = useMemo(() => (
                 catalog && typeof catalog === 'object'
@@ -522,6 +692,24 @@
             const models = Array.isArray(safeCatalog.models) ? safeCatalog.models : [];
             const shortcuts = Array.isArray(safeCatalog.shortcuts) ? safeCatalog.shortcuts : [];
             const defaultModel = safeCatalog.defaultModel || null;
+            const [catalogQuery, setCatalogQuery] = useState('');
+            const normalizedCatalogQuery = String(catalogQuery || '').trim().toLowerCase();
+            const filteredGroups = useMemo(() => {
+                if (!normalizedCatalogQuery) return groups;
+                return groups
+                    .map((grp) => {
+                        const providerLabel = String(grp.providerLabel || grp.provider || '').toLowerCase();
+                        const matchedModels = (grp.models || []).filter((m) => {
+                            const label = String(m.label || '').toLowerCase();
+                            const id = String(m.model || '').toLowerCase();
+                            return label.includes(normalizedCatalogQuery)
+                                || id.includes(normalizedCatalogQuery)
+                                || providerLabel.includes(normalizedCatalogQuery);
+                        });
+                        return matchedModels.length > 0 ? { ...grp, models: matchedModels } : null;
+                    })
+                    .filter(Boolean);
+            }, [groups, normalizedCatalogQuery]);
 
             const effortState = useMemo(() => (
                 useDefaultModel
@@ -531,9 +719,6 @@
 
             const effectiveEffort = effortState.selectedEffort || selectedEffort || '';
             const defaultSub = defaultModel?.label || defaultModel?.model || '目标设备默认模型';
-            const selectValue = (useDefaultModel || !selectedProvider || !selectedModel)
-                ? ''
-                : encodeCatalogOptionValue(selectedProvider, selectedModel);
 
             const curEffort = currentSessionModel?.reasoningEffort || currentMatchModel?.defaultEffort || '';
             const isCurrentSelected = Boolean(
@@ -543,36 +728,204 @@
                 && selectedModel === currentMatchModel.model
                 && (!curEffort || effectiveEffort === curEffort)
             );
+            const collapse = useCollapsiblePicker(collapsible, defaultCollapsed);
+            const selectedModelEntry = !useDefaultModel
+                ? (models.find((m) => m.provider === selectedProvider && m.model === selectedModel)
+                    || shortcuts.find((sc) => sc.provider === selectedProvider && sc.model === selectedModel)
+                    || null)
+                : null;
+            const modelSummaryText = useDefaultModel
+                ? `默认 · ${defaultModel?.label || defaultModel?.model || '设备默认'}`
+                : `${selectedModelEntry?.label || selectedModel || '未选模型'}${effectiveEffort ? ` · ${effectiveEffort}` : ''}`;
 
             return h(
                 'div',
-                { className: 'dsh-au-sp-section' },
+                { className: `dsh-au-sp-section${collapse.collapsed ? ' is-collapsed' : ''}` },
                 h(
                     'div',
                     { className: 'dsh-au-sp-label-row' },
-                    h(
-                        'span',
-                        { className: 'dsh-au-sp-label' },
-                        '模型与思考强度',
-                        h('kbd', { className: 'dsh-au-sp-kbd' }, '1-9')
-                    ),
-                    loading
-                        ? h('span', { className: 'dsh-au-sp-meta' }, '加载模型目录...')
-                        : (groups.length > 0 && typeof onToggleCatalog === 'function'
-                            ? h(
+                    collapse.enabled
+                        ? [
+                            h(
                                 'button',
                                 {
+                                    key: 'col',
                                     type: 'button',
-                                    className: 'dsh-au-sp-link-btn',
-                                    disabled,
-                                    onClick: () => onToggleCatalog(),
+                                    className: `dsh-au-sp-collapse-trigger${collapse.collapsed ? ' is-collapsed' : ''}`,
+                                    'aria-expanded': !collapse.collapsed,
+                                    onClick: collapse.toggle,
                                 },
-                                catalogOpen ? '收起全部模型' : '全部模型目录'
-                            )
-                            : null)
+                                h(
+                                    'span',
+                                    { className: 'dsh-au-sp-label' },
+                                    '模型与思考强度',
+                                    h('kbd', { className: 'dsh-au-sp-kbd' }, '1-9')
+                                ),
+                                h(
+                                    'span',
+                                    { className: 'dsh-au-sp-collapse-right' },
+                                    collapse.collapsed
+                                        ? h('span', { className: 'dsh-au-sp-collapse-val', title: modelSummaryText }, modelSummaryText)
+                                        : null,
+                                    h(SessionPickerIcons.ChevronDownIcon, { size: 13, className: `dsh-au-sp-collapse-chev${collapse.collapsed ? ' is-collapsed' : ''}` })
+                                )
+                            ),
+                            !collapse.collapsed && !loading && groups.length > 0 && typeof onToggleCatalog === 'function'
+                                ? h(
+                                    'button',
+                                    {
+                                        key: 'all',
+                                        type: 'button',
+                                        className: `dsh-au-sp-link-btn${catalogOpen ? ' is-active' : ''}`,
+                                        disabled,
+                                        onClick: () => {
+                                            if (catalogOpen) setCatalogQuery('');
+                                            onToggleCatalog();
+                                        },
+                                    },
+                                    catalogOpen ? '返回快捷' : `全部 (${models.length || groups.reduce((acc, g) => acc + (g.models?.length || 0), 0)})`
+                                )
+                                : null,
+                        ]
+                        : [
+                            h(
+                                'span',
+                                { key: 'lbl', className: 'dsh-au-sp-label' },
+                                '模型与思考强度',
+                                h('kbd', { className: 'dsh-au-sp-kbd' }, '1-9')
+                            ),
+                            loading
+                                ? (shortcuts.length === 0 && groups.length === 0
+                                    ? null
+                                    : h(SessionLoadingBox, { key: 'ld', inline: true, text: '刷新模型目录…' }))
+                                : (groups.length > 0 && typeof onToggleCatalog === 'function'
+                                    ? h(
+                                        'button',
+                                        {
+                                            key: 'all',
+                                            type: 'button',
+                                            className: `dsh-au-sp-link-btn${catalogOpen ? ' is-active' : ''}`,
+                                            disabled,
+                                            onClick: () => {
+                                                if (catalogOpen) setCatalogQuery('');
+                                                onToggleCatalog();
+                                            },
+                                        },
+                                        catalogOpen ? '返回快捷 1-9' : `全部模型 (${models.length || groups.reduce((acc, g) => acc + (g.models?.length || 0), 0)})`
+                                    )
+                                    : null),
+                        ]
                 ),
-                h(
+                !collapse.collapsed ? h(
                     'div',
+                    { className: 'dsh-au-sp-model-card' },
+                    loading && shortcuts.length === 0 && groups.length === 0
+                        ? h(
+                            'div',
+                            { className: 'dsh-au-sp-inner-loading is-model', role: 'status' },
+                            h('span', { className: 'au-spinner', 'aria-hidden': true }),
+                            h('span', null, '正在加载模型目录…')
+                        )
+                        : catalogOpen
+                        ? h(
+                            React.Fragment,
+                            null,
+                            h(
+                                'div',
+                                { className: 'dsh-au-sp-ws-search-wrap' },
+                                h(SessionPickerIcons.SearchIcon, { size: 13 }),
+                                h('input', {
+                                    type: 'search',
+                                    className: 'dsh-au-sp-input',
+                                    value: catalogQuery,
+                                    disabled,
+                                    placeholder: '搜索模型名称、ID 或厂商...',
+                                    'aria-label': '搜索全部模型',
+                                    onChange: (e) => setCatalogQuery(e.target.value),
+                                })
+                            ),
+                            h(
+                                'div',
+                                { className: 'dsh-au-sp-catalog-list', role: 'listbox', 'aria-label': '全部模型列表' },
+                                !normalizedCatalogQuery
+                                    ? h(
+                                        'button',
+                                        {
+                                            key: '__catalog_default__',
+                                            type: 'button',
+                                            role: 'option',
+                                            'aria-selected': useDefaultModel,
+                                            disabled,
+                                            className: `dsh-au-sp-catalog-item${useDefaultModel ? ' is-selected' : ''}`,
+                                            'data-vendor': 'custom',
+                                            onClick: () => {
+                                                if (!disabled) {
+                                                    onSelectDefault?.();
+                                                    collapse.collapseAfterSelect();
+                                                }
+                                            },
+                                        },
+                                        h(
+                                            'span',
+                                            { className: 'dsh-au-sp-catalog-item-main' },
+                                            h('span', { className: 'dsh-au-sp-catalog-item-name' }, '沿用设备默认'),
+                                            useDefaultModel ? h('span', { className: 'dsh-au-sp-tag is-current' }, '当前') : null
+                                        ),
+                                        h('span', { className: 'dsh-au-sp-catalog-item-sub', title: defaultSub }, defaultSub)
+                                    )
+                                    : null,
+                                filteredGroups.map((grp) => h(
+                                    'div',
+                                    { key: grp.provider, className: 'dsh-au-sp-catalog-group' },
+                                    h(
+                                        'div',
+                                        { className: 'dsh-au-sp-catalog-group-title' },
+                                        h('span', null, grp.providerLabel || grp.provider),
+                                        h('span', { className: 'dsh-au-sp-meta' }, String((grp.models || []).length))
+                                    ),
+                                    (grp.models || []).map((m) => {
+                                        const isItemSelected = !useDefaultModel
+                                            && selectedProvider === grp.provider
+                                            && selectedModel === m.model;
+                                        const vendor = inferModelVendor(grp.provider, m.model);
+                                        return h(
+                                            'button',
+                                            {
+                                                key: `${grp.provider}:${m.model}`,
+                                                type: 'button',
+                                                role: 'option',
+                                                'aria-selected': isItemSelected,
+                                                disabled,
+                                                className: `dsh-au-sp-catalog-item${isItemSelected ? ' is-selected' : ''}`,
+                                                'data-vendor': vendor,
+                                                title: `${grp.providerLabel || grp.provider} / ${m.model}`,
+                                                onClick: () => {
+                                                    if (!disabled) {
+                                                        const matched = models.find(
+                                                            (x) => x.provider === grp.provider && x.model === m.model
+                                                        ) || m;
+                                                        onSelectCatalogModel?.(grp.provider, m.model, matched);
+                                                        collapse.collapseAfterSelect();
+                                                    }
+                                                },
+                                            },
+                                            h(
+                                                'span',
+                                                { className: 'dsh-au-sp-catalog-item-main' },
+                                                h('span', { className: 'dsh-au-sp-catalog-item-name' }, m.label || m.model),
+                                                isItemSelected ? h('span', { className: 'dsh-au-sp-tag is-current' }, '当前') : null
+                                            ),
+                                            h('span', { className: 'dsh-au-sp-catalog-item-sub', title: m.model }, m.model)
+                                        );
+                                    })
+                                )),
+                                normalizedCatalogQuery && filteredGroups.length === 0
+                                    ? h('div', { className: 'dsh-au-sp-ws-empty' }, '未找到匹配模型，可清空搜索词或返回快捷 1-9')
+                                    : null
+                            )
+                        )
+                        : h(
+                            'div',
                     { className: 'dsh-au-sp-model-grid' },
                     h(
                         'button',
@@ -586,7 +939,10 @@
                                 ? `目标设备默认：${defaultModel.providerLabel || defaultModel.provider} / ${defaultModel.model}`
                                 : '沿用目标设备默认模型',
                             onClick: () => {
-                                if (!disabled) onSelectDefault?.();
+                                if (!disabled) {
+                                    onSelectDefault?.();
+                                    collapse.collapseAfterSelect();
+                                }
                             },
                         },
                         h('kbd', { className: 'dsh-au-sp-kbd' }, '默'),
@@ -608,7 +964,10 @@
                                 'data-vendor': inferModelVendor(currentMatchModel.provider, currentMatchModel.model),
                                 title: `当前对话：${currentMatchModel.providerLabel || currentMatchModel.provider} / ${currentMatchModel.model}`,
                                 onClick: () => {
-                                    if (!disabled) onSelectCurrent?.(currentMatchModel);
+                                    if (!disabled) {
+                                        onSelectCurrent?.(currentMatchModel);
+                                        collapse.collapseAfterSelect();
+                                    }
                                 },
                             },
                             h('kbd', { className: 'dsh-au-sp-kbd' }, '当'),
@@ -654,7 +1013,10 @@
                                 'data-vendor': vendor,
                                 title: `${subProvider} / ${sc.model}${effortBadge ? ` · ${effortBadge}` : ''}`,
                                 onClick: () => {
-                                    if (!disabled) onSelectShortcut?.(sc);
+                                    if (!disabled) {
+                                        onSelectShortcut?.(sc);
+                                        collapse.collapseAfterSelect();
+                                    }
                                 },
                             },
                             sc.number ? h('kbd', { className: 'dsh-au-sp-kbd' }, String(sc.number)) : null,
@@ -671,60 +1033,17 @@
                             )
                         );
                     })
-                ),
-                error ? h('div', { className: 'dsh-au-sp-meta', role: 'status' }, error) : null,
-                (catalogOpen || effortState.hasEfforts)
-                    ? h(
-                        'div',
-                        { className: 'dsh-au-sp-catalog-drawer' },
-                        h(
+                        ),
+                    error ? h('div', { className: 'dsh-au-sp-meta', role: 'status' }, error) : null,
+                    effortState.hasEfforts
+                        ? h(
                             'div',
-                            { className: 'dsh-au-sp-catalog-row' },
-                            catalogOpen
-                                ? h(
-                                    'select',
-                                    {
-                                        className: 'dsh-au-sp-select',
-                                        'aria-label': '全部模型目录',
-                                        disabled: disabled || loading,
-                                        value: selectValue,
-                                        onChange: (e) => {
-                                            const val = e.target.value;
-                                            if (!val) {
-                                                onSelectDefault?.();
-                                                return;
-                                            }
-                                            const decoded = decodeCatalogOptionValue(val);
-                                            if (!decoded) return;
-                                            const matched = models.find(
-                                                (m) => m.provider === decoded.provider && m.model === decoded.model
-                                            ) || null;
-                                            onSelectCatalogModel?.(decoded.provider, decoded.model, matched);
-                                        },
-                                    },
-                                    h(
-                                        'option',
-                                        { value: '' },
-                                        defaultModel?.model
-                                            ? `沿用设备默认 (${defaultModel.label || defaultModel.model})`
-                                            : '沿用设备默认'
-                                    ),
-                                    groups.map((grp) => h(
-                                        'optgroup',
-                                        { key: grp.provider, label: grp.providerLabel || grp.provider },
-                                        (grp.models || []).map((m) => h(
-                                            'option',
-                                            {
-                                                key: `${grp.provider}:${m.model}`,
-                                                value: encodeCatalogOptionValue(grp.provider, m.model),
-                                            },
-                                            m.label || m.model
-                                        ))
-                                    ))
-                                )
-                                : h('span', { className: 'dsh-au-sp-meta' }, '当前所选模型支持调节思考强度'),
-                            effortState.hasEfforts
-                                ? h(
+                            { className: 'dsh-au-sp-catalog-drawer' },
+                            h(
+                                'div',
+                                { className: 'dsh-au-sp-catalog-row' },
+                                h('span', { className: 'dsh-au-sp-meta' }, '思考强度'),
+                                h(
                                     'div',
                                     { className: 'dsh-au-sp-effort-bar', role: 'radiogroup', 'aria-label': '思考强度' },
                                     effortState.efforts.map((ef) => {
@@ -746,11 +1065,11 @@
                                         );
                                     })
                                 )
-                                : null
+                            )
                         )
-                    )
-                    : null,
-                typeof onRememberChange === 'function'
+                        : null
+                ) : null,
+                !collapse.collapsed && typeof onRememberChange === 'function'
                     ? h(
                         'div',
                         { className: 'dsh-au-sp-remember-row' },
@@ -796,6 +1115,7 @@
             inferModelVendor,
             normalizeCatalogSimple,
             resolveModelEfforts,
+            SessionLoadingBox,
             SessionDevicePicker,
             SessionWorkspacePicker,
             SessionModelPicker,

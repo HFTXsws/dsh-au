@@ -61,7 +61,13 @@ test('2026-10-28 mobile regressions: floating menu preserves page geometry and n
       <section class="dsh-au-wb-modal" role="dialog">
         <header class="dsh-au-wb-head"><input class="dsh-au-wb-search" placeholder="菜单和服务检索"><button class="dsh-au-btn">关闭</button></header>
         <div class="dsh-au-wb-body">
-          <nav class="dsh-au-wb-nav">${['常用收藏', '后台服务管理', '插件管理', '全部菜单指令', '基础配置', 'IDE 管理', '远程接入', '网关服务', '开发工具', '同步管理'].map(label => `<button class="dsh-au-wb-navbtn"><span class="dsh-au-nav-main"><span class="dsh-au-nav-icon">●</span><span class="dsh-au-nav-label">${label}</span></span><span class="dsh-au-nav-count">12</span></button>`).join('')}</nav>
+          <nav class="dsh-au-wb-nav">${['常用扩展', '后台服务管理', '插件管理', '扩展脚本管理', '基础配置', 'IDE 管理', '远程接入', '网关服务', '开发工具', '同步管理'].map(label => {
+            const custom = label === '常用扩展' || label === '扩展脚本管理';
+            const tail = custom
+              ? '<span class="dsh-au-nav-tail"><span class="dsh-au-nav-custom-tag">自定义</span><span class="dsh-au-nav-count">12</span></span>'
+              : '<span class="dsh-au-nav-count">12</span>';
+            return `<button class="dsh-au-wb-navbtn${custom ? ' is-custom' : ''}"><span class="dsh-au-nav-main"><span class="dsh-au-nav-icon">●</span><span class="dsh-au-nav-label">${label}</span></span>${tail}</button>`;
+          }).join('')}</nav>
           <section class="dsh-au-wb-center">${Array.from({ length: 24 }, (_, index) => `<article class="dsh-au-wb-card"><strong class="dsh-au-card-title">后台服务 ${index + 1}</strong><span class="dsh-au-card-desc">包含状态、启用方式与本机配置的服务详情。</span><div class="dsh-au-card-foot"><button class="dsh-au-card-btn">启动</button></div></article>`).join('')}</section>
           <aside class="dsh-au-wb-inspector"><strong>后台服务详情</strong><p class="dsh-au-note">工作台有长正文时，顶部导航仍应保留完整触摸高度。</p></aside>
         </div><footer class="dsh-au-wb-foot">本机工作台</footer>

@@ -52,4 +52,18 @@
 - **冲突熔断**：实现需求与已盖章 `as-is` 蓝图冲突时，停下来请用户二选一（「按蓝图改代码」或「批准顺带更新蓝图」），禁止私自突破架构红线。
 - **改后节奏**：普通 bugfix 与样式微调静默跳过；若本次改动实质改变了模块边界、数据流、红线或界面开关，在回复末尾补问一句是否顺带更新蓝图草稿。
 
+## Au 设计系统索引
+
+- 涉及界面配色、双维主题（DSH / 手账）、通用组件或 L1 图标时，优先查阅本仓受管资产（`au-design.lock.json` 与 `client/au-design-managed/`），存在同级 `au-design-system` 仓时一并参考其 `GLOSSARY.md` 与 `AI-GUIDE.md`。
+- `client/au-design-managed/` 为只读受管产物目录，严禁手改；项目专属样式写在局部样式模块中基于 `--au-*` 变量派生。
+- 新增或改动工作台私人扩展界面后，优先执行确定性脚本验收而非纯肉眼口头检查：① `node scripts/doctor.mjs --ext <id>`（自动拦截裸色值、原生 `<select>` / checkbox、DSH 深色纯白四周边框与代码字段名括号）；② `node scripts/preview-extension.mjs --ext <id>`（自动以标准 `dsh-dark` + `journal-light` 双主题实渲截图核验）。
+
+## 统一通知规范（全仓复用右下角全局 Toast）
+
+- **唯一悬浮通知出口**：`dsh-au` 全仓所有非阻塞悬浮提示、跨模块操作结果反馈与带操作按钮的常驻状态提醒（如受控远端弱网重试、重连刷新画面）**统一复用右下角全局 Toast**（`client/src/04-actions.js` 中的 `showGlobalToast` / `dismissGlobalToast` / `renderGlobalToastCard`，样式为 `.dsh-au-global-toast-stack` 与 `.dsh-au-global-toast`，并向私人扩展透出 `window.__dshAuShowToast`）。
+- **严禁另起炉灶（已接入测试静态护栏）**：禁止在 `client/src/` 中新增顶部/右上角悬浮胶囊（如 `.dsh-au-weak-net-pill` / `.dsh-au-recovery-pill`）、重复的独立 Toast 组件（如 `.dsh-au-handoff-toast`）、宿主居中原生飘字（`uiPrimitives.Toast`）或浏览器阻塞式 `window.alert()`；受控远端 iframe 内的轻提示一律经 `postMessage`（`dsh-au:show-global-toast`）转发到主窗口右下角统一渲染。
+- **退场与分层规则**：
+  - 普通临时通知（`ok` / `info` / `warn` / `error`）占用唯一临时槽、后到替换前一条并自动定时关闭（`ok` 4s、`info` 3.6s、`warn`/`error` 6s），支持手动点 `×` 关闭。
+  - 带操作按钮的受控远端异常提示（弱网重连中、远端刚重连、远端对话区异常）在同一右下角容器内常驻展示，不自动超时，点击操作按钮、手动关闭、远端恢复在线或切换设备时自动清除。
+- **合理保留边界（勿滥迁且禁重复播报）**：启动期云同步强确认居中弹窗（`startupCloudSyncNotice`）与紧贴控件的内联状态字（表单红字、卡片「已复制」轻字、弹窗底栏或详情页内联提示）按需保留，但同一事件不得同时在内联条和全局 Toast 重复播报两次。
 

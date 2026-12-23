@@ -17,6 +17,7 @@
       const MOUNT_CLASS = 'dsh-au-remote-ws-root';
       const MOUNT_ATTR = 'data-dsh-au-remote-workspaces';
       const POLL_INTERVAL_MS = 6000;
+      const SSE_POLL_INTERVAL_MS = 20000;
       const EXT_WS_POLL_INTERVAL_MS = 30000;
       const CLIENT_LOCK = '__dshAuRemoteWorkspacesApplyActive';
       const NATIVE_REMOTE_WS_PREFIX = 'dsh-au-remote-ws:';
@@ -895,6 +896,35 @@
        * 双通道融合：将服务端聚合工作区（通道 A）与受控 iframe 实时快照（通道 B）合并。
        * 受控端实时快照可补充 0 会话空工作区、新建会话、真实 workspaceId 与当前选中会话。
        */
+      let mergeRemoteWorkspacesCache = null;
+      let rebuildRegistryCache = null;
+
+      function shallowMapEntries(map) {
+        if (!(map instanceof Map) || map.size === 0) return [];
+        return [...map.entries()];
+      }
+
+      function shallowMapMatches(prevEntries, map) {
+        if (!Array.isArray(prevEntries) || prevEntries.length !== map.size) return false;
+        for (let i = 0; i < prevEntries.length; i += 1) {
+          if (!map.has(prevEntries[i][0]) || map.get(prevEntries[i][0]) !== prevEntries[i][1]) return false;
+        }
+        return true;
+      }
+
+      function shallowSetEntries(set) {
+        if (!(set instanceof Set) || set.size === 0) return [];
+        return [...set];
+      }
+
+      function shallowSetMatches(prevEntries, set) {
+        if (!Array.isArray(prevEntries) || prevEntries.length !== set.size) return false;
+        for (let i = 0; i < prevEntries.length; i += 1) {
+          if (!set.has(prevEntries[i])) return false;
+        }
+        return true;
+      }
+
       function mergeRemoteWorkspaces(
         serverWorkspaces = [],
         controlledSnapshots = new Map(),
@@ -905,6 +935,27 @@
           ? controlledSnapshots
           : new Map(Object.entries(controlledSnapshots || {}));
         const hidden = hiddenSet instanceof Set ? hiddenSet : new Set(hiddenSet || []);
+        const auSnap = typeof window !== 'undefined' ? window.__dshAuLastStateSnap : null;
+        const nowMs = Date.now();
+        if (
+          mergeRemoteWorkspacesCache
+          && nowMs < mergeRemoteWorkspacesCache.expiresAt
+          && mergeRemoteWorkspacesCache.serverWorkspaces === serverWorkspaces
+          && mergeRemoteWorkspacesCache.devicesHint === devicesHint
+          && mergeRemoteWorkspacesCache.auSnap === auSnap
+          && mergeRemoteWorkspacesCache.serverWorkspacesUpdatedAt === store.serverWorkspacesUpdatedAt
+          && mergeRemoteWorkspacesCache.lastStateSnapAt === store.lastStateSnapAt
+          && shallowMapMatches(mergeRemoteWorkspacesCache.snapEntries, snapMap)
+          && shallowSetMatches(mergeRemoteWorkspacesCache.hiddenEntries, hidden)
+          && shallowMapMatches(mergeRemoteWorkspacesCache.pinnedOverrides, store.pinnedSessionOverrides)
+          && shallowSetMatches(mergeRemoteWorkspacesCache.archivedIds, store.archivedSessionIds)
+          && shallowMapMatches(mergeRemoteWorkspacesCache.sessionTitleOverrides, store.sessionTitleOverrides)
+          && shallowMapMatches(mergeRemoteWorkspacesCache.workspaceTitleOverrides, store.workspaceTitleOverrides)
+          && shallowMapMatches(mergeRemoteWorkspacesCache.confirmedUntil, store.confirmedSessionUntil)
+          && shallowMapMatches(mergeRemoteWorkspacesCache.confirmedEndSeq, store.confirmedEndSeqBySession)
+        ) {
+          return mergeRemoteWorkspacesCache.result;
+        }
         const deviceNameMap = new Map();
         for (const dev of Array.isArray(devicesHint) ? devicesHint : []) {
           if (dev?.id && dev?.name) deviceNameMap.set(dev.id, dev.name);
@@ -918,7 +969,6 @@
         // 汇总服务端通道 A 与顶栏 remotes.sessionStatesV2 中已确认处于 idle 的权威会话集合：
         // 当某条会话已在另一台电脑上确认过（服务端状态为 idle 且无未读），本机受控 iframe 残留的浏览器本地 completionUnread/done 不得反超点亮绿灯。
         const authoritativeServerIdleSessions = new Set();
-        const nowMs = Date.now();
         for (const ws of Array.isArray(serverWorkspaces) ? serverWorkspaces : []) {
           for (const s of Array.isArray(ws?.sessions) ? ws.sessions : []) {
             const sid = String(s?.sessionId || s?.id || '').trim();
@@ -934,7 +984,6 @@
             }
           }
         }
-        const auSnap = typeof window !== 'undefined' ? window.__dshAuLastStateSnap : null;
         const auRemotes = Array.isArray(auSnap?.remotes) ? auSnap.remotes : [];
         const stateSnapUpdatedAt = Number(auSnap?.updatedAt || auSnap?.ts || store.lastStateSnapAt || 0);
         // 收集首选在线路线的 ID，避免同一远端设备的备用旧路线覆盖首选路线的权威置顶列表
@@ -1248,42 +1297,6 @@
             item.sortUpdatedAt = computeStabilizedWorkspaceSortTs(item.sessions, item.updatedAt);
             item.status = computeWorkspaceAggregateStatus(item.sessions, item.sessions.length ? 'idle' : item.status);
 
-            // 检查未置顶会话在 serverWorkspaces 与 controlledSnapshots 之间是否存在 > 60_000ms 的时间戳倒置并上报诊断
-            const unpinned = (item.sessions || []).filter((s) => !s.pinned);
-            let hasInversion = false;
-            for (let i = 0; i < unpinned.length && !hasInversion; i++) {
-              const s1 = unpinned[i];
-              if (s1.serverUpdatedAt == null || s1.snapUpdatedAt == null) continue;
-              for (let j = i + 1; j < unpinned.length; j++) {
-                const s2 = unpinned[j];
-                if (s2.serverUpdatedAt == null || s2.snapUpdatedAt == null) continue;
-                const serverDiff = s1.serverUpdatedAt - s2.serverUpdatedAt;
-                const snapDiff = s1.snapUpdatedAt - s2.snapUpdatedAt;
-                if ((serverDiff > 0 && snapDiff < 0) || (serverDiff < 0 && snapDiff > 0)) {
-                  if (Math.abs(serverDiff - snapDiff) > 60000 || Math.max(Math.abs(serverDiff), Math.abs(snapDiff)) > 60000) {
-                    hasInversion = true;
-                    break;
-                  }
-                }
-              }
-            }
-            if (!hasInversion) {
-              for (const s of unpinned) {
-                if (s.serverUpdatedAt != null && s.snapUpdatedAt != null) {
-                  if (Math.abs(s.serverUpdatedAt - s.snapUpdatedAt) > 60000) {
-                    hasInversion = true;
-                    break;
-                  }
-                }
-              }
-            }
-            if (hasInversion) {
-              emitRemoteWorkspaceDiag('session-sort-diag', item.deviceId, {
-                workspaceId: item.workspaceId,
-                topSessionId: item.sessions[0]?.sessionId,
-                topUpdatedAt: item.sessions[0]?.updatedAt,
-              });
-            }
             const key = makeWorkspaceKey(item.deviceId, item.workspaceId);
             const titleOverride = store.workspaceTitleOverrides.get(key);
             const effectiveTitle = titleOverride || item.title;
@@ -1313,7 +1326,37 @@
 
         const visible = allMerged.filter((item) => !item.hidden);
         const hiddenCount = allMerged.length - visible.length;
-        return { all: allMerged, visible, hiddenCount };
+        const result = { all: allMerged, visible, hiddenCount };
+        let expiresAt = Infinity;
+        for (const until of store.confirmedSessionUntil.values()) {
+          if (Number.isFinite(until) && until < expiresAt) expiresAt = until;
+        }
+        for (const entry of store.pinnedSessionOverrides.values()) {
+          if (entry && typeof entry === 'object' && Number.isFinite(entry.expiresAt) && entry.expiresAt < expiresAt) {
+            expiresAt = entry.expiresAt;
+          }
+        }
+        for (const ts of store.recentBusyAtBySession.values()) {
+          if (Number.isFinite(ts) && ts + 8000 < expiresAt) expiresAt = ts + 8000;
+        }
+        mergeRemoteWorkspacesCache = {
+          serverWorkspaces,
+          devicesHint,
+          auSnap,
+          serverWorkspacesUpdatedAt: store.serverWorkspacesUpdatedAt,
+          lastStateSnapAt: store.lastStateSnapAt,
+          snapEntries: shallowMapEntries(snapMap),
+          hiddenEntries: shallowSetEntries(hidden),
+          pinnedOverrides: shallowMapEntries(store.pinnedSessionOverrides),
+          archivedIds: shallowSetEntries(store.archivedSessionIds),
+          sessionTitleOverrides: shallowMapEntries(store.sessionTitleOverrides),
+          workspaceTitleOverrides: shallowMapEntries(store.workspaceTitleOverrides),
+          confirmedUntil: shallowMapEntries(store.confirmedSessionUntil),
+          confirmedEndSeq: shallowMapEntries(store.confirmedEndSeqBySession),
+          expiresAt,
+          result,
+        };
+        return result;
       }
 
       /** 根据 postMessage 的 event.source 认出对应的远端设备 ID。 */
@@ -2049,8 +2092,23 @@
         store.activeDeviceId = ws.deviceId;
          remoteSessionPreloadCoordinator?.notifyForeground(ws.deviceId, store.selectedSessionByDevice.get(ws.deviceId) || '');
         notifyStoreListeners();
+        let handledExternally = false;
         if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
-          window.dispatchEvent(new CustomEvent(DEVICE_SELECT_EVENT, { detail: { deviceId: ws.deviceId, skipInitialFocus: true } }));
+          const selectDetail = {
+            deviceId: ws.deviceId,
+            skipInitialFocus: true,
+            sessionId: !createNew ? (ws.sessions?.[0]?.sessionId || '') : '',
+            workspaceId: ws.workspaceId || '',
+            sessionTitle: !createNew ? (ws.sessions?.[0]?.title || '') : '',
+            reason: 'remote-workspace',
+          };
+          window.dispatchEvent(new CustomEvent(DEVICE_SELECT_EVENT, { detail: selectDetail }));
+          handledExternally = Boolean(selectDetail.handledExternally);
+        }
+        if (handledExternally) {
+          store.activeDeviceId = null;
+          notifyStoreListeners();
+          return null;
         }
         const commandId = nextRemoteCommandId();
         const devLabel = ws.deviceName || ws.deviceId || '远程设备';
@@ -2528,8 +2586,23 @@
           sendRpc: needsRpcConfirm,
           forceRpc: needsRpcConfirm,
         });
+        let handledExternally = false;
         if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
-          window.dispatchEvent(new CustomEvent(DEVICE_SELECT_EVENT, { detail: { deviceId: ws.deviceId, skipInitialFocus: true } }));
+          const selectDetail = {
+            deviceId: ws.deviceId,
+            skipInitialFocus: true,
+            sessionId: session.sessionId,
+            workspaceId: ws.workspaceId || '',
+            sessionTitle: session.title || '',
+            reason: 'remote-workspace',
+          };
+          window.dispatchEvent(new CustomEvent(DEVICE_SELECT_EVENT, { detail: selectDetail }));
+          handledExternally = Boolean(selectDetail.handledExternally);
+        }
+        if (handledExternally) {
+          store.activeDeviceId = null;
+          notifyStoreListeners();
+          return;
         }
         const commandId = nextRemoteCommandId();
         const devLabel = ws.deviceName || ws.deviceId || '远程设备';
@@ -2654,6 +2727,9 @@
           store.devices,
           store.hiddenKeys
         );
+        if (rebuildRegistryCache && rebuildRegistryCache.merged === merged) {
+          return { ...merged, extWorkspaces };
+        }
         const wsMap = new Map();
         const sessMap = new Map();
         for (const ws of merged.visible) {
@@ -2672,6 +2748,7 @@
         }
         store.nativeWorkspaceById = wsMap;
         store.nativeSessionById = sessMap;
+        rebuildRegistryCache = { merged };
         return { ...merged, extWorkspaces };
       }
 
@@ -3489,18 +3566,26 @@
         if (!container?.insertBefore || rows.some(({ row }) => row.parentElement !== container)) return;
         const groupsById = new Map();
         for (const entry of rows) {
-          const deviceId = entry.ws.remoteDeviceId || entry.ws.deviceId || '';
-          const key = deviceId ? `remote:${deviceId}` : 'local';
+          const isExt = Boolean(entry.ws?.__dshAuExtWorkspace);
+          const deviceId = isExt ? '' : (entry.ws.remoteDeviceId || entry.ws.deviceId || '');
+          const key = isExt
+            ? `ext:${String(entry.ws.extId || '').trim()}`
+            : (deviceId ? `remote:${deviceId}` : 'local');
           if (!groupsById.has(key)) {
-            const name = deviceId ? (entry.ws.remoteDeviceName || entry.ws.deviceName || deviceId) : '本机';
-            const transport = deviceId ? resolveDeviceConnectionTransport(deviceId) : '';
+            const name = isExt
+              ? String(entry.ws.extTitle || entry.ws.extId || '扩展')
+              : (deviceId ? (entry.ws.remoteDeviceName || entry.ws.deviceName || deviceId) : '本机');
+            const transport = (!isExt && deviceId) ? resolveDeviceConnectionTransport(deviceId) : '';
             groupsById.set(key, { key, name, label: transport ? `${name} · ${transport}` : name, entries: [] });
           }
           groupsById.get(key).entries.push(entry);
         }
-        // 本机固定在前；设备排序稳定，每台电脑内部保持原来的最近/手动顺序。
+        // 本机固定在前，远端设备按名排序，扩展分组紧随其后；每组内部保持原来的最近/手动顺序。
         const groups = [...groupsById.values()].sort((a, b) =>
-          Number(b.key === 'local') - Number(a.key === 'local') || a.name.localeCompare(b.name) || a.key.localeCompare(b.key));
+          Number(b.key === 'local') - Number(a.key === 'local')
+          || Number(a.key.startsWith('ext:')) - Number(b.key.startsWith('ext:'))
+          || a.name.localeCompare(b.name)
+          || a.key.localeCompare(b.key));
         const desiredRows = groups.flatMap((group) => group.entries.map(({ row }) => row));
         const desiredSet = new Set(desiredRows);
         const currentRows = Array.from(container.children || []).filter((node) => desiredSet.has(node));
@@ -3541,38 +3626,72 @@
 
       /**
        * 装饰新建对话/切换项目时弹出的工作区选择菜单（WorkspacePickFlow Menu）：
-       * 为远端工作区选项注入与侧边栏完全一致的机器与通信通路胶囊徽章 [🖥 win · Lan]。
+       * 为远端工作区选项注入与侧边栏完全一致的机器与通信通路胶囊徽章 [🖥 win · Lan]，
+       * 并按本机 / 各远端设备渲染分组标题。
        */
       function decorateWorkspacePickerMenu(doc = typeof document !== 'undefined' ? document : null) {
         if (!doc?.querySelectorAll) return;
-        const combined = Array.isArray(store.combinedWorkspaces) && store.combinedWorkspaces.length > 0
+        let combined = Array.isArray(store.combinedWorkspaces) && store.combinedWorkspaces.length > 0
           ? store.combinedWorkspaces
           : Array.from(store.nativeWorkspaceById.values());
+        if (combined.length === 0 && store.hostCtx) {
+          const workspacesSvc = safeReadCtxService(store.hostCtx, 'workspaces')
+            || safeReadCtxService(store.hostCtx, 'uiWorkspace')?.workspaces;
+          const snapItems = workspacesSvc?.list?.getSnapshot?.()?.items;
+          if (Array.isArray(snapItems) && snapItems.length > 0) combined = snapItems;
+        }
         if (combined.length === 0) return;
 
-        // 查找所有 Menu 菜单容器（通常由 Portal 挂载在 body 上或在 dialog 中）
+        // 查找所有 Menu 菜单容器（DSH 0.3+ 带搜索框时 role="menu" 位于 searchRows 容器上）
         const menus = doc.querySelectorAll('[role="menu"]');
         for (const menu of menus) {
+          if (typeof menu?.querySelectorAll !== 'function') continue;
           const allButtons = Array.from(menu.querySelectorAll('button[role="menuitem"]'));
-          if (allButtons.length === 0) continue;
+          const isAddButton = (btn) => {
+            const text = btn?.textContent || '';
+            return text.includes('添加工作区') || text.includes('Add workspace');
+          };
+          const hasAddButton = allButtons.some(isAddButton);
+          const menuSurface = menu.parentElement;
+          const searchInput = menuSurface?.querySelector?.('input[role="searchbox"], input[placeholder*="搜索工作区"], input[placeholder*="Search workspaces"]');
+          const searchHint = String(searchInput?.getAttribute?.('aria-label') || searchInput?.getAttribute?.('placeholder') || '');
+          const hasPickerSearch = /搜索工作区|Search workspaces/i.test(searchHint);
 
           // 排除非工作区菜单（如工作区底部的“添加工作区”项）
-          const workspaceButtons = allButtons.filter((btn) => {
-            const text = btn.textContent || '';
-            const isAdd = text.includes('添加工作区') || text.includes('Add workspace');
-            return !isAdd;
-          });
-          if (workspaceButtons.length === 0) continue;
+          const workspaceButtons = allButtons.filter((btn) => !isAddButton(btn));
+          if (workspaceButtons.length === 0) {
+            if (hasAddButton || hasPickerSearch) {
+              const vp = menu.querySelector?.('[class*="viewport"]') || menu;
+              for (const staleHeading of Array.from(vp.querySelectorAll?.(':scope > .dsh-au-menu-ws-group-heading') || [])) {
+                staleHeading.remove?.();
+              }
+              vp.removeAttribute?.('data-dsh-au-picker-groups');
+            }
+            continue;
+          }
 
-          // 首次按完整列表核对；分组后按保存的工作区 ID 匹配，不能再靠下标或同名标题认电脑。
-          if (workspaceButtons.length !== combined.length) continue;
+          // 普通菜单（既无添加按钮也无工作区搜索框）仍严格要求行数与全量一致；工作区菜单允许搜索过滤子集。
+          if (!hasAddButton && !hasPickerSearch && workspaceButtons.length !== combined.length) continue;
+          if (workspaceButtons.length > combined.length && store.hostCtx) {
+            const workspacesSvc = safeReadCtxService(store.hostCtx, 'workspaces')
+              || safeReadCtxService(store.hostCtx, 'uiWorkspace')?.workspaces;
+            const refreshedItems = workspacesSvc?.list?.getSnapshot?.()?.items;
+            if (Array.isArray(refreshedItems) && refreshedItems.length >= workspaceButtons.length) {
+              combined = refreshedItems;
+            }
+          }
+          if (workspaceButtons.length > combined.length) continue;
+
           const workspaceById = new Map(combined.map((ws) => [String(ws.workspaceId), ws]));
-          const savedIds = new Set(workspaceButtons.map((btn) => btn.getAttribute?.('data-dsh-au-picker-workspace-id')).filter(Boolean));
           const matchesWorkspace = (btn, ws) => {
             if (!btn || !ws) return false;
             const disambiguatedEl = btn.querySelector?.('[class*="disambiguated"], [class*="Disambiguated"]');
-            const titleEl = btn.querySelector?.('[class*="title"], [class*="Title"]');
-            const suffixEl = btn.querySelector?.('[class*="pathSuffix"], [class*="PathSuffix"]');
+            const titleEl = disambiguatedEl
+              ? (disambiguatedEl.querySelector?.('[class*="title"], [class*="Title"]') || btn.querySelector?.('[class*="title"], [class*="Title"]'))
+              : null;
+            const suffixEl = disambiguatedEl
+              ? (disambiguatedEl.querySelector?.('[class*="pathSuffix"], [class*="PathSuffix"]') || btn.querySelector?.('[class*="pathSuffix"], [class*="PathSuffix"]'))
+              : null;
             const labelEl = btn.querySelector?.('[class*="itemLabel"]');
 
             let label = '';
@@ -3593,31 +3712,62 @@
             const isDefaultA = !label || label === 'default-workspace' || label === 'default' || label === '默认工作区' || label === 'Default workspace';
             const isDefaultB = !title || title === 'default-workspace' || title === 'default' || title === '默认工作区' || title === 'Default workspace';
 
-            const titleMatched = Boolean(title && ((isDefaultA && isDefaultB) || label === title));
+            const titleMatched = Boolean((isDefaultA && isDefaultB) || (title && label === title));
             if (!titleMatched) return false;
 
             // 若按钮带有 disambiguated 路径信息，结合完整路径精确区分同名工作区
             const fullPath = disambiguatedEl?.getAttribute?.('title')?.trim() || '';
             if (fullPath) {
               const p1 = normalizeWorkspacePathKey(fullPath);
-              const p2 = normalizeWorkspacePathKey(ws.path || ws.rawPath || '');
-              if (p1 && p2 && p1 !== p2) return false;
+              const devName = String(ws.remoteDeviceName || ws.deviceName || '').trim();
+              const candidatePaths = [ws.path, ws.rawPath, devName && ws.path ? `${devName} · ${ws.path}` : '']
+                .map((p) => normalizeWorkspacePathKey(p || ''))
+                .filter(Boolean);
+              if (p1 && candidatePaths.length > 0 && !candidatePaths.includes(p1)) return false;
             }
 
             return true;
           };
 
-          const entries = workspaceButtons.map((btn, index) => {
+          const usedIds = new Set();
+          const entries = workspaceButtons.map(() => null);
+          const isFullList = workspaceButtons.length === combined.length;
+
+          // 第 1 轮：保留已绑定且仍匹配的按钮归属，防止重排或搜索期间误切换设备
+          workspaceButtons.forEach((btn, index) => {
             const savedId = btn.getAttribute?.('data-dsh-au-picker-workspace-id');
-            let ws = savedId ? workspaceById.get(savedId) : combined[index];
-            if (!savedId && savedIds.size > 0) {
-              // React 增量插入的新行不在原列表下标位置；只从尚未绑定的工作区中认唯一标题。
-              const candidates = combined.filter((item) => !savedIds.has(String(item.workspaceId)) && matchesWorkspace(btn, item));
-              ws = candidates.length === 1 ? candidates[0] : null;
+            if (!savedId) return;
+            const ws = workspaceById.get(savedId);
+            if (ws && !usedIds.has(savedId) && matchesWorkspace(btn, ws)) {
+              entries[index] = { btn, ws };
+              usedIds.add(savedId);
             }
-            return matchesWorkspace(btn, ws) ? { btn, ws } : null;
           });
-          if (entries.some((entry) => !entry) || new Set(entries.map(({ ws }) => ws.workspaceId)).size !== combined.length) continue;
+
+          // 第 2 轮：全量首次渲染（尚无已保存 ID）优先按同下标对齐
+          if (isFullList && usedIds.size === 0) {
+            workspaceButtons.forEach((btn, index) => {
+              const ws = combined[index];
+              const wsId = ws ? String(ws.workspaceId) : '';
+              if (ws && !usedIds.has(wsId) && matchesWorkspace(btn, ws)) {
+                entries[index] = { btn, ws };
+                usedIds.add(wsId);
+              }
+            });
+          }
+
+          // 第 3 轮：搜索过滤子集或 React 增量插入新行，从未占用候选中按标题+路径唯一匹配
+          workspaceButtons.forEach((btn, index) => {
+            if (entries[index]) return;
+            const candidates = combined.filter((item) => !usedIds.has(String(item.workspaceId)) && matchesWorkspace(btn, item));
+            if (candidates.length === 1) {
+              const ws = candidates[0];
+              entries[index] = { btn, ws };
+              usedIds.add(String(ws.workspaceId));
+            }
+          });
+
+          if (entries.some((entry) => !entry)) continue;
           for (const { btn, ws } of entries) btn.setAttribute?.('data-dsh-au-picker-workspace-id', ws.workspaceId);
 
           const monitorSvg = '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"></rect><line x1="8" y1="20" x2="16" y2="20"></line><line x1="12" y1="16" x2="12" y2="20"></line></svg>';
@@ -3849,10 +3999,16 @@
 
         const origGetViewSnapshot = typeof viewStore?.getSnapshot === 'function' ? viewStore.getSnapshot.bind(viewStore) : null;
         if (viewStore && origGetViewSnapshot) {
+          let cachedViewRaw = null;
+          let cachedViewPatched = null;
           viewStore.getSnapshot = () => {
             const snap = origGetViewSnapshot();
             if (snap?.orderBy === 'manual') {
-              return { ...snap, orderBy: 'updated', sessionOrderByAccount: {} };
+              // 缓存覆写后的快照引用，确保 useSyncExternalStore 连续读取返回同一对象。
+              if (cachedViewRaw === snap && cachedViewPatched) return cachedViewPatched;
+              cachedViewRaw = snap;
+              cachedViewPatched = { ...snap, orderBy: 'updated', sessionOrderByAccount: {} };
+              return cachedViewPatched;
             }
             return snap;
           };
@@ -4363,14 +4519,12 @@
           } catch {}
         };
 
-        /** 在工作区形态扩展中新建会话并直接切到原生对话页；不支持新建时弹窗提示且不建本机会话。 */
+        /** 在工作区形态扩展中新建会话并直接切到原生对话页；不支持新建或失败时统一弹右下角全局 Toast。 */
         const createAndOpenExtWorkspaceSession = async (workspaceId) => {
           rebuildNativeRemoteRegistry();
           const ws = store.nativeExtWorkspaceById.get(workspaceId);
           if (!ws || !ws.canCreateSession) {
-            if (typeof window !== 'undefined' && typeof window.alert === 'function') {
-              window.alert('该扩展暂不支持直接新建会话');
-            }
+            showGlobalToast({ title: '无法新建会话', message: '该扩展暂不支持直接新建会话', status: 'warn' });
             return false;
           }
           try {
@@ -4390,13 +4544,9 @@
               });
               return true;
             }
-            if (typeof window !== 'undefined' && typeof window.alert === 'function') {
-              window.alert(res?.error || '新建扩展会话失败');
-            }
+            showGlobalToast({ title: '新建扩展会话失败', message: res?.error || '新建扩展会话失败', status: 'error' });
           } catch (err) {
-            if (typeof window !== 'undefined' && typeof window.alert === 'function') {
-              window.alert(err?.message || '新建扩展会话失败');
-            }
+            showGlobalToast({ title: '新建扩展会话失败', message: err?.message || '新建扩展会话失败', status: 'error' });
           }
           return false;
         };
@@ -5307,13 +5457,11 @@
                const device = deviceById.get(workspace.deviceId);
                const route = device?.selectedRoute;
                const hasPreservedFrame = Boolean(findControlledFrameByDeviceId(workspace.deviceId)?.contentWindow);
-               const routeReady = Boolean(device
-                 && device.online !== false
-                 && device.status !== 'offline'
-                 && device.status !== 'needs_auth'
-                 && route?.probeCompleted === true
-                 && route.status !== 'unknown'
-                 && isRouteReady(route));
+                const routeReady = Boolean(device
+                  && device.online !== false
+                  && device.status !== 'offline'
+                  && device.status !== 'needs_auth'
+                  && isConfirmedPreloadRoute(route));
                // 已挂载保活的受控 iframe 在探测瞬时抖动（frame-preserved）期间不清空已预热会话计划，避免隧道偶发超时触发 prune 释放缓存。
                const online = routeReady || (hasPreservedFrame && device?.status !== 'needs_auth');
                return {
@@ -5402,10 +5550,32 @@
 
           // 监听当前激活设备与在线设备列表变化
           let lastDevicesSig = '';
+          let lastFullActiveDeviceSig = '';
+          const computeFullActiveDeviceSig = (activeDevId, list) => `${activeDevId || 'local'}::${(Array.isArray(list) ? list : []).map((d) => [
+            d?.id || '',
+            d?.name || '',
+            d?.status || '',
+            d?.online !== false ? '1' : '0',
+            d?.targetUrl || '',
+            d?.selectedRoute?.id || '',
+            d?.selectedRoute?.transport || d?.selectedRoute?.kind || '',
+            d?.selectedRoute?.status || '',
+            d?.selectedRoute?.online !== false ? '1' : '0',
+            d?.selectedRoute?.probeCompleted === true ? '1' : '0',
+            d?.selectedRoute?.knownIdentity?.instanceId || d?.selectedRoute?.knownIdentity?.hostname || '',
+          ].join(':')).join('|')}`;
           const onActiveDeviceChange = (event) => {
             const nextActiveId = event?.detail?.activeId || null;
             const nextDevices = Array.isArray(event?.detail?.devices) ? event.detail.devices : store.devices;
             const prevActiveId = store.activeDeviceId;
+            const fullSig = computeFullActiveDeviceSig(nextActiveId, nextDevices);
+            const resumedNavigation = store.latestNavigationByDevice.get(nextActiveId);
+            // 激活设备、关键设备状态与导航恢复态均未变化时跳过空转通知，避免 store.revision 递增引发工作区与预加载连锁重算。
+            if (prevActiveId === nextActiveId && fullSig === lastFullActiveDeviceSig && !resumedNavigation?.cancelled) {
+              store.devices = nextDevices;
+              return;
+            }
+            lastFullActiveDeviceSig = fullSig;
             if (prevActiveId && prevActiveId !== nextActiveId) cancelRemoteNavigation(prevActiveId);
             store.activeDeviceId = nextActiveId;
              if (prevActiveId !== nextActiveId && (!nextActiveId || nextActiveId === 'local')) {
@@ -5422,7 +5592,6 @@
                );
                if (targetRemoteSid) scrollSidebarToSession(targetRemoteSid, { isLocal: false, deviceId: nextActiveId, expand: false });
              }
-            const resumedNavigation = store.latestNavigationByDevice.get(nextActiveId);
             if (resumedNavigation?.cancelled) resumedNavigation.cancelled = false;
             store.devices = nextDevices;
             notifyStoreListeners();
@@ -5439,6 +5608,13 @@
             const data = event?.data;
              try { preloadCoordinator?.handleMessage(event); } catch {}
             if (!data || (data.source !== 'dsh-au' && data.source !== 'dsh-au-todo')) return;
+            if (data.type === 'dsh-au:session-preload-foreground-state') {
+              const devId = resolveDeviceIdFromMessageSource(event.source, data.deviceId || '');
+              if (devId && (data.stage === 'window-ready' || data.stage === 'already-open')) {
+                dispatchStageTransition({ active: false, deviceId: devId });
+              }
+              return;
+            }
             if (data.source === 'dsh-au-todo' && data.type === 'dsh-au-todo:remote-sessions-meta') {
               const devId = resolveDeviceIdFromMessageSource(event.source, data.deviceId || '');
               if (devId) store.warmDevices?.add?.(devId);
@@ -5757,7 +5933,7 @@
 
           void fetchServerRemoteWorkspaces();
           requestControlledSnapshots();
-          const pollTimer = window.setInterval(() => {
+          const runPollTick = () => {
             if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
             if (typeof window !== 'undefined' && window.__dshAuSystemLocked === true) {
               if (!lastScreenLockReported) {
@@ -5782,7 +5958,43 @@
               void fetchServerRemoteWorkspaces();
             }
             requestControlledSnapshots();
-          }, POLL_INTERVAL_MS);
+          };
+          let pollTimer = null;
+          const resetPollTimer = () => {
+            if (pollTimer !== null) {
+              window.clearInterval(pollTimer);
+              pollTimer = null;
+            }
+            const intervalMs = (typeof window !== 'undefined' && window.__dshAuSseConnected === true)
+              ? SSE_POLL_INTERVAL_MS
+              : POLL_INTERVAL_MS;
+            pollTimer = window.setInterval(runPollTick, intervalMs);
+          };
+          resetPollTimer();
+          let sseSyncDebounceTimer = null;
+          const onSseConnectionChange = () => {
+            if (!alive) return;
+            resetPollTimer();
+          };
+          const onSseStateChanged = () => {
+            if (!alive) return;
+            if (sseSyncDebounceTimer !== null) window.clearTimeout(sseSyncDebounceTimer);
+            sseSyncDebounceTimer = window.setTimeout(() => {
+              sseSyncDebounceTimer = null;
+              if (!alive) return;
+              void fetchServerRemoteWorkspaces();
+              requestControlledSnapshots();
+            }, 150);
+          };
+          const onNetworkWake = () => {
+            if (!alive) return;
+            if (sseSyncDebounceTimer !== null) {
+              window.clearTimeout(sseSyncDebounceTimer);
+              sseSyncDebounceTimer = null;
+            }
+            void fetchServerRemoteWorkspaces();
+            requestControlledSnapshots();
+          };
 
           const onSelfState = () => {
             if (typeof window !== 'undefined' && window.__dshAuSystemLocked === true) return;
@@ -5842,6 +6054,35 @@
             void fetchServerRemoteWorkspaces();
             void fetchAllExtWorkspaces();
           };
+          // 受控远端因内部主对话区崩溃而静默重载时，将当前选中会话排入待发队列，待新 iframe frame-ready 后自动切回原对话。
+          const onRestoreRemoteSessionAfterReload = (event) => {
+            const devId = typeof event?.detail?.deviceId === 'string' ? event.detail.deviceId.trim() : '';
+            if (!devId) return;
+            const fallbackSid = typeof event?.detail?.sessionId === 'string' ? event.detail.sessionId.trim() : '';
+            const targetSid = store.selectedSessionByDevice.get(devId)
+              || fallbackSid
+              || store.controlledSnapshots.get(devId)?.currentSessionId
+              || '';
+            store.warmDevices?.delete?.(devId);
+            if (!targetSid) return;
+            store.selectedSessionByDevice.set(devId, targetSid);
+            const cid = nextRemoteCommandId();
+            const selectionSeq = store.createSessionSeq;
+            store.latestNavigationByDevice.set(devId, { commandId: cid, selectionSeq, pending: true });
+            pendingRemoteCommands.set(devId, {
+              commandId: cid,
+              messages: [{
+                source: 'dsh-au',
+                type: 'dsh-au:open-remote-session',
+                sessionId: targetSid,
+                commandId: cid,
+                selectionSeq,
+              }],
+              deliveredCount: 0,
+              receivedAck: false,
+              expiresAt: Date.now() + 35000,
+            });
+          };
           const extWsPollTimer = window.setInterval(() => {
             if (Array.isArray(store.extDescriptors) && store.extDescriptors.length > 0) {
               void fetchAllExtWorkspaces();
@@ -5856,7 +6097,11 @@
           window.addEventListener('dsh-au:private-extensions-updated', onPrivateExtensionsUpdated);
           window.addEventListener('dsh-au:active-ext-native-session-change', onActiveExtNativeSessionChange);
           window.addEventListener('dsh-au:refresh-state', onRefreshAll);
+          window.addEventListener('dsh-au:restore-remote-session-after-reload', onRestoreRemoteSessionAfterReload);
           window.addEventListener('dsh-au:self-state', onSelfState);
+          window.addEventListener('dsh-au:sse-connection-change', onSseConnectionChange);
+          window.addEventListener('dsh-au:sse-state-changed', onSseStateChanged);
+          window.addEventListener('dsh-au:network-wake', onNetworkWake);
           const onRecentStateChanged = () => {
             decorateSessionRecentPinButtons(document);
           };
@@ -5907,7 +6152,8 @@
             try { unsubLocalWs?.(); } catch {}
             try { unsubLocalSessions?.(); } catch {}
             observer?.disconnect();
-            window.clearInterval(pollTimer);
+            if (pollTimer !== null) window.clearInterval(pollTimer);
+            if (sseSyncDebounceTimer !== null) window.clearTimeout(sseSyncDebounceTimer);
             window.clearInterval(extWsPollTimer);
             window.removeEventListener('dsh-au:active-device-change', onActiveDeviceChange);
             window.removeEventListener('dsh-au:active-ext-stage-change', onActiveExtStageChange);
@@ -5915,7 +6161,11 @@
             window.removeEventListener('dsh-au:private-extensions-updated', onPrivateExtensionsUpdated);
             window.removeEventListener('dsh-au:active-ext-native-session-change', onActiveExtNativeSessionChange);
             window.removeEventListener('dsh-au:refresh-state', onRefreshAll);
+            window.removeEventListener('dsh-au:restore-remote-session-after-reload', onRestoreRemoteSessionAfterReload);
             window.removeEventListener('dsh-au:self-state', onSelfState);
+            window.removeEventListener('dsh-au:sse-connection-change', onSseConnectionChange);
+            window.removeEventListener('dsh-au:sse-state-changed', onSseStateChanged);
+            window.removeEventListener('dsh-au:network-wake', onNetworkWake);
             window.removeEventListener('dsh-au:todo-state-data', onTodoStateData);
             window.removeEventListener('dsh-au:recent-state-changed', onRecentStateChanged);
             window.removeEventListener('dsh-au:mobile-new-session', onMobileNewSession);

@@ -714,3 +714,158 @@ test('forwarded shortcuts open workbench modals and controlled host actions invo
   assert.equal(frame(host, 'mac').element, original.element, 'iframe element is preserved when activePanelId changes');
   assert.equal(frame(host, 'mac').props.style.display, 'none', 'stage iframe is hidden when host panel is active');
 });
+
+test('repeated preload plan with missing hidden frame does not trigger active-device-change feedback loop', async (t) => {
+  const { browser, host } = await shell(t, state([device('mac'), device('win')]));
+  let activeDeviceBroadcasts = 0;
+  let reemittedPreloadCount = 0;
+  // 模拟 14a + 10c 在仍有受控远端缺页（missingFrame）时，收到 active-device-change 后同步回发相同的 preload-device 队列。
+  browser.window.addEventListener('dsh-au:active-device-change', () => {
+    activeDeviceBroadcasts += 1;
+    if (reemittedPreloadCount < 80) {
+      reemittedPreloadCount += 1;
+      browser.emit('dsh-au:preload-device', { detail: { deviceIds: ['mac', 'win'] } });
+    }
+  });
+
+  // 首次下发预加载计划后，重复重放同一队列也不得触发 Shell 连续重画与反复广播。
+  browser.emit('dsh-au:preload-device', { detail: { deviceIds: ['mac', 'win'] } });
+  await browser.settle(host);
+  browser.emit('dsh-au:preload-device', { detail: { deviceIds: ['mac', 'win'] } });
+  await browser.settle(host);
+  assert.equal(activeDeviceBroadcasts, 0, 'unrelated preloadPlanRevision renders must not re-broadcast active-device-change');
+
+  // 设备状态发生实质变化时仍正常广播一次，且不会在缺页回发下失控递归。
+  await update(state([device('mac'), device('win')], { 'win-tunnel': { status: 'offline', online: false } }), browser, host);
+  assert.equal(activeDeviceBroadcasts, 1, 'real device status change broadcasts once without feedback loop');
+  assert.equal(reemittedPreloadCount, 1);
+});
+
+test('controlled slot crash auto-reloads up to twice per 30s, restores session, then surfaces manual reload pill', async (t) => {
+  const { browser, host } = await shell(t, state([device('win')]));
+  const restoreEvents = [];
+  browser.window.addEventListener('dsh-au:restore-remote-session-after-reload', (ev) => {
+    restoreEvents.push(ev.detail);
+  });
+  await openStage(host, browser, 'win');
+  const first = frame(host, 'win');
+  await documentLoaded(first, browser, host);
+
+  // 第 1 次主对话区插槽崩溃：自动静默重载并派发会话恢复事件
+  browser.emit('message', {
+    source: first.element.contentWindow,
+    data: { source: 'dsh-au', type: 'dsh-au:controlled-slot-crashed', slot: 'conversation.session', sessionId: 'sess-win-1' },
+  });
+  await browser.settle(host);
+  const second = frame(host, 'win');
+  assert.notEqual(second.componentKey, first.componentKey, 'first slot crash must reload the controlled frame');
+  assert.deepEqual(restoreEvents, [{ deviceId: 'win', sessionId: 'sess-win-1' }]);
+  await documentLoaded(second, browser, host);
+
+  // 第 2 次主对话区插槽崩溃（30 秒内）：仍允许自动重载一次
+  browser.emit('message', {
+    source: second.element.contentWindow,
+    data: { source: 'dsh-au', type: 'dsh-au:controlled-slot-crashed', slot: 'conversation.content', sessionId: 'sess-win-1' },
+  });
+  await browser.settle(host);
+  const third = frame(host, 'win');
+  assert.notEqual(third.componentKey, second.componentKey, 'second slot crash within 30s still auto-reloads');
+  await documentLoaded(third, browser, host);
+
+  // 第 3 次（30 秒内超限）：停止自动重载防闪屏，展示右上角一键重载轻提示
+  browser.emit('message', {
+    source: third.element.contentWindow,
+    data: { source: 'dsh-au', type: 'dsh-au:controlled-slot-crashed', slot: 'conversation.session', sessionId: 'sess-win-1' },
+  });
+  await browser.settle(host);
+  assert.equal(frame(host, 'win').componentKey, third.componentKey, 'third crash within 30s must stop auto-reloading');
+  const recoveryBtn = host.nodes((node) => node.type === 'button' && node.props?.['data-recovery-reason'] === 'crash-limit')[0];
+  assert.ok(recoveryBtn, 'crash limit must render a manual reload action inside bottom-right global toast');
+  assert.equal(recoveryBtn.props.className, 'dsh-au-global-toast-action');
+  assert.equal(host.nodes((node) => typeof node.props?.className === 'string' && node.props.className.includes('dsh-au-recovery-pill')).length, 0);
+
+  // 用户主动点击轻提示后立即重载并清掉提示
+  recoveryBtn.props.onClick();
+  await browser.settle(host);
+  assert.notEqual(frame(host, 'win').componentKey, third.componentKey);
+  assert.equal(host.nodes((node) => node.type === 'button' && node.props?.['data-recovery-reason']).length, 0);
+});
+
+test('reconnected loaded remote probes frame health: healthy clears silently, timeout shows 1A pill, unhealthy auto-reloads', async (t) => {
+  const { browser, host } = await shell(t, state([device('win')]));
+  await openStage(host, browser, 'win');
+  const initial = frame(host, 'win');
+  await documentLoaded(initial, browser, host);
+
+  // 场景 A：502 掉线再恢复后，3 秒无回执（未升级老远端）→ 不擅自刷页，仅弹轻提示
+  await update(state([device('win')], { 'win-tunnel': { status: 'offline', online: false } }), browser, host);
+  await update(state([device('win')], { 'win-tunnel': { status: 'unknown', online: true } }), browser, host);
+  const probeA = initial.element.contentWindow.messages.filter((m) => m.type === 'dsh-au:frame-health-probe').at(-1);
+  assert.ok(probeA, 'reconnect must dispatch a frame-health-probe to the preserved frame');
+  await browser.advance(3100, host);
+  assert.equal(frame(host, 'win').componentKey, initial.componentKey, '1A fallback must not force-reload unconfirmed legacy peer');
+  const recoveryAction = host.nodes((node) => node.type === 'button' && node.props?.['data-recovery-reason'] === 'unconfirmed-reconnect')[0];
+  assert.ok(recoveryAction, 'unconfirmed reconnect after 3s must display recovery action inside global toast');
+  assert.equal(recoveryAction.props.className, 'dsh-au-global-toast-action');
+  assert.equal(host.nodes((node) => typeof node.props?.className === 'string' && node.props.className.includes('dsh-au-weak-net-pill')).length, 0);
+
+  // 场景 B：再次恢复并回传 healthy: true → 静默清掉轻提示，不重载
+  await update(state([device('win')], { 'win-tunnel': { status: 'offline', online: false } }), browser, host);
+  // 离线弱网态同样通过右下角常驻 Toast 呈现「立即重试」，且支持手动关闭并在恢复后重置
+  const weakNetBtn = host.nodes((node) => node.type === 'button' && node.props?.['data-weak-net-retry'] === 'true')[0];
+  assert.ok(weakNetBtn, 'offline loaded remote must display weak-net retry action inside global toast');
+  assert.equal(weakNetBtn.props.className, 'dsh-au-global-toast-action');
+  await update(state([device('win')], { 'win-tunnel': { status: 'idle', online: true } }), browser, host);
+  assert.equal(host.nodes((node) => node.type === 'button' && node.props?.['data-weak-net-retry'] === 'true').length, 0);
+  const probeB = initial.element.contentWindow.messages.filter((m) => m.type === 'dsh-au:frame-health-probe').at(-1);
+  browser.emit('message', {
+    source: initial.element.contentWindow,
+    data: { source: 'dsh-au', type: 'dsh-au:frame-health-result', probeId: probeB.probeId, healthy: true },
+  });
+  await browser.settle(host);
+  assert.equal(frame(host, 'win').componentKey, initial.componentKey);
+  assert.equal(host.nodes((node) => node.type === 'button' && node.props?.['data-recovery-reason']).length, 0);
+
+  // 场景 C：恢复后探针回报 healthy: false（主对话区已崩成空壳）→ 自动静默重载
+  await update(state([device('win')], { 'win-tunnel': { status: 'offline', online: false } }), browser, host);
+  await update(state([device('win')], { 'win-tunnel': { status: 'idle', online: true } }), browser, host);
+  const probeC = initial.element.contentWindow.messages.filter((m) => m.type === 'dsh-au:frame-health-probe').at(-1);
+  browser.emit('message', {
+    source: initial.element.contentWindow,
+    data: { source: 'dsh-au', type: 'dsh-au:frame-health-result', probeId: probeC.probeId, healthy: false, slot: 'conversation.session' },
+  });
+  await browser.settle(host);
+  assert.notEqual(frame(host, 'win').componentKey, initial.componentKey, 'unhealthy probe result must auto-reload the frame');
+});
+
+test('controlled remote detects fatal data-slot-error and replies to parent health probes', async (t) => {
+  const browser = createBrowser({ snapshot: { ok: true } });
+  const messages = [];
+  browser.window.parent = { postMessage: (data) => messages.push(data) };
+  let errorSlots = [];
+  browser.document.querySelectorAll = (selector) => {
+    if (selector === '[data-slot-error]') {
+      return errorSlots.map((slot) => ({ getAttribute: (attr) => (attr === 'data-slot-error' ? slot : null) }));
+    }
+    return [];
+  };
+  const host = createHookHost(browser);
+  const dispose = host.exported.installControlledFrameShortcutBridge();
+  t.after(dispose);
+
+  // 初始完好：探针回报 healthy: true
+  browser.emit('message', { source: browser.window.parent, data: { source: 'dsh-au', type: 'dsh-au:frame-health-probe', probeId: 'p1', frameId: 'f1' } });
+  assert.equal(messages.at(-1)?.type, 'dsh-au:frame-health-result');
+  assert.equal(messages.at(-1)?.healthy, true);
+
+  // 宿主把 conversation.session 渲染为 data-slot-error 后：探针回报 healthy: false，且主动防抖检查会上报崩溃
+  errorSlots = ['conversation.session'];
+  browser.emit('message', { source: browser.window.parent, data: { source: 'dsh-au', type: 'dsh-au:frame-health-probe', probeId: 'p2', frameId: 'f1' } });
+  assert.equal(messages.at(-1)?.type, 'dsh-au:frame-health-result');
+  assert.equal(messages.at(-1)?.healthy, false);
+  assert.equal(messages.at(-1)?.slot, 'conversation.session');
+  await browser.advance(200, { render() {} });
+  const crashNotice = messages.find((m) => m.type === 'dsh-au:controlled-slot-crashed');
+  assert.ok(crashNotice, 'controlled runtime must proactively post controlled-slot-crashed');
+  assert.equal(crashNotice.slot, 'conversation.session');
+});

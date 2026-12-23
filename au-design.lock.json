@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "consumer": "dsh-au",
+  "allowPreview": false,
+  "exports": [
+    {
+      "artifact": "dist/web/au-tokens.css",
+      "dest": "client/au-design-managed/au-tokens.css"
+    },
+    {
+      "artifact": "dist/web/au-core-tokens.json",
+      "dest": "client/au-design-managed/au-core-tokens.json"
+    },
+    {
+      "artifact": "dist/web/au-components.css",
+      "dest": "client/au-design-managed/au-components.css"
+    },
+    {
+      "artifact": "dist/web/au-icons-sprite.svg",
+      "dest": "client/au-design-managed/au-icons-sprite.svg"
+    }
+  ],
+  "designSystemVersion": "0.1.0",
+  "sourceCommit": "9b54a150a3318cbf0d13d02247208dc0bde0d9e6",
+  "sourceTag": "v0.1.16",
+  "stage": "release",
+  "managedFiles": {
+    "client/au-design-managed/au-components.css": "b5e6fbe46a1e7fa49c54f8795fbea69faffbaf4a505455b613def01c0f98c380",
+    "client/au-design-managed/au-core-tokens.json": "02112158e85df0d50f99f89d48823d5368d29881b9a168e37e776985c7d89261",
+    "client/au-design-managed/au-icons-sprite.svg": "980cad6c95a8a3d8a1e40fb494d43fcfdc2839f64596c5cb9513db558d328d55",
+    "client/au-design-managed/au-tokens.css": "8a7185a543198c21fda03e2e18529f8cf3599400a78ac4ed129a52b246751e69"
+  }
+}

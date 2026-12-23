@@ -228,6 +228,32 @@ function publishGithubRelease(opts, tagVersion) {
   return { action: 'created', tag, title, repo: opts.githubRepo, url: createRes.stdout };
 }
 
+/**
+ * 按模式执行前端构建校验：
+ * - plan：严格只读，只跑 --check，绝不改写 client/client.js（避免触发宿主热重载）；
+ * - apply：先执行构建，再跑 --check，任一步失败直接抛错。
+ */
+export function runClientBuildCheck({ mode, repoRoot, runCmdFn = runCmd }) {
+  if (mode === 'plan') {
+    const checkRes = runCmdFn(process.execPath, ['scripts/build-client.js', '--check'], repoRoot, 30000);
+    return {
+      ok: checkRes.ok,
+      message: checkRes.ok
+        ? checkRes.stdout
+        : (checkRes.stderr || checkRes.stdout || checkRes.error || '前端产物与源码不一致'),
+    };
+  }
+  const buildRes = runCmdFn(process.execPath, ['scripts/build-client.js'], repoRoot, 30000);
+  if (!buildRes.ok) {
+    throw new Error(`build:client 失败: ${buildRes.stderr || buildRes.stdout || buildRes.error}`);
+  }
+  const checkRes = runCmdFn(process.execPath, ['scripts/build-client.js', '--check'], repoRoot, 30000);
+  if (!checkRes.ok) {
+    throw new Error(`check:client 失败: ${checkRes.stderr || checkRes.stdout || checkRes.error}`);
+  }
+  return { ok: true, message: checkRes.stdout };
+}
+
 function main() {
   const opts = parseArgs(process.argv.slice(2));
   const pkgPath = join(opts.repoRoot, 'package.json');
@@ -271,14 +297,7 @@ function main() {
     versionUpdated = true;
   }
 
-  const buildRes = runCmd(process.execPath, ['scripts/build-client.js'], opts.repoRoot, 30000);
-  if (!buildRes.ok) {
-    throw new Error(`build:client 失败: ${buildRes.stderr || buildRes.stdout || buildRes.error}`);
-  }
-  const checkRes = runCmd(process.execPath, ['scripts/build-client.js', '--check'], opts.repoRoot, 30000);
-  if (!checkRes.ok) {
-    throw new Error(`check:client 失败: ${checkRes.stderr || checkRes.stdout || checkRes.error}`);
-  }
+  const buildCheck = runClientBuildCheck({ mode: opts.mode, repoRoot: opts.repoRoot });
 
   let testSummary = { skipped: opts.skipTests, ok: true, outputTail: '' };
   if (!opts.skipTests && opts.mode === 'apply') {
@@ -303,7 +322,7 @@ function main() {
       latestReleaseTag,
     },
     versionUpdated,
-    buildCheck: { ok: true, message: checkRes.stdout },
+    buildCheck,
     testSummary,
     recentCommits,
     gitState,

@@ -195,7 +195,7 @@
         } catch {
           // 失败时清掉签名，让下一轮轮询重试同一次几何变化。
           lastSaved = '';
-          publishWindowState({ error: '窗口位置保存失败，检查 DSH-AU 服务是否在线。' });
+          publishWindowState({ error: '窗口位置保存失败，检查 dsh-au 服务是否在线。' });
         }
       };
 
@@ -264,7 +264,7 @@
             }
             startPolling();
           } catch {
-            publishWindowState({ error: '窗口位置记录不可用：DSH-AU 服务未响应。' });
+            publishWindowState({ error: '窗口位置记录不可用：dsh-au 服务未响应。' });
           }
         },
         async setEnabled(next) {
@@ -280,7 +280,7 @@
               stopPolling();
             }
           } catch {
-            publishWindowState({ error: '开关保存失败，检查 DSH-AU 服务是否在线。' });
+            publishWindowState({ error: '开关保存失败，检查 dsh-au 服务是否在线。' });
           } finally {
             publishWindowState({ busy: false });
           }

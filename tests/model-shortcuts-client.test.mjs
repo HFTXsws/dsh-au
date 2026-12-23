@@ -411,3 +411,65 @@ test('old local plugin status snapshot cannot fake a successful remote catalog o
     assert.equal(f.selections.length, 0);
   }
 });
+
+test('inline settings mode in ModelShortcutOverlay saves without closing, blocks digit switching, and returns on Escape', async (t) => {
+  const f = fixture(t);
+  await enable(f);
+  await f.api.openModelShortcutPopup();
+  assert.equal(f.api.modelShortcutPopup.snapshot.open, true);
+  assert.equal(f.api.modelShortcutPopup.snapshot.editing, false);
+
+  const selectTree = f.api.ModelShortcutOverlay();
+  const findByClass = (node, cls, out = []) => {
+    if (Array.isArray(node)) { node.forEach((n) => findByClass(n, cls, out)); return out; }
+    if (!node || typeof node !== 'object') return out;
+    if (String(node.props?.className || '').includes(cls)) out.push(node);
+    if (Array.isArray(node.children)) findByClass(node.children, cls, out);
+    else if (node.props?.children) findByClass(node.props.children, cls, out);
+    return out;
+  };
+  assert.ok(findByClass(selectTree, 'dsh-au-model-shortcut-settings-btn').length === 1,
+    'select mode shows inline settings button');
+  const stateBadges = findByClass(selectTree, 'dsh-au-model-shortcut-option-state');
+  assert.equal(stateBadges.length, 1, 'only unavailable row renders option-state badge, no empty pill for available rows');
+  assert.equal(stateBadges[0].children?.[0], '不可用');
+
+  f.api.setModelShortcutPopupEditing(true);
+  assert.equal(f.api.modelShortcutPopup.snapshot.editing, true);
+
+  const editTree = f.api.ModelShortcutOverlay();
+  assert.ok(findByClass(editTree, 'dsh-au-model-shortcut-done-btn').length === 1,
+    'settings mode shows done button');
+  const settingsHost = findByClass(editTree, 'dsh-au-model-shortcut-settings-body')[0];
+  assert.equal(settingsHost?.children?.[0]?.props?.compact, true, 'inline overlay passes compact=true to ModelShortcutSettingsGroup');
+
+  const digitEvent = key('Digit1');
+  assert.equal(f.api.consumeModelShortcutKey(digitEvent), false, 'digits do not trigger model selection in editing mode');
+  assert.equal(f.selections.length, 0);
+
+  const nextSlots = [...f.config.slots];
+  nextSlots[1] = { provider: 'provider', model: 'ninth', reasoningEffort: 'high' };
+  await f.api.saveModelShortcuts({ slots: nextSlots }, { closePopup: false });
+  assert.equal(f.api.modelShortcutPopup.snapshot.open, true, 'saving inside overlay keeps popup open');
+  assert.equal(f.api.modelShortcutPopup.snapshot.editing, true, 'saving inside overlay stays in settings mode');
+  assert.equal(f.api.modelShortcutsStore.snapshot.slots[1]?.model, 'ninth');
+
+  f.api.modelShortcutsStore.dragging = true;
+  assert.equal(f.api.consumeModelShortcutKey(key('Escape')), false, 'Escape yields to drag cancellation while dragging');
+  assert.equal(f.api.modelShortcutPopup.snapshot.editing, true);
+
+  f.api.modelShortcutsStore.dragging = false;
+  f.doc.querySelector = (sel) => (sel === '.dsh-au-select-menu' ? {} : null);
+  assert.equal(f.api.consumeModelShortcutKey(key('Escape')), false, 'Escape yields to open AuSelect menu before exiting settings mode');
+  assert.equal(f.api.modelShortcutPopup.snapshot.editing, true);
+
+  f.doc.querySelector = () => null;
+  assert.equal(f.api.consumeModelShortcutKey(key('Escape')), true, 'Escape exits inline settings back to select mode');
+  assert.equal(f.api.modelShortcutPopup.snapshot.open, true);
+  assert.equal(f.api.modelShortcutPopup.snapshot.editing, false);
+
+  const built = build();
+  assert.match(built, /\.dsh-au-select-menu\s*\{\s*position:fixed;/, 'AuSelect menu is fixed-positioned by default to avoid bottom flash');
+  assert.match(built, /const menuNode = open && menuStyle/, 'AuSelect only renders menu once fixed coordinates are computed');
+  assert.match(built, /focus\(\{\s*preventScroll:\s*true\s*\}\)/, 'AuSelect search focus prevents viewport scroll jump');
+});

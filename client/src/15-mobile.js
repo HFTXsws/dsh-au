@@ -30,7 +30,6 @@
       const EDGE_SWIPE_DIRECTION_RATIO = 1.08;
       const TABLET_MAX_WIDTH = 1440;
       const LONG_PRESS_DELAY_MS = 420;
-      const COMPOSER_USER_TAP_WINDOW_MS = 1200;
       const TRIGGER_POSITION_STORAGE_KEY = 'dsh-au-mobile.trigger-pos-v2';
       const DEFAULT_TRIGGER_LEFT = 8;
       const DEFAULT_TRIGGER_BOTTOM_OFFSET = 184;
@@ -518,6 +517,19 @@
           html[${HEADER_ATTR}] [data-dsh-au-remote-workspaces="1"] {
             display: none !important;
           }
+          /* 仅在手机和平板端（含横竖屏）隐藏新版 DSH 右下角卡顿检测浮钮，桌面端完整保留 */
+          html[${MOBILE_ATTR}="true"] [data-shell-overlay] button[aria-haspopup="menu"][class*="_launcher"],
+          html[${MOBILE_ATTR}="true"] [data-slot="shell.overlay"] button[aria-haspopup="menu"][class*="_launcher"],
+          html[${MOBILE_ATTR}="true"] button[aria-haspopup="menu"][aria-label*="Host CPU"],
+          html[${MOBILE_ATTR}="true"] button[aria-haspopup="menu"][aria-label*="NodeJS"],
+          html[${HEADER_ATTR}] [data-shell-overlay] button[aria-haspopup="menu"][class*="_launcher"],
+          html[${HEADER_ATTR}] [data-slot="shell.overlay"] button[aria-haspopup="menu"][class*="_launcher"],
+          html[${HEADER_ATTR}] button[aria-haspopup="menu"][aria-label*="Host CPU"],
+          html[${HEADER_ATTR}] button[aria-haspopup="menu"][aria-label*="NodeJS"] {
+            display: none !important;
+            visibility: hidden !important;
+            pointer-events: none !important;
+          }
           .dsh-au-mobile-trigger {
             position: fixed;
             z-index: 9490;
@@ -631,7 +643,7 @@
             opacity: 1 !important;
             transform: translateY(0) !important;
             overflow: hidden !important;
-            transition: max-height 220ms cubic-bezier(0.22, 1, 0.36, 1), min-height 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease, transform 220ms cubic-bezier(0.22, 1, 0.36, 1), padding 220ms ease, border-color 220ms ease !important;
+            transition: max-height 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease, transform 220ms cubic-bezier(0.22, 1, 0.36, 1) !important;
           }
           html[${HEADER_ATTR}="collapsed"] [data-slot="conversation.header"] > header,
           html[${HEADER_ATTR}="collapsed"] [data-phase] header[class*="_header"],
@@ -701,6 +713,74 @@
           html[${MOBILE_ATTR}="true"] .dsh-au-wb-grid {
             grid-template-columns: 1fr !important;
           }
+          /* Au 设计系统双维主题（2 套风格 × 明暗模式）移动端抽屉、遮罩、悬浮按钮与头部换皮（消费 --au-ui-* 造型契约并双写防暗色穿透） */
+          html[data-au-theme][${MOBILE_ATTR}="true"][${DRAWER_ATTR}]:not([data-dsh-au-controlled-frame="true"]) [class*="sidebarCol"],
+          html[data-au-theme][${MOBILE_ATTR}="true"][${DRAWER_ATTR}]:not([data-dsh-au-controlled-frame="true"]) aside[data-slot="sidebar"],
+          html[data-au-theme][${MOBILE_ATTR}="true"][${DRAWER_ATTR}]:not([data-dsh-au-controlled-frame="true"]) body[data-ds-dark-theme] [class*="sidebarCol"],
+          html[data-au-theme][${MOBILE_ATTR}="true"][${DRAWER_ATTR}]:not([data-dsh-au-controlled-frame="true"]) body[data-ds-dark-theme] aside[data-slot="sidebar"] {
+            background-color: var(--au-sidebar) !important;
+            background-image: var(--au-ui-surface-texture) !important;
+            background-size: var(--au-ui-surface-texture-size) !important;
+            border-right-color: var(--au-line-strong) !important;
+            border-top-right-radius: var(--au-ui-radius-sheet) !important;
+            border-bottom-right-radius: var(--au-ui-radius-sheet) !important;
+            color: var(--au-ink) !important;
+          }
+          html[data-au-theme][${MOBILE_ATTR}="true"][${DRAWER_ATTR}="open"]:not([data-dsh-au-controlled-frame="true"]) [class*="sidebarCol"],
+          html[data-au-theme][${MOBILE_ATTR}="true"][${DRAWER_ATTR}="open"]:not([data-dsh-au-controlled-frame="true"]) aside[data-slot="sidebar"] {
+            box-shadow: var(--au-shadow-sheet), var(--au-ui-card-inset) !important;
+          }
+          html[data-au-theme] .dsh-au-mobile-backdrop {
+            background: var(--au-surface-scrim);
+          }
+          html[data-au-theme] .dsh-au-mobile-trigger,
+          html[data-au-theme] body[data-ds-dark-theme] .dsh-au-mobile-trigger {
+            border: var(--au-ui-card-border);
+            background: var(--au-panel);
+            color: var(--au-sub);
+            box-shadow: var(--au-ui-card-shadow);
+            border-radius: var(--au-ui-radius-btn);
+            transition: var(--au-ui-transition-press), var(--au-ui-transition-state);
+          }
+          html[data-au-theme] .dsh-au-mobile-trigger:hover,
+          html[data-au-theme] body[data-ds-dark-theme] .dsh-au-mobile-trigger:hover {
+            background: var(--au-surface2);
+            color: var(--au-ink);
+            border-color: var(--au-accent);
+            box-shadow: var(--au-shadow-pop), var(--au-ui-card-inset);
+          }
+          html[data-au-theme] .dsh-au-mobile-trigger:active,
+          html[data-au-theme] body[data-ds-dark-theme] .dsh-au-mobile-trigger:active {
+            transform: scale(var(--au-ui-press-scale));
+          }
+          html[data-au-theme] .dsh-au-mobile-trigger:focus-visible,
+          html[data-au-theme] body[data-ds-dark-theme] .dsh-au-mobile-trigger:focus-visible {
+            outline: none;
+            border-color: var(--au-border-focus);
+            box-shadow: var(--au-ui-focus-ring), var(--au-ui-card-shadow);
+          }
+          html[data-au-theme] .dsh-au-mobile-trigger[data-dragging="true"] {
+            border-color: var(--au-accent);
+            color: var(--au-accent);
+          }
+          html[data-au-theme] .dsh-au-mobile-trigger[data-long-pressed="true"] {
+            border-color: var(--au-ok);
+            background: var(--au-ok-soft);
+            color: var(--au-ok);
+          }
+          html[data-au-theme][${HEADER_ATTR}] [data-slot="conversation.header"] > header,
+          html[data-au-theme][${HEADER_ATTR}] [data-phase] header[class*="_header"],
+          html[data-au-theme][${HEADER_ATTR}] header:has(> [data-conversation-header-leading]) {
+            background: color-mix(in srgb, var(--au-sidebar) 88%, transparent);
+            backdrop-filter: var(--au-ui-topbar-blur);
+            -webkit-backdrop-filter: var(--au-ui-topbar-blur);
+            border-bottom: 1px var(--au-ui-divider-style) var(--au-ui-divider-color);
+            color: var(--au-ink);
+            letter-spacing: var(--au-ui-title-tracking);
+          }
+          @media (prefers-reduced-motion: reduce) {
+            html[data-au-theme] .dsh-au-mobile-trigger { transition: none !important; transform: none !important; }
+          }
         `;
       }
 
@@ -716,8 +796,18 @@
         );
       }
 
-      /** 主动失焦当前处于对话输入区内的焦点元素，收起移动端软键盘。 */
+      const composerActivationResetters = new WeakMap();
+
+      /** 主动失焦当前处于对话输入区内的焦点元素，并重置用户激活态以收起移动端软键盘。 */
       function blurActiveComposer(doc = typeof document !== 'undefined' ? document : null) {
+        if (doc) {
+          const resetters = composerActivationResetters.get(doc);
+          if (resetters) {
+            for (const reset of resetters) {
+              try { reset(); } catch {}
+            }
+          }
+        }
         const active = doc?.activeElement;
         if (active && typeof active.closest === 'function' && active.closest('[data-composer-seat]')) {
           try { active.blur?.(); } catch {}
@@ -726,27 +816,93 @@
 
       /**
        * 拦截移动端切换会话或首屏挂载时 Lexical 对 [data-composer-seat] 的自动 focus() 调用：
-       * 仅当用户在 COMPOSER_USER_TAP_WINDOW_MS 窗口内主动点击了输入区时才放行聚焦并弹出软键盘。
+       * 采用用户激活态（composerActivatedByUser）：仅在用户主动点击输入区后放行聚焦，
+       * 语音输入法切换录音浮层或停顿数秒后重新聚焦均保持激活态不被误踢，
+       * 仅当点击输入区外部、显式调用 blurActiveComposer() 或路由/会话切换时才恢复拦截。
        */
-      function installComposerFocusGuard(win = typeof window !== 'undefined' ? window : null) {
+      function installComposerFocusGuard(win = typeof window !== 'undefined' ? window : null, options = {}) {
         if (!win || !win.document || !win.HTMLElement?.prototype) return () => {};
         const doc = win.document;
-        let lastComposerTapAt = 0;
+        let composerActivatedByUser = false;
 
-        const isAllowed = () => (Date.now() - lastComposerTapAt) <= COMPOSER_USER_TAP_WINDOW_MS;
+        const readRouteKey = () => {
+          const loc = win.location;
+          if (!loc) return '';
+          if (typeof loc.pathname === 'string' || typeof loc.search === 'string' || typeof loc.hash === 'string') {
+            return `${loc.pathname || ''}${loc.search || ''}${loc.hash || ''}`;
+          }
+          return typeof loc.href === 'string' ? loc.href : '';
+        };
+        const readSessionId = () => {
+          if (typeof options?.getSessionId !== 'function') return '';
+          try {
+            return String(options.getSessionId() || '');
+          } catch {
+            return '';
+          }
+        };
+
+        let lastRouteKey = readRouteKey();
+        let lastSessionId = readSessionId();
+
+        const resetActivation = () => {
+          composerActivatedByUser = false;
+        };
+        const syncRouteAndSession = () => {
+          const nextRouteKey = readRouteKey();
+          if (nextRouteKey !== lastRouteKey) {
+            lastRouteKey = nextRouteKey;
+            composerActivatedByUser = false;
+          }
+          const nextSessionId = readSessionId();
+          if (nextSessionId !== lastSessionId) {
+            lastSessionId = nextSessionId;
+            composerActivatedByUser = false;
+          }
+        };
+
+        let resetters = composerActivationResetters.get(doc);
+        if (!resetters) {
+          resetters = new Set();
+          composerActivationResetters.set(doc, resetters);
+        }
+        resetters.add(resetActivation);
+
+        const isAllowed = () => {
+          syncRouteAndSession();
+          return composerActivatedByUser;
+        };
         const isMobileActive = () => (
           doc.documentElement?.getAttribute(MOBILE_ATTR) === 'true'
           || doc.documentElement?.hasAttribute(HEADER_ATTR)
         );
-        const isComposerNode = (el) => Boolean(el && typeof el.closest === 'function' && el.closest('[data-composer-seat]'));
+        const resolveElement = (el) => (el && typeof el.closest === 'function' ? el : el?.parentElement || null);
+        const isComposerNode = (el) => {
+          const node = resolveElement(el);
+          return Boolean(node && typeof node.closest === 'function' && node.closest('[data-composer-seat]'));
+        };
 
         const markUserTap = (event) => {
+          syncRouteAndSession();
           const target = event?.target;
           if (isComposerNode(target)) {
-            lastComposerTapAt = Date.now();
+            composerActivatedByUser = true;
           } else {
-            lastComposerTapAt = 0;
+            composerActivatedByUser = false;
           }
+        };
+
+        const keepComposerActive = (event) => {
+          syncRouteAndSession();
+          if (composerActivatedByUser && isComposerNode(event?.target)) {
+            composerActivatedByUser = true;
+          }
+        };
+
+        const onRouteChange = () => {
+          lastRouteKey = readRouteKey();
+          lastSessionId = readSessionId();
+          composerActivatedByUser = false;
         };
 
         const proto = win.HTMLElement.prototype;
@@ -767,17 +923,59 @@
           }
         };
 
+        const activityEvents = ['input', 'beforeinput', 'compositionstart', 'compositionupdate', 'compositionend', 'keydown'];
         doc.addEventListener('pointerdown', markUserTap, true);
         doc.addEventListener('touchstart', markUserTap, { capture: true, passive: true });
         doc.addEventListener('focusin', onFocusIn, true);
+        for (const evType of activityEvents) {
+          doc.addEventListener(evType, keepComposerActive, true);
+        }
+
+        const hasWinEvents = typeof win.addEventListener === 'function' && typeof win.removeEventListener === 'function';
+        if (hasWinEvents) {
+          win.addEventListener('popstate', onRouteChange);
+          win.addEventListener('hashchange', onRouteChange);
+        }
+
+        const history = win.history;
+        const origPushState = typeof history?.pushState === 'function' ? history.pushState : null;
+        const origReplaceState = typeof history?.replaceState === 'function' ? history.replaceState : null;
+        const patchedPushState = origPushState ? function patchedComposerPushState(...args) {
+          const prevKey = readRouteKey();
+          const ret = origPushState.apply(this, args);
+          if (readRouteKey() !== prevKey) onRouteChange();
+          return ret;
+        } : null;
+        const patchedReplaceState = origReplaceState ? function patchedComposerReplaceState(...args) {
+          const prevKey = readRouteKey();
+          const ret = origReplaceState.apply(this, args);
+          if (readRouteKey() !== prevKey) onRouteChange();
+          return ret;
+        } : null;
+        if (patchedPushState) history.pushState = patchedPushState;
+        if (patchedReplaceState) history.replaceState = patchedReplaceState;
 
         return () => {
+          resetters.delete(resetActivation);
           if (proto.focus === patchedFocus) {
             proto.focus = origFocus;
+          }
+          if (patchedPushState && history.pushState === patchedPushState) {
+            history.pushState = origPushState;
+          }
+          if (patchedReplaceState && history.replaceState === patchedReplaceState) {
+            history.replaceState = origReplaceState;
           }
           doc.removeEventListener('pointerdown', markUserTap, true);
           doc.removeEventListener('touchstart', markUserTap, true);
           doc.removeEventListener('focusin', onFocusIn, true);
+          for (const evType of activityEvents) {
+            doc.removeEventListener(evType, keepComposerActive, true);
+          }
+          if (hasWinEvents) {
+            win.removeEventListener('popstate', onRouteChange);
+            win.removeEventListener('hashchange', onRouteChange);
+          }
         };
       }
 
@@ -953,7 +1151,8 @@
         useEffect(() => {
           ensureMobileStyles();
           blurActiveComposer();
-          const refreshPositions = () => {
+          let refreshRaf = 0;
+          const runRefreshPositions = () => {
             // 软键盘打开期间 visual viewport 会变矮；不得把临时高度写回拖拽位置，
             // 否则键盘收起后按钮会永久停在被顶高的位置。
             if (isSoftKeyboardViewport(window, stableViewportRef.current)) return;
@@ -963,29 +1162,52 @@
             const nextNativeDrawer = hasNativeSidebarDrawer(document);
             setNativeDrawer((prev) => {
               if (prev !== nextNativeDrawer && nextNativeDrawer) setDrawerOpen(false);
-              return nextNativeDrawer;
+              return prev === nextNativeDrawer ? prev : nextNativeDrawer;
             });
-            setDefaultTriggerPos(getDefaultTriggerPosition(window.innerWidth, window.innerHeight));
-            setCustomTriggerPos((prev) => (prev ? clampTriggerPosition(prev, window.innerWidth, window.innerHeight) : null));
+            const nextDefaultPos = getDefaultTriggerPosition(window.innerWidth, window.innerHeight);
+            setDefaultTriggerPos((prev) => (
+              prev && prev.top === nextDefaultPos.top && prev.left === nextDefaultPos.left ? prev : nextDefaultPos
+            ));
+            setCustomTriggerPos((prev) => {
+              if (!prev) return null;
+              const next = clampTriggerPosition(prev, window.innerWidth, window.innerHeight);
+              return next.top === prev.top && next.left === prev.left ? prev : next;
+            });
             setIsDrawerMode((prev) => {
               if (prev !== nextDrawer && !nextDrawer) setDrawerOpen(false);
-              return nextDrawer;
+              return prev === nextDrawer ? prev : nextDrawer;
             });
             setIsMobile((prev) => {
               if (prev !== nextMobile && !nextMobile) {
                 setDrawerOpen(false);
                 setHeaderCollapsed(false);
               }
-              return nextMobile;
+              return prev === nextMobile ? prev : nextMobile;
             });
           };
-          refreshPositions();
-          const timer = setTimeout(refreshPositions, 180);
+          const refreshPositions = () => {
+            if (isSoftKeyboardViewport(window, stableViewportRef.current)) return;
+            if (refreshRaf) return;
+            if (typeof window.requestAnimationFrame === 'function') {
+              refreshRaf = window.requestAnimationFrame(() => {
+                refreshRaf = 0;
+                runRefreshPositions();
+              });
+            } else {
+              runRefreshPositions();
+            }
+          };
+          runRefreshPositions();
+          const timer = setTimeout(runRefreshPositions, 180);
           const visualViewport = window.visualViewport;
           window.addEventListener('resize', refreshPositions);
           visualViewport?.addEventListener('resize', refreshPositions);
           return () => {
             clearTimeout(timer);
+            if (refreshRaf && typeof window.cancelAnimationFrame === 'function') {
+              window.cancelAnimationFrame(refreshRaf);
+              refreshRaf = 0;
+            }
             window.removeEventListener('resize', refreshPositions);
             visualViewport?.removeEventListener('resize', refreshPositions);
             syncDocumentDrawerState(false, false, false, false, false);
@@ -999,7 +1221,20 @@
         useEffect(() => {
           syncDocumentDrawerState(customDrawerActive, controlledFrame ? false : drawerOpen, isMobile, headerCollapsed, isDrawerMode);
           if (!isMobile) return undefined;
+          let observedStageEl = null;
+          let stageObserver = null;
+          const syncStageObserver = () => {
+            if (!stageObserver) return;
+            const stageEl = document.querySelector?.('.dsh-au-stage') || null;
+            if (stageEl === observedStageEl) return;
+            stageObserver.disconnect();
+            observedStageEl = stageEl;
+            if (stageEl) {
+              stageObserver.observe(stageEl, { attributes: true, attributeFilter: ['style'] });
+            }
+          };
           const syncRemoteAndSidebar = () => {
+            syncStageObserver();
             const nextRemoteActive = isRemoteDshActive(document);
             const nextNativeDrawer = hasNativeSidebarDrawer(document);
             if (prevRemoteActiveRef.current !== nextRemoteActive) {
@@ -1020,7 +1255,24 @@
           };
           syncRemoteAndSidebar();
           if (typeof MutationObserver === 'undefined') return undefined;
-          const observer = new MutationObserver(syncRemoteAndSidebar);
+          let syncRaf = 0;
+          let syncTimer = null;
+          const flushSync = () => {
+            syncRaf = 0;
+            syncTimer = null;
+            syncRemoteAndSidebar();
+          };
+          const scheduleSync = () => {
+            if (syncRaf || syncTimer) return;
+            if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+              syncRaf = window.requestAnimationFrame(flushSync);
+            } else {
+              syncTimer = setTimeout(flushSync, 100);
+            }
+          };
+          stageObserver = new MutationObserver(scheduleSync);
+          syncStageObserver();
+          const observer = new MutationObserver(scheduleSync);
           observer.observe(document.documentElement, {
             attributes: true,
             attributeFilter: ['data-dsh-au-remote-active'],
@@ -1029,9 +1281,17 @@
             attributes: true,
             childList: true,
             subtree: true,
-            attributeFilter: ['data-sidebar-drawer', 'data-sidebar-collapsed', 'style', 'class'],
+            attributeFilter: ['data-sidebar-drawer', 'data-sidebar-collapsed'],
           });
-          return () => observer.disconnect();
+          return () => {
+            if (syncRaf && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+              window.cancelAnimationFrame(syncRaf);
+              syncRaf = 0;
+            }
+            if (syncTimer) { clearTimeout(syncTimer); syncTimer = null; }
+            observer.disconnect();
+            stageObserver.disconnect();
+          };
         }, [isDrawerMode, customDrawerActive, controlledFrame, drawerOpen, isMobile, headerCollapsed, ensureHostSidebarExpanded]);
 
         const openDrawer = useCallback(() => {
@@ -1660,7 +1920,12 @@
         // 开关只影响当前浏览器；关闭后刷新页面生效。
         if (!readMobileFeatureEnabled()) return;
         ctx.effect(() => ensureMobileStyles(), 'dsh-au-mobile: style');
-        ctx.effect(() => installComposerFocusGuard(), 'dsh-au-mobile: focus-guard');
+        ctx.effect(
+          () => installComposerFocusGuard(typeof window !== 'undefined' ? window : null, {
+            getSessionId: () => readNativeSelectedSessionId(ctx),
+          }),
+          'dsh-au-mobile: focus-guard'
+        );
         ctx.effect(() => installMobileComposerEnterKeyHandler(), 'dsh-au-mobile: enter-guard');
         ctx.slots.inject('shell.overlay', () =>
           ctx.slots.register(
@@ -1721,6 +1986,7 @@
           evaluateVerticalHeaderSwipe,
           evaluateScrollHeaderState,
           shouldCloseDrawerOnSidebarClick,
+          blurActiveComposer,
           installComposerFocusGuard,
           installMobileComposerEnterKeyHandler,
           readMobileFeatureEnabled,

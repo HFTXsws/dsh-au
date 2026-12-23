@@ -35,6 +35,7 @@ function loadRemoteWorkspacesModule({ mobile = false, callApiImpl = async () => 
     location: { href: 'http://127.0.0.1:4321/' },
     alertCalls: [],
     alert(msg) { this.alertCalls.push(msg); },
+    toastCalls: [],
     setInterval() { return 1; },
     clearInterval() {},
     setTimeout,
@@ -85,6 +86,7 @@ function loadRemoteWorkspacesModule({ mobile = false, callApiImpl = async () => 
     postControlledWorkspacesSnapshot: () => {},
     ensureControlledFrameStyle: () => {},
     readNativeSelectedSessionId: () => '',
+    showGlobalToast: (payload) => { win.toastCalls.push(payload); },
     Map, Set, Array, Object, String, Number, Boolean, Date, JSON, Math, Promise, Error, RegExp, console,
   };
   vm.createContext(sandbox);
@@ -198,10 +200,12 @@ test('扩展工作区与会话写操作安全拦截，canCreateSession=false 时
   assert.equal(dispatched.length, 1);
   assert.deepEqual({ ...dispatched[0] }, { extId: 'ext-ro', itemId: 's:1', title: 'S1', cwd: '/ro' });
 
-  // 2. startSession / openWorkspace 在 canCreateSession=false 时提示并拦截，不调 orig
+  // 2. startSession / openWorkspace 在 canCreateSession=false 时通过统一全局 Toast 提示并拦截，不调 orig 也不弹 window.alert
   const startBlocked = await uiWorkspace.startSession(roWsId);
   assert.equal(startBlocked, false);
-  assert.equal(win.alertCalls.length, 1);
+  assert.equal(win.alertCalls.length, 0);
+  assert.equal(win.toastCalls.length, 1);
+  assert.match(String(win.toastCalls[0]?.message || ''), /不支持直接新建会话/);
 
   // 3. startSession 在 canCreateSession=true 时调 createSession 并打开新会话
   const startOk = await uiWorkspace.startSession(rwWsId);

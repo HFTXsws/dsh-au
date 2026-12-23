@@ -34,6 +34,7 @@
       if (!item || typeof item !== 'object') return true;
       if (item.offline === true || item.online === false || item.connected === false) return true;
       const status = String(item.status || item.statusV2 || item.deviceStatus || '').trim().toLowerCase();
+      if (status === 'unknown' && item.online === true) return false;
       return ['offline', 'disconnected', 'unreachable', 'unknown'].includes(status);
     }
 
@@ -127,6 +128,9 @@
       let readyDevices = new Set();
       let completed = new Map();
       let attempts = new Map();
+      let catalogNotReadyKeys = new Set();
+      let catalogBlockedUntilByDevice = new Map();
+      let knownFrameByDevice = new Map();
       let earlyReadySources = new Set();
       let readyFrameByDevice = new Map();
       let inflight = null;
@@ -185,6 +189,41 @@
         timerClear(retryTimer);
         retryTimer = null;
       };
+      const resetDeviceProgress = (deviceId) => {
+        if (!deviceId) return;
+        const prefix = `${deviceId}\u0000`;
+        // 受控远端卸载或换新实例后，其内存中的预热消息窗口已全部清空，必须作废该设备的旧完成账本。
+        for (const key of [...completed.keys()]) {
+          if (key.startsWith(prefix)) completed.delete(key);
+        }
+        for (const key of [...attempts.keys()]) {
+          if (key.startsWith(prefix)) attempts.delete(key);
+        }
+        for (const key of [...catalogNotReadyKeys]) {
+          if (key.startsWith(prefix)) catalogNotReadyKeys.delete(key);
+        }
+        catalogBlockedUntilByDevice.delete(deviceId);
+        readyDevices.delete(deviceId);
+        readyFrameByDevice.delete(deviceId);
+        if (inflight?.deviceId === deviceId) cancelInflight('frame-reset', false);
+      };
+      const syncDeviceFrame = (deviceId, nextWindow) => {
+        if (!deviceId) return;
+        const prevWindow = knownFrameByDevice.get(deviceId) || null;
+        if (!nextWindow) {
+          if (prevWindow) {
+            knownFrameByDevice.delete(deviceId);
+            resetDeviceProgress(deviceId);
+          }
+          return;
+        }
+        if (prevWindow && prevWindow !== nextWindow) {
+          knownFrameByDevice.set(deviceId, nextWindow);
+          resetDeviceProgress(deviceId);
+          return;
+        }
+        if (!prevWindow) knownFrameByDevice.set(deviceId, nextWindow);
+      };
       const hasRetryableWork = () => plan.some((record) => {
         const key = remoteSessionPreloadPlanKey(record);
         return !completed.has(key) && (attempts.get(key) || 0) < REMOTE_SESSION_PRELOAD_MAX_ATTEMPTS;
@@ -218,17 +257,27 @@
         current.timeout = null;
         emitDiagnostic(current, result, reason || result);
         const key = remoteSessionPreloadPlanKey(current.record);
+        const isRetryableSkip = (result === 'skipped' && reason === 'catalog-not-ready') || result === 'retryable';
         if (result === 'ready') {
           completed.set(key, 'ready');
           attempts.delete(key);
-        } else if (result === 'unsupported' || result === 'skipped') {
+          catalogNotReadyKeys.delete(key);
+        } else if (result === 'unsupported' || (result === 'skipped' && !isRetryableSkip)) {
           completed.set(key, result);
           attempts.delete(key);
+          catalogNotReadyKeys.delete(key);
         } else {
+          if (isRetryableSkip) {
+            catalogNotReadyKeys.add(key);
+            if (result === 'skipped' && reason === 'catalog-not-ready') {
+              // 受控端目录尚未初始化时对整台设备短暂退避，防止 frame-loaded/frame-ready 连发瞬间耗尽重试次数。
+              catalogBlockedUntilByDevice.set(current.deviceId, clock() + REMOTE_SESSION_PRELOAD_RETRY_MS);
+            }
+          }
           attempts.set(key, (attempts.get(key) || 0) + 1);
         }
         if (!disposed) {
-          if (result === 'ready' || result === 'unsupported' || result === 'skipped') pump();
+          if (result === 'ready' || result === 'unsupported' || (result === 'skipped' && !isRetryableSkip)) pump();
           else scheduleRetry();
         }
       };
@@ -237,14 +286,25 @@
           if (!disposed && !foreground && clock() < pauseUntil) scheduleRetry(Math.max(REMOTE_SESSION_PRELOAD_PAUSE_MS, pauseUntil - clock()));
           return;
         }
+        // 先同步已知设备的 frame 实例：即使计划全在 completed 中，卸载/换新也会先作废旧账本再调度。
+        for (const deviceId of [...knownFrameByDevice.keys()]) {
+          syncDeviceFrame(deviceId, findFrameFor(deviceId)?.contentWindow || null);
+        }
+        let earliestCatalogRetryDelay = Infinity;
         for (const record of plan) {
           const key = remoteSessionPreloadPlanKey(record);
           if (completed.has(key) || (attempts.get(key) || 0) >= REMOTE_SESSION_PRELOAD_MAX_ATTEMPTS) continue;
           const frame = findFrameFor(record.deviceId);
+          syncDeviceFrame(record.deviceId, frame?.contentWindow || null);
           if (!frame?.contentWindow || !readyDevices.has(record.deviceId)
             || readyFrameByDevice.get(record.deviceId) !== frame.contentWindow) {
             readyDevices.delete(record.deviceId);
             readyFrameByDevice.delete(record.deviceId);
+            continue;
+          }
+          const catalogBlockedUntil = catalogBlockedUntilByDevice.get(record.deviceId) || 0;
+          if (catalogBlockedUntil > clock()) {
+            earliestCatalogRetryDelay = Math.min(earliestCatalogRetryDelay, catalogBlockedUntil - clock());
             continue;
           }
           const requestId = remoteSessionPreloadRequestId(++sequence, coordinatorNonce);
@@ -273,7 +333,9 @@
           }
           return;
         }
-        if (hasRetryableWork()) scheduleRetry();
+        if (hasRetryableWork()) {
+          scheduleRetry(Number.isFinite(earliestCatalogRetryDelay) ? earliestCatalogRetryDelay : REMOTE_SESSION_PRELOAD_RETRY_MS);
+        }
       }
       const updatePlan = (nextPlan) => {
         if (disposed) return;
@@ -297,6 +359,7 @@
           if (nextByKey.has(key)) continue;
           completed.delete(key);
           attempts.delete(key);
+          catalogNotReadyKeys.delete(key);
           postToDevice(oldRecord.deviceId, {
             source: 'dsh-au', type: `${REMOTE_SESSION_PRELOAD_NAMESPACE}prune`,
             deviceId: oldRecord.deviceId, sessionId: oldRecord.sessionId, updatedAt: oldRecord.updatedAt,
@@ -307,6 +370,9 @@
         planByKey = nextByKey;
         const devices = [...new Set(plan.map((record) => record.deviceId))];
         const signature = devices.join('\u0000');
+        for (const deviceId of new Set([...knownFrameByDevice.keys(), ...devices])) {
+          syncDeviceFrame(deviceId, findFrameFor(deviceId)?.contentWindow || null);
+        }
         for (const deviceId of devices) {
           const contentWindow = findFrameFor(deviceId)?.contentWindow;
           if (contentWindow && earlyReadySources.has(contentWindow)) {
@@ -350,12 +416,28 @@
           return true;
         }
         if (frameEvent) {
+          syncDeviceFrame(deviceId, event.source);
           readyDevices.add(deviceId);
           readyFrameByDevice.set(deviceId, event.source);
           if (foreground?.deviceId === deviceId) postToDevice(deviceId, {
             source: 'dsh-au', type: `${REMOTE_SESSION_PRELOAD_NAMESPACE}foreground-select`,
             deviceId, sessionId: foreground.sessionId, foregroundId: foreground.foregroundId,
           });
+          pump();
+          return true;
+        }
+        if (data.type === `${REMOTE_SESSION_PRELOAD_NAMESPACE}catalog-ready`) {
+          syncDeviceFrame(deviceId, event.source);
+          readyDevices.add(deviceId);
+          readyFrameByDevice.set(deviceId, event.source);
+          catalogBlockedUntilByDevice.delete(deviceId);
+          clearRetry();
+          for (const key of [...catalogNotReadyKeys]) {
+            if (key.startsWith(`${deviceId}\u0000`)) {
+              catalogNotReadyKeys.delete(key);
+              attempts.delete(key);
+            }
+          }
           pump();
           return true;
         }
@@ -371,6 +453,7 @@
         if (data.type === `${REMOTE_SESSION_PRELOAD_NAMESPACE}ready`) finishInflight('ready', data.reason);
         else if (data.type === `${REMOTE_SESSION_PRELOAD_NAMESPACE}unsupported`) finishInflight('unsupported', data.reason);
         else if (data.type === `${REMOTE_SESSION_PRELOAD_NAMESPACE}skipped`) finishInflight('skipped', data.reason);
+        else if (data.type === `${REMOTE_SESSION_PRELOAD_NAMESPACE}retryable`) finishInflight('retryable', data.reason);
         else if (data.type === `${REMOTE_SESSION_PRELOAD_NAMESPACE}error`) finishInflight('error', data.reason);
         else return false;
         return true;
@@ -429,6 +512,9 @@
         earlyReadySources.clear();
         completed.clear();
         attempts.clear();
+        catalogNotReadyKeys.clear();
+        catalogBlockedUntilByDevice.clear();
+        knownFrameByDevice.clear();
       };
       return { updatePlan, handleMessage, notifyForeground, dispose };
     }
@@ -662,22 +748,32 @@
           ? name.slice((typeof CONTROLLED_FRAME_NAME_PREFIX === 'string' ? CONTROLLED_FRAME_NAME_PREFIX : 'dsh-au-controlled:').length)
           : '';
       };
-      const validRequest = (data) => {
+      const inspectRequest = (data) => {
         const deviceId = typeof data?.deviceId === 'string' ? data.deviceId.trim() : '';
         const sessionId = typeof data?.sessionId === 'string' ? data.sessionId.trim() : '';
         const requestId = typeof data?.requestId === 'string' ? data.requestId.trim() : '';
         const updatedAt = remoteSessionPreloadTimestamp(data?.updatedAt);
         const current = Date.now();
-        if (!deviceId || !sessionId || !requestId || deviceId.length > 128 || sessionId.length > 256 || requestId.length > 256) return null;
+        if (!deviceId || !sessionId || !requestId || deviceId.length > 128 || sessionId.length > 256 || requestId.length > 256) {
+          return { ok: false, reason: 'catalog-ineligible' };
+        }
         const expected = expectedDeviceId();
-        if (expected && expected !== deviceId) return null;
-        if (!Number.isFinite(updatedAt) || updatedAt < current - REMOTE_SESSION_PRELOAD_WINDOW_MS || updatedAt > current) return null;
+        if (expected && expected !== deviceId) return { ok: false, reason: 'catalog-ineligible' };
+        if (!Number.isFinite(updatedAt) || updatedAt < current - REMOTE_SESSION_PRELOAD_WINDOW_MS || updatedAt > current) {
+          return { ok: false, reason: 'catalog-ineligible' };
+        }
+        const catalogRows = remoteSessionPreloadCatalogRows(ctx);
         const row = rowFor(sessionId);
-        if (!row || remoteSessionPreloadIsBlankOrArchived(row) || remoteSessionPreloadIsOffline(row)) return null;
+        if (!row) {
+          return { ok: false, reason: catalogRows.length === 0 ? 'catalog-not-ready' : 'catalog-ineligible' };
+        }
+        if (remoteSessionPreloadIsBlankOrArchived(row) || remoteSessionPreloadIsOffline(row)) {
+          return { ok: false, reason: 'catalog-ineligible' };
+        }
         const catalogUpdatedAt = rowTimestamp(row);
         if (!Number.isFinite(catalogUpdatedAt) || catalogUpdatedAt < current - REMOTE_SESSION_PRELOAD_WINDOW_MS
-          || catalogUpdatedAt > current) return null;
-        return { deviceId, sessionId, requestId, updatedAt, row };
+          || catalogUpdatedAt > current) return { ok: false, reason: 'catalog-ineligible' };
+        return { ok: true, request: { deviceId, sessionId, requestId, updatedAt, row } };
       };
       const requestShape = (data) => {
         const deviceId = typeof data?.deviceId === 'string' ? data.deviceId.trim() : '';
@@ -733,13 +829,14 @@
         if (event.source !== parentWindow) return;
         const shape = requestShape(data);
         if (!shape) return;
-        const request = validRequest(data);
-        if (!request) {
+        const inspection = inspectRequest(data);
+        if (!inspection.ok) {
           postParent({ source: 'dsh-au', type: `${REMOTE_SESSION_PRELOAD_NAMESPACE}skipped`,
             requestId: shape.requestId, deviceId: shape.deviceId, sessionId: shape.sessionId, updatedAt: shape.updatedAt,
-            reason: 'catalog-ineligible' });
+            reason: inspection.reason });
           return;
         }
+        const request = inspection.request;
         pruneCache();
         const key = `${request.deviceId}\u0000${request.sessionId}`;
         const cached = cacheByDevice.get(request.deviceId)?.get(request.sessionId);
@@ -896,6 +993,23 @@
         else if (event.data.type === `${REMOTE_SESSION_PRELOAD_NAMESPACE}cancel` || event.data.type === `${REMOTE_SESSION_PRELOAD_NAMESPACE}prune`) onCancelOrPrune(event, event.data);
       };
       window.addEventListener('message', onMessage);
+      let prevHasCatalogRows = remoteSessionPreloadCatalogRows(ctx).length > 0;
+      const unsubscribeCatalog = typeof catalog?.list?.subscribe === 'function'
+        ? catalog.list.subscribe(() => {
+            if (disposed) return;
+            const nextHasRows = remoteSessionPreloadCatalogRows(ctx).length > 0;
+            if (!prevHasCatalogRows && nextHasRows) {
+              prevHasCatalogRows = true;
+              postParent({
+                source: 'dsh-au',
+                type: `${REMOTE_SESSION_PRELOAD_NAMESPACE}catalog-ready`,
+                deviceId: expectedDeviceId(),
+              });
+            } else if (!nextHasRows) {
+              prevHasCatalogRows = false;
+            }
+          })
+        : null;
       return () => {
         if (disposed) return;
         disposed = true;
@@ -903,6 +1017,7 @@
           manager.get = origManagerGet;
         }
         window.removeEventListener('message', onMessage);
+        try { unsubscribeCatalog?.(); } catch {}
         for (const entry of [...inflight.values()]) cancel(entry, 'dispose');
         const sessionIds = [];
         for (const entries of cacheByDevice.values()) {

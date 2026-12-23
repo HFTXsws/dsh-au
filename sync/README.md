@@ -71,7 +71,7 @@ sync/
 记：
 
 - `services`：服务 id → 本机路径、健康地址、启动器、`doc`（不含四个开关）。
-- `menuFavorites`：常用收藏的菜单序号。
+- `menuFavorites`：常用扩展的菜单序号。
 - `plugins`：这台电脑接过哪些云插件，存云清单里的插件 id（如 `example-dsh-plugin`）。
 - `shortcutOverrides`：设备/页面切换快捷键的本机覆盖，一机一份；同步弹窗里可单独勾选。
 - `modelShortcuts`：模型快捷槽位，一机一份；同一份配置里还有触发键和启用开关。

@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { build, outFile } from '../scripts/build-client.js';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { build, outFile, srcDir } from '../scripts/build-client.js';
 
 const CLIENT_RETURN = "    return { name: 'dsh-au', inject, apply, mobile: mobileClient.helpers, shortcuts: shortcutHelpers };";
 const EXPORT_HOOK = '\n    globalThis.__AU_CLOUD_SYNC_TOAST_TEST__ = { AuFleetShell };\n' + CLIENT_RETURN;
@@ -222,6 +223,7 @@ function mountShellHarness({ initialSnapshot } = {}) {
   }
 
   return {
+    window: win,
     render,
     runMountEffects,
     unmount,
@@ -440,4 +442,67 @@ test('AuFleetShell: 挂载、ok/warn Toast 渲染与自动关闭、去重、旧 
   assert.equal(findToasts(staleTree).length, 0);
   assert.equal(staleHarness.getToastTimeouts().length, 0);
   staleHarness.unmount();
+});
+
+test('全仓防回退护栏：client/src 不得新增独立悬浮通知、宿主居中 NativeToast 或 window.alert', () => {
+  const files = readdirSync(srcDir).filter((name) => name.endsWith('.js'));
+  assert.ok(files.length > 0, 'client/src 应包含客户端源片段');
+  for (const name of files) {
+    const content = readFileSync(join(srcDir, name), 'utf8');
+    assert.doesNotMatch(content, /\bwindow\.alert\s*\(/, `${name} 禁止使用阻塞式 window.alert，请改用 showGlobalToast`);
+    assert.doesNotMatch(content, /dsh-au-handoff-toast\b/, `${name} 禁止保留重复的 dsh-au-handoff-toast`);
+    assert.doesNotMatch(content, /dsh-au-weak-net-pill\b/, `${name} 禁止保留右上角悬浮胶囊 dsh-au-weak-net-pill`);
+    assert.doesNotMatch(content, /dsh-au-recovery-pill\b/, `${name} 禁止保留右上角悬浮胶囊 dsh-au-recovery-pill`);
+    assert.doesNotMatch(content, /uiPrimitives\?\.\s*Toast\b/, `${name} 禁止直接使用宿主居中原生 Toast，请改用 showGlobalToast`);
+  }
+  const bundle = readFileSync(outFile, 'utf8');
+  assert.match(bundle, /\.dsh-au-global-toast-stack\b/);
+  assert.match(bundle, /\.dsh-au-global-toast\.is-info\b/);
+  assert.match(bundle, /\.dsh-au-global-toast\.is-error\b/);
+  assert.match(bundle, /\.dsh-au-global-toast-action\b/);
+  assert.match(bundle, /window\.__dshAuShowToast\s*=\s*showGlobalToast/);
+});
+
+test('AuFleetShell: 统一总线支持 showGlobalToast 多语义色、操作按钮与受控 iframe postMessage 透传', async () => {
+  const baseSnap = {
+    ok: true,
+    self: { deviceId: 'self', status: 'idle', ips: ['127.0.0.1'] },
+    devices: [{ id: 'self', name: 'self', status: 'idle', routes: [] }],
+    remotes: [],
+    lanPeers: [],
+  };
+  const harness = mountShellHarness({ initialSnapshot: baseSnap });
+  harness.render();
+  harness.runMountEffects();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  let actionClicked = 0;
+  harness.window.__dshAuShowToast({
+    title: '扩展操作提醒',
+    message: '可点击执行快捷恢复',
+    status: 'error',
+    durationMs: 0,
+    action: {
+      label: '立即处理',
+      onClick: () => { actionClicked += 1; },
+    },
+  });
+  let tree = harness.render();
+  let toasts = findToasts(tree);
+  assert.equal(toasts.length, 1);
+  assert.equal(toasts[0].props.className, 'dsh-au-global-toast is-error');
+  assert.equal(toasts[0].props.role, 'alert');
+  const actionBtn = findAll(toasts[0], (n) => n.props?.className === 'dsh-au-global-toast-action')[0];
+  assert.ok(actionBtn);
+  assert.equal(textOf(actionBtn), '立即处理');
+  actionBtn.props.onClick();
+  assert.equal(actionClicked, 1);
+  assert.equal(harness.getToastTimeouts().length, 0, 'durationMs=0 时不应启动自动关闭定时器');
+
+  // 关闭后清空
+  const closeBtn = findAll(toasts[0], (n) => n.props?.className === 'dsh-au-global-toast-close')[0];
+  closeBtn.props.onClick();
+  tree = harness.render();
+  assert.equal(findToasts(tree).length, 0);
+  harness.unmount();
 });

@@ -307,6 +307,7 @@ test('单机备份设置读写与跨写路径保留，无同步仓库时安全�
   assert.equal(raw.services.svc.enabled, true);
   assert.deepEqual(raw.plugins, ['dsh-au']);
   assert.equal(raw.shortcutOverrides['todo.toggle'].code, 'KeyT');
+  assert.equal(Object.hasOwn(raw, 'windowGeometry'), false);
 
   // 无同步仓库时安全返回 { ok: false, reason: 'no-sync-repo' }
   const keys = ['DSH_AU_LOCAL_DIR', 'DSH_AU_LOCAL_BINDINGS_PATH', 'DSH_AU_LOCAL_POINTER_PATH', 'DSH_AU_LOCAL_STATE_PATH', 'DSH_AU_MACHINES_DIR', 'DSH_AU_SYNC_REPO', 'DSH_AU_CONFIG_PATH'];
